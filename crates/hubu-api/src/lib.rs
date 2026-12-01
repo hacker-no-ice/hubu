@@ -1029,6 +1029,8 @@ struct AgentListHttpResponse {
 
 #[derive(Debug, Serialize)]
 struct AgentHttpResponse {
+    harness: String,
+    role: String,
     agent_id: String,
     display_name: String,
     description: Option<String>,
@@ -2911,11 +2913,23 @@ fn registration_guidance() -> Value {
         "client_filled": {
             "agent_identity.vendor": "codex",
             "agent_name.default_template": "{vendor}-{workspace}",
-            "agent_kind": "codex_agent",
-            "runtime.provider": "codex",
+            "harness": "configured launch target",
+            "role": "configured role",
+            "model.provider": "reported model provider when known",
+            "model.model": "reported model when known",
             "runtime.environment": "development",
             "hubu_client.name": "current_client_name",
             "hubu_client.version": "current_client_version"
+        },
+        "role_registration": {
+            "agent_kind": "harness_agent",
+            "agent_name": "{harness}/{role}",
+            "role_and_harness_format": "1 to 64 lowercase ASCII letters, digits, hyphens or underscores, beginning with a letter",
+            "stable_fields": ["protocol_version", "owner", "agent_kind", "agent_name", "harness", "role"],
+            "versioned_reports": ["hubu_client", "model"],
+            "hash_rule": "Hash each complete payload. Report hubu_client and model in the version payload.",
+            "runtime.provider": "configured harness, including tunnel regardless of the connecting client",
+            "legacy": "For Codex with no explicit role, retain the v0.3.0 identity payload and default name. agent_identity.vendor is the compatibility default for earlier clients only."
         },
         "identity_payload": {
             "required": [
@@ -2952,6 +2966,7 @@ fn registration_guidance() -> Value {
             "owner",
             "agent_kind",
             "version_label",
+            "harness", "role", "hubu_client", "model",
             "runtime.provider",
             "runtime.environment",
             "code.repository_url"
@@ -3082,19 +3097,40 @@ fn register_agent_as(
     state: &ServerState,
     principal: &agent_credentials::Principal,
 ) -> Result<RegisterAgentHttpResponse> {
-    let submitted = agent_credentials::submitted_credential(&body)?;
+    let mut submitted = agent_credentials::submitted_credential(&body)?;
     let request: RegisterAgentHttpRequest = serde_json::from_str(&body)?;
+    let user = authenticated_user(state)?;
+    let bootstrap_harness = principal.registration.as_ref().map(|c| c.harness.as_str());
+    let reported_harness = submitted.as_ref().and_then(|c| c.harness.as_deref());
+    let credential_harness = bootstrap_harness
+        .or_else(|| principal.agent.as_ref().and_then(|c| c.harness.as_deref()))
+        .or(reported_harness);
     let (request_shape, envelope) = match request {
         RegisterAgentHttpRequest::Envelope(envelope) => ("envelope", envelope),
-        RegisterAgentHttpRequest::Simple(request) => (
-            "simple",
-            simple_registration_envelope(
-                &request.name,
-                &request.version,
-                &authenticated_user(state)?.pub_id,
-            ),
-        ),
+        RegisterAgentHttpRequest::Simple(request) => {
+            // The short form predates named roles. A non-Codex bootstrap
+            // carries its launch target; clients with named Codex roles submit
+            // a full envelope to distinguish them from v0.3.0 agents.
+            let target = credential_harness.filter(|h| *h != "codex");
+            (
+                "simple",
+                registration_envelope(&request.name, &request.version, &user.pub_id, target),
+            )
+        }
     };
+    let harness = envelope.identity.payload["harness"]
+        .as_str()
+        .unwrap_or("codex");
+    if credential_harness.is_some_and(|h| h != harness)
+        || reported_harness.is_some_and(|h| h != harness)
+    {
+        return Err(anyhow!(
+            "registration harness does not match the credential's harness"
+        ));
+    }
+    if let Some(credential) = &mut submitted {
+        credential.harness = Some(harness.into());
+    }
     log_event(
         "info",
         "agent_registration_received",
@@ -3103,7 +3139,6 @@ fn register_agent_as(
             "protocol_version": envelope.protocol_version,
         }),
     );
-    let user = authenticated_user(state)?;
     let registration_request = registration_request_from_envelope(envelope, &user)?;
     let submitted_fingerprint = registration_request.identity_fingerprint.clone();
 
@@ -3196,32 +3231,43 @@ fn register_agent_as(
     })
 }
 
+#[cfg(test)]
 fn simple_registration_envelope(
     agent_name: &str,
     version_label: &str,
     owner_pub_id: &str,
 ) -> RegistrationEnvelope {
-    let identity_payload = json!({
-        "protocol_version": REGISTRATION_PROTOCOL_VERSION,
-        "owner": {
-            "type": "hubu_user",
-            "pub_id": owner_pub_id
-        },
-        "agent_name": agent_name,
-        "agent_kind": "codex_agent"
-    });
+    registration_envelope(agent_name, version_label, owner_pub_id, None)
+}
+
+fn registration_envelope(
+    agent_name: &str,
+    version_label: &str,
+    owner_pub_id: &str,
+    role_harness: Option<&str>,
+) -> RegistrationEnvelope {
+    let identity_payload = hubu_core::registration::identity_payload(
+        REGISTRATION_PROTOCOL_VERSION,
+        owner_pub_id,
+        agent_name,
+        role_harness,
+    );
+    let display_name = identity_payload["agent_name"]
+        .as_str()
+        .expect("generated name")
+        .to_owned();
     let identity_fingerprint = fingerprint_payload(&identity_payload);
     let version_payload = json!({
         "protocol_version": REGISTRATION_PROTOCOL_VERSION,
         "identity_fingerprint": identity_fingerprint,
         "version_label": version_label,
         "runtime": {
-            "provider": "codex",
+            "provider": role_harness.unwrap_or("codex"),
             "environment": "development"
         },
         "hubu_client": {
-            "name": "hubu-cli",
-            "version": env!("CARGO_PKG_VERSION")
+            "name": role_harness.unwrap_or("hubu-cli"),
+            "version": if role_harness.is_some() {"unknown"} else {env!("CARGO_PKG_VERSION")}
         }
     });
     let version_fingerprint = fingerprint_payload(&version_payload);
@@ -3237,7 +3283,7 @@ fn simple_registration_envelope(
             fingerprint: version_fingerprint,
         },
         review: Some(RegistrationReview {
-            display_name: Some(agent_name.to_string()),
+            display_name: Some(display_name),
             description: Some("Registered through the Hubu CLI".to_string()),
         }),
         signature: None,
@@ -3302,7 +3348,54 @@ fn registration_request_from_envelope(
     let agent_name = string_field(&envelope.identity.payload, "agent_name")?;
     let agent_kind = string_field(&envelope.identity.payload, "agent_kind")?;
     let agent_type = match agent_kind.as_str() {
-        "codex_agent" => AgentType::AutonomousAgent,
+        "codex_agent"
+            if envelope.identity.payload.get("harness").is_none()
+                && envelope.identity.payload.get("role").is_none() =>
+        {
+            AgentType::AutonomousAgent
+        }
+        "harness_agent" => {
+            let identity = &envelope.identity.payload;
+            let harness = string_field(identity, "harness")?;
+            let role = string_field(identity, "role")?;
+            if !hubu_core::registration::valid_registration_slug(&harness)
+                || !hubu_core::registration::valid_registration_slug(&role)
+                || agent_name != hubu_core::registration::role_display_name(&harness, &role)
+            {
+                return Err(anyhow!("role registrations require harness and role slugs and the qualified agent_name harness/role"));
+            }
+            if identity.as_object().is_some_and(|fields| {
+                fields.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "protocol_version"
+                            | "owner"
+                            | "agent_kind"
+                            | "agent_name"
+                            | "harness"
+                            | "role"
+                    )
+                })
+            }) {
+                return Err(anyhow!("unknown role identity field"));
+            }
+            if identity["owner"]
+                .as_object()
+                .is_some_and(|owner| owner.len() != 2)
+            {
+                return Err(anyhow!("role identity owner accepts only type and pub_id"));
+            }
+            let version = &envelope.version.payload;
+            if version.get("model").is_some() && model_identity_from_payload(version).is_none() {
+                return Err(anyhow!("reported model requires provider and model"));
+            }
+            if version["runtime"]["provider"] != harness {
+                return Err(anyhow!(
+                    "version runtime.provider must be the configured harness"
+                ));
+            }
+            AgentType::AutonomousAgent
+        }
         other => return Err(anyhow!("unsupported agent_kind `{other}`")),
     };
     let version_label = string_field(&envelope.version.payload, "version_label")?;
@@ -3313,6 +3406,11 @@ fn registration_request_from_envelope(
         .as_ref()
         .and_then(|review| review.display_name.clone())
         .unwrap_or_else(|| agent_name.clone());
+    if agent_kind == "harness_agent" && display_name != agent_name {
+        return Err(anyhow!(
+            "role registration display_name must match its qualified agent_name"
+        ));
+    }
     let description = review
         .and_then(|review| review.description)
         .or_else(|| Some("Registered through the Hubu registration protocol".to_string()));
@@ -4001,6 +4099,10 @@ fn list_all_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
 
 fn agent_http_response(agent: AgentWithAccount, owner: &OwnerHttpMetadata) -> AgentHttpResponse {
     AgentHttpResponse {
+        harness: agent.harness.unwrap_or_else(|| "codex".into()),
+        role: agent
+            .role
+            .unwrap_or_else(|| agent.agent.display_name.clone()),
         agent_id: agent.agent.pub_id,
         display_name: agent.agent.display_name,
         description: agent.agent.description,
@@ -7825,6 +7927,42 @@ lease_profiles:
             .unwrap()
             .contains("display_name_conflict"));
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn released_codex_envelope_resolves_to_existing_account_and_budget() {
+        // Recorded with the released v0.3.0 CLI against a disposable stack.
+        let recorded = include_str!("tests/fixtures/v030-codex-registration.json");
+        let envelope: RegistrationEnvelope = serde_json::from_str(recorded).unwrap();
+        let (path, state, owner) = rename_test_state("v030-replay");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE users SET pub_id = ?1 WHERE pub_id = ?2",
+                [
+                    envelope.identity.payload["owner"]["pub_id"]
+                        .as_str()
+                        .unwrap(),
+                    &owner.user_id,
+                ],
+            )
+            .unwrap();
+        let first = register_agent(recorded.into(), &state).unwrap();
+        let budget = create_test_agent_budget(&state, &first.agent_id, 500);
+        drop(state);
+        let state = ServerState::new_with_db_path(&path).unwrap();
+        let replay = register_agent(
+            json!({"name":"legacy-design","version":"v1"}).to_string(),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(replay.identity_resolution, "reused");
+        assert_eq!(replay.agent_id, first.agent_id);
+        assert_eq!(replay.account_id, first.account_id);
+        assert_eq!(budget.budget.agent_id, replay.agent_id);
+        let agents = list_agents(&state).unwrap();
+        assert_eq!(agents.agents[0].harness, "codex");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

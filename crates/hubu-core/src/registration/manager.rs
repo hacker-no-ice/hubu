@@ -621,6 +621,16 @@ impl MemoryRegistrationStore {
                     .get(&agent.id)
                     .and_then(|account_id| self.accounts.get(account_id))
                     .map(|account| AgentWithAccount {
+                        harness: self
+                            .identity_payloads
+                            .get(&agent.id)
+                            .and_then(|p| p["harness"].as_str())
+                            .map(str::to_owned),
+                        role: self
+                            .identity_payloads
+                            .get(&agent.id)
+                            .and_then(|p| p["role"].as_str())
+                            .map(str::to_owned),
                         agent: agent.clone(),
                         account: account.clone(),
                     })
@@ -1761,7 +1771,8 @@ fn query_agents_for_user(
              a.id, a.pub_id, a.fingerprint, a.display_name, a.description, a.owner_user_id,
              a.agent_type, a.agent_status, a.created_at, a.updated_at,
              acct.id, acct.pub_id, acct.agent_id, acct.owner_user_id, acct.account_status,
-             acct.created_at, acct.updated_at
+             acct.created_at, acct.updated_at,
+             json_extract(a.identity_payload_json, '$.harness'), json_extract(a.identity_payload_json, '$.role')
          FROM agent_identities a
          JOIN agent_accounts acct ON acct.agent_id = a.id
          WHERE a.owner_user_id = ?1
@@ -1771,6 +1782,8 @@ fn query_agents_for_user(
         Ok(AgentWithAccount {
             agent: agent_from_row(row)?,
             account: account_from_row_offset(row, 10)?,
+            harness: row.get(17)?,
+            role: row.get(18)?,
         })
     })?;
 

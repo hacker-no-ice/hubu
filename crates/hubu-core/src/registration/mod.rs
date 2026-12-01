@@ -40,9 +40,11 @@
 //! ```
 
 mod error;
+mod harness;
 mod manager;
 mod model;
 
 pub use error::*;
+pub use harness::*;
 pub use manager::*;
 pub use model::*;

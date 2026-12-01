@@ -17,12 +17,12 @@ use hubu_common::money::{Amount, Currency};
 use hubu_core::policy::{Effect, Policy};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 mod artifact;
 mod codex_mcp;
 mod feedback;
 mod gallery;
+mod harness_setup;
 mod money;
 mod save_folders;
 mod stack;
@@ -36,7 +36,7 @@ const AUTH_TOKEN_FILE_ENV: &str = "HUBU_AUTH_TOKEN_FILE";
 const DEFAULT_AUTH_TOKEN_FILE: &str = "hubu.auth-token";
 const AGENT_TOKEN_ENV: &str = "HUBU_AGENT_TOKEN";
 const AGENT_TOKEN_FILE_ENV: &str = "HUBU_AGENT_TOKEN_FILE";
-const DEFAULT_AGENT_TOKEN_FILE: &str = "hubu.agent-token";
+
 const APPROVAL_TOKEN_ENV: &str = "HUBU_APPROVAL_TOKEN";
 const APPROVAL_TOKEN_FILE_ENV: &str = "HUBU_APPROVAL_TOKEN_FILE";
 const RECONCILIATION_TOKEN_ENV: &str = "HUBU_RECONCILIATION_TOKEN";
@@ -47,8 +47,6 @@ const DEFAULT_POLICY_TEMPLATE: &str = include_str!("../../../policies/starter-po
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 const HUBU_HOME_ENV: &str = "HUBU_HOME";
 const HUBU_UNIFIED_MCP_SERVER_ENV: &str = "HUBU_UNIFIED_MCP_SERVER";
-const HUBU_UNIFIED_OPERATION_STATE_PATH_ENV: &str = "HUBU_UNIFIED_OPERATION_STATE_PATH";
-const DEFAULT_UNIFIED_OPERATION_STATE_FILE: &str = "hubu-unified-operations.sqlite3";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct GlobalOptions {
@@ -277,11 +275,7 @@ fn run() -> Result<()> {
     args.remove(0);
 
     match command.as_str() {
-        "init" => init(
-            client.legacy_base_url(),
-            client.has_explicit_base_url(),
-            args,
-        ),
+        "init" => init(&client, args),
         "stack" => stack::command(args, &hubu_home),
         "register" => register(&client, args),
         "protocol" => protocol(&client, args),
@@ -328,10 +322,13 @@ fn warn_deprecated_capabilities(args: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn init(base_url: &str, explicit_base_url: bool, mut args: Vec<String>) -> Result<()> {
-    if args.first().map(String::as_str) == Some("codex") {
-        args.remove(0);
-        return init_codex(base_url, explicit_base_url, args);
+fn init(client: &CliContext, mut args: Vec<String>) -> Result<()> {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("codex" | "claude" | "tunnel")
+    ) {
+        let harness = args.remove(0);
+        return harness_setup::configure(client, &harness, args);
     }
 
     if take_help(&mut args) {
@@ -345,183 +342,6 @@ fn init(base_url: &str, explicit_base_url: bool, mut args: Vec<String>) -> Resul
     ensure_no_args(args)?;
 
     write_policy_template(&policy_path, force)
-}
-
-fn init_codex(base_url: &str, explicit_base_url: bool, mut args: Vec<String>) -> Result<()> {
-    if take_help(&mut args) {
-        print_init_codex_help();
-        return Ok(());
-    }
-
-    let config_path = take_value(&mut args, "--config")
-        .map(PathBuf::from)
-        .unwrap_or_else(default_codex_config_path);
-    let stack_profile = if args.iter().any(|value| value == "--stack-profile") {
-        Some(PathBuf::from(
-            take_value(&mut args, "--stack-profile")
-                .ok_or_else(|| anyhow!("missing value for --stack-profile"))?,
-        ))
-    } else {
-        None
-    };
-    let manual_mcp_server = take_value(&mut args, "--mcp-server").map(PathBuf::from);
-    let manual_gongbu_endpoint = take_value(&mut args, "--gongbu-endpoint");
-    let manual_gongbu_token_file = take_value(&mut args, "--gongbu-token-file").map(PathBuf::from);
-    let manual_token_file = take_value(&mut args, "--token-file").map(PathBuf::from);
-    let manual_agent_token_file = take_value(&mut args, "--agent-token-file").map(PathBuf::from);
-    let manual_operation_state_path = take_value(&mut args, "--mcp-state-file").map(PathBuf::from);
-    let operation_key_db = take_value(&mut args, "--operation-key-db").map(PathBuf::from);
-    if stack_profile.is_some()
-        && (manual_mcp_server.is_some()
-            || manual_gongbu_endpoint.is_some()
-            || manual_gongbu_token_file.is_some()
-            || manual_token_file.is_some()
-            || manual_agent_token_file.is_some()
-            || manual_operation_state_path.is_some()
-            || explicit_base_url)
-    {
-        bail!(
-            "--stack-profile cannot be combined with manual MCP, endpoint, or token-file options"
-        );
-    }
-    let handoff = stack_profile
-        .as_deref()
-        .map(|profile| stack::codex_handoff(profile, &hubu_home()))
-        .transpose()?;
-    let mcp_server = handoff
-        .as_ref()
-        .map(|value| value.mcp_server.clone())
-        .or(manual_mcp_server)
-        .unwrap_or_else(default_mcp_server_path);
-    let gongbu_endpoint = handoff
-        .as_ref()
-        .and_then(|value| value.gongbu_endpoint.clone())
-        .or(manual_gongbu_endpoint);
-    let gongbu_token_file = handoff
-        .as_ref()
-        .and_then(|value| value.gongbu_token_file.clone())
-        .or(manual_gongbu_token_file);
-    if gongbu_endpoint.is_some() != gongbu_token_file.is_some() {
-        bail!("--gongbu-endpoint and --gongbu-token-file must be provided together");
-    }
-    let token_file = handoff
-        .as_ref()
-        .map(|value| value.hubu_token_file.clone())
-        .or(manual_token_file)
-        .unwrap_or_else(default_codex_token_file_path);
-    // The unified MCP holds only the agent credential; the owner credential
-    // stays with the server and the owner's CLI.
-    let agent_token_file = match handoff.as_ref() {
-        Some(value) => value.agent_bearer_file()?.to_path_buf(),
-        None => manual_agent_token_file
-            .unwrap_or_else(|| default_codex_agent_token_file_path(&token_file)),
-    };
-    let operation_state_path = handoff
-        .as_ref()
-        .map(|value| value.operation_state_path.clone())
-        .or(manual_operation_state_path)
-        .unwrap_or_else(|| default_unified_operation_state_path(&token_file));
-    let force = take_flag(&mut args, "--force");
-    let dry_run = take_flag(&mut args, "--dry-run");
-    ensure_no_args(args)?;
-    let mcp_server = absolute_existing_file(&mcp_server, mcp_server_bin_name())
-        .with_context(|| format!("resolve MCP server path `{}`", mcp_server.display()))?;
-
-    let token_file = if dry_run {
-        absolute_path(&token_file)?
-    } else if handoff.is_some() {
-        absolute_existing_file_path(&token_file)?
-    } else {
-        ensure_auth_token_file(&token_file)
-            .with_context(|| format!("prepare Hubu auth token file `{}`", token_file.display()))?
-    };
-    let agent_token_file = if dry_run {
-        absolute_path(&agent_token_file)?
-    } else if handoff.is_some() {
-        absolute_existing_file_path(&agent_token_file)?
-    } else {
-        ensure_agent_token_file(&agent_token_file).with_context(|| {
-            format!(
-                "prepare Hubu agent token file `{}`",
-                agent_token_file.display()
-            )
-        })?
-    };
-    if !dry_run && agent_token_file == token_file {
-        bail!("the agent token file must differ from the owner token file");
-    }
-    let operation_state_path = absolute_path(&operation_state_path)?;
-    let operation_key_db = operation_key_db
-        .map(|path| {
-            if !path.is_absolute() {
-                bail!("--operation-key-db requires an absolute private path");
-            }
-            Ok(path)
-        })
-        .transpose()
-        .context("resolve preallocated operation-key database path")?;
-    let gongbu_token_file = gongbu_token_file
-        .as_deref()
-        .map(|path| {
-            if dry_run {
-                absolute_path(path)
-            } else {
-                absolute_existing_file_path(path)
-            }
-        })
-        .transpose()
-        .context("resolve Gongbu token file")?;
-    let hubu_endpoint = handoff
-        .as_ref()
-        .map(|value| value.hubu_endpoint.as_str())
-        .unwrap_or(base_url);
-    let save_folders_file = save_folders::file_path(&hubu_home())?;
-    let block = codex_mcp::unified_block(codex_mcp::UnifiedConfig {
-        mcp_server: &mcp_server,
-        hubu_endpoint,
-        hubu_token_file: &agent_token_file,
-        operation_state_path: &operation_state_path,
-        operation_key_db: operation_key_db.as_deref(),
-        save_folders_file: &save_folders_file,
-        gongbu: gongbu_endpoint.as_deref().zip(gongbu_token_file.as_deref()),
-    });
-
-    if dry_run {
-        println!("{block}");
-        return Ok(());
-    }
-
-    codex_mcp::write_config(&config_path, &block, force)
-        .with_context(|| format!("update Codex config `{}`", config_path.display()))?;
-
-    println!("Codex MCP configured for Hubu (unified)");
-    println!("  config: {}", config_path.display());
-    println!("  mcp_server: {}", mcp_server.display());
-    println!("  hubu_url: {hubu_endpoint}");
-    println!("  agent_token_file: {}", agent_token_file.display());
-    println!("  mcp_state_file: {}", operation_state_path.display());
-    println!("  save_folders_file: {}", save_folders_file.display());
-    if let Some(operation_key_db) = &operation_key_db {
-        println!("  operation_key_db: {}", operation_key_db.display());
-    }
-    if let Some(profile) = &stack_profile {
-        println!("  stack_profile: {}", profile.display());
-        println!("  backends: keep the rendered profile's Hubu and Gongbu services running");
-    }
-    println!("  next: restart Codex, then use /mcp or ask Codex to list Hubu tools");
-    if stack_profile.is_none() {
-        println!(
-            "  server: start hubu-server with {AUTH_TOKEN_FILE_ENV}={} {AGENT_TOKEN_FILE_ENV}={}",
-            token_file.display(),
-            agent_token_file.display()
-        );
-    }
-    println!(
-        "  spend_tools: Codex pre-approves Hubu spend tool calls; Hubu still returns needs_approval without payment when policy requires review"
-    );
-    println!("  spend_approval: the owner confirms each approval on the Mac");
-    println!("  pending_approvals: review with hubu approvals");
-    Ok(())
 }
 
 fn default_codex_config_path() -> PathBuf {
@@ -545,28 +365,6 @@ fn default_codex_token_file_path() -> PathBuf {
     }
 
     hubu_home().join(DEFAULT_AUTH_TOKEN_FILE)
-}
-
-fn default_codex_agent_token_file_path(auth_token_file: &Path) -> PathBuf {
-    if let Ok(path) = env::var(AGENT_TOKEN_FILE_ENV) {
-        return PathBuf::from(path);
-    }
-    auth_token_file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join(DEFAULT_AGENT_TOKEN_FILE)
-}
-
-fn default_unified_operation_state_path(auth_token_file: &Path) -> PathBuf {
-    if let Some(path) = env::var_os(HUBU_UNIFIED_OPERATION_STATE_PATH_ENV) {
-        return PathBuf::from(path);
-    }
-    auth_token_file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join(DEFAULT_UNIFIED_OPERATION_STATE_FILE)
 }
 
 fn hubu_home() -> PathBuf {
@@ -635,69 +433,6 @@ fn absolute_path(path: &Path) -> Result<PathBuf> {
     } else {
         Ok(env::current_dir()?.join(path))
     }
-}
-
-fn ensure_auth_token_file(path: &Path) -> Result<PathBuf> {
-    ensure_token_file(path, AUTH_TOKEN_ENV, generate_local_auth_token)
-}
-
-fn ensure_agent_token_file(path: &Path) -> Result<PathBuf> {
-    ensure_token_file(path, AGENT_TOKEN_ENV, generate_local_agent_token)
-}
-
-fn ensure_token_file(
-    path: &Path,
-    token_env: &str,
-    generate_token: fn() -> String,
-) -> Result<PathBuf> {
-    let path = absolute_path(path)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create token directory `{}`", parent.display()))?;
-    }
-
-    match fs::read_to_string(&path) {
-        Ok(contents) if !contents.trim().is_empty() => {
-            return fs::canonicalize(&path)
-                .with_context(|| format!("canonicalize token file `{}`", path.display()));
-        }
-        Ok(_) => bail!("Hubu auth token file `{}` is empty", path.display()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).with_context(|| format!("read `{}`", path.display())),
-    }
-
-    let token = env::var(token_env)
-        .map(|value| value.trim().to_string())
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(generate_token);
-    fs::write(&path, format!("{token}\n"))
-        .with_context(|| format!("write token file `{}`", path.display()))?;
-    restrict_token_permissions(&path)?;
-    fs::canonicalize(&path).with_context(|| format!("canonicalize token file `{}`", path.display()))
-}
-
-fn generate_local_auth_token() -> String {
-    format!("hubu_{}", Uuid::new_v4().simple())
-}
-
-fn generate_local_agent_token() -> String {
-    format!("hubu_agent_{}", Uuid::new_v4().simple())
-}
-
-#[cfg(unix)]
-fn restrict_token_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut permissions = fs::metadata(path)?.permissions();
-    permissions.set_mode(0o600);
-    fs::set_permissions(path, permissions)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn restrict_token_permissions(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 fn protocol(base_url: &CliContext, args: Vec<String>) -> Result<()> {
@@ -1044,18 +779,18 @@ fn register_agent(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
     let dry_run = take_flag(&mut args, "--dry-run");
     let name = take_value(&mut args, "--name");
     let version = take_value(&mut args, "--version").unwrap_or_else(default_version_label);
+    let report = RegistrationRuntime::from_args(&mut args)?;
     ensure_no_args(args)?;
-
-    let prepared = build_registration_envelope(base_url, name, &version)?;
+    let prepared = prepare_registration(base_url, name, &version, report)?;
     if dry_run {
         println!("{}", serde_json::to_string_pretty(&prepared.envelope)?);
         return Ok(());
     }
 
+    print_registration_review(&prepared);
     let response = post_json(base_url, "/agents/register", prepared.envelope.clone())
         .map_err(registration_conflict_error)?;
 
-    print_registration_review(&prepared);
     let headline = match response.get("identity_resolution").and_then(Value::as_str) {
         Some("reused") | Some("alias") => "Agent already registered; reused existing records",
         _ => "Agent registered",
@@ -1124,57 +859,108 @@ struct PreparedRegistration {
     review: Vec<(String, String)>,
 }
 
+#[derive(Default)]
+struct RegistrationRuntime {
+    harness: Option<String>,
+    role: Option<String>,
+    client_name: Option<String>,
+    client_version: Option<String>,
+    model_provider: Option<String>,
+    model: Option<String>,
+}
+
+impl RegistrationRuntime {
+    fn from_args(args: &mut Vec<String>) -> Result<Self> {
+        let mut option = |flag, var| -> Result<Option<String>> {
+            if let Some(index) = args.iter().position(|arg| arg == flag) {
+                Ok(Some(take_global_option(args, index, flag)?))
+            } else {
+                Ok(env::var(var).ok().filter(|value| !value.trim().is_empty()))
+            }
+        };
+        Ok(Self {
+            harness: option("--harness", "HUBU_REGISTRATION_HARNESS")?,
+            role: option("--agent", "HUBU_REGISTRATION_ROLE")?,
+            client_name: option("--client-name", "HUBU_REGISTRATION_CLIENT_NAME")?,
+            client_version: option("--client-version", "HUBU_REGISTRATION_CLIENT_VERSION")?,
+            model_provider: option("--model-provider", "HUBU_REGISTRATION_MODEL_PROVIDER")?,
+            model: option("--model", "HUBU_REGISTRATION_MODEL")?,
+        })
+    }
+}
+
 fn build_registration_envelope(
     base_url: &CliContext,
     name: Option<String>,
     version: &str,
 ) -> Result<PreparedRegistration> {
+    prepare_registration(base_url, name, version, RegistrationRuntime::default())
+}
+
+fn prepare_registration(
+    base_url: &CliContext,
+    name: Option<String>,
+    version: &str,
+    report: RegistrationRuntime,
+) -> Result<PreparedRegistration> {
+    use hubu_core::registration::{identity_payload, valid_registration_slug};
+    let harness = report.harness.as_deref().unwrap_or("codex");
+    let role = report.role.as_deref();
+    if harness != "codex" && role.is_none() {
+        bail!("--agent ROLE is required for this harness");
+    }
+    if !valid_registration_slug(harness) || role.is_some_and(|r| !valid_registration_slug(r)) {
+        bail!("harness and role must be lowercase slugs beginning with a letter");
+    }
+    if name.is_some() && role.is_some() {
+        bail!("use --agent ROLE alone for a role registration");
+    }
+    if report.model.is_some() != report.model_provider.is_some() {
+        bail!("provide both --model and --model-provider");
+    }
     let guidance = get_json(base_url, "/registration/guidance")?;
     let protocol_version = string_at(&guidance, "protocol_version")?;
-    let user = get_json(base_url, "/user")?;
+    let user = match env::var("HUBU_REGISTRATION_OWNER_ID") {
+        Ok(id) => json!({"user_id": id}),
+        Err(_) => get_json(base_url, "/user")?,
+    };
     let user_id = string_at(&user, "user_id")?;
     let user_name = string_at(&user, "display_name").unwrap_or("Hubu User");
     let client_filled = guidance
         .get("client_filled")
         .and_then(Value::as_object)
         .ok_or_else(|| anyhow!("registration guidance missing `client_filled`"))?;
-    let agent_kind = client_filled
-        .get("agent_kind")
-        .and_then(Value::as_str)
-        .unwrap_or("codex_agent");
-    let runtime_provider = client_filled
-        .get("runtime.provider")
-        .and_then(Value::as_str)
-        .unwrap_or("codex");
-    let runtime_environment = client_filled
-        .get("runtime.environment")
-        .and_then(Value::as_str)
-        .unwrap_or("development");
-    let name = name.unwrap_or_else(|| default_agent_name(client_filled));
-
-    let identity_payload = json!({
-        "protocol_version": protocol_version,
-        "owner": {
-            "type": "hubu_user",
-            "pub_id": user_id
-        },
-        "agent_name": name.as_str(),
-        "agent_kind": agent_kind
+    let name = role
+        .map(str::to_owned)
+        .or(name)
+        .unwrap_or_else(|| default_agent_name(client_filled));
+    let identity_payload =
+        identity_payload(protocol_version, user_id, &name, role.map(|_| harness));
+    let agent_kind = string_at(&identity_payload, "agent_kind")?;
+    let name = string_at(&identity_payload, "agent_name")?.to_owned();
+    let runtime_environment = "development";
+    let client = json!({
+        "name": report.client_name.as_deref().unwrap_or(if role.is_some() {harness} else {"hubu-cli"}),
+        "version": report.client_version.as_deref().unwrap_or(if role.is_some() {"unknown"} else {env!("CARGO_PKG_VERSION")})
     });
+    let model = report
+        .model_provider
+        .zip(report.model)
+        .map(|(provider, model)| json!({"provider":provider,"model":model}));
     let identity_fingerprint = fingerprint_payload(&identity_payload);
-    let version_payload = json!({
+    let mut version_payload = json!({
         "protocol_version": protocol_version,
         "identity_fingerprint": identity_fingerprint,
         "version_label": version,
         "runtime": {
-            "provider": runtime_provider,
+            "provider": harness,
             "environment": runtime_environment
         },
-        "hubu_client": {
-            "name": "hubu-cli",
-            "version": env!("CARGO_PKG_VERSION")
-        }
+        "hubu_client": client
     });
+    if let Some(model) = &model {
+        version_payload["model"] = model.clone();
+    }
     let version_fingerprint = fingerprint_payload(&version_payload);
 
     let envelope = json!({
@@ -1193,12 +979,12 @@ fn build_registration_envelope(
         },
         "signature": null
     });
-    let review = vec![
+    let mut review = vec![
         ("agent_name".to_string(), name.clone()),
         ("owner".to_string(), format!("{user_name} ({user_id})")),
         ("agent_kind".to_string(), agent_kind.to_string()),
         ("version_label".to_string(), version.to_string()),
-        ("runtime.provider".to_string(), runtime_provider.to_string()),
+        ("runtime.provider".to_string(), harness.to_string()),
         (
             "runtime.environment".to_string(),
             runtime_environment.to_string(),
@@ -1213,6 +999,19 @@ fn build_registration_envelope(
         ),
     ];
 
+    if let Some(role) = role {
+        review.push(("role".into(), role.into()));
+        review.push((
+            "client".into(),
+            format!("{} {}", client["name"], client["version"]),
+        ));
+    }
+    if let Some(model) = model {
+        review.push((
+            "model".into(),
+            format!("{} {}", model["provider"], model["model"]),
+        ));
+    }
     Ok(PreparedRegistration { envelope, review })
 }
 
@@ -1236,15 +1035,8 @@ fn compact_fingerprint(fingerprint: &str) -> String {
 }
 
 fn default_agent_name(client_filled: &serde_json::Map<String, Value>) -> String {
-    let vendor = client_filled
-        .get("agent_identity.vendor")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            client_filled
-                .get("runtime.provider")
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("agent");
+    // This fallback is exclusively the role-less v0.3.0 Codex name.
+    let vendor = "codex";
     let template = client_filled
         .get("agent_name.default_template")
         .and_then(Value::as_str)
@@ -1905,6 +1697,8 @@ fn agent_list(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
             Ok(vec![
                 string_at(agent, "agent_id")?.to_string(),
                 string_at(agent, "display_name")?.to_string(),
+                agent["harness"].as_str().unwrap_or("-").to_owned(),
+                agent["role"].as_str().unwrap_or("-").to_owned(),
                 string_at(agent, "owner_user_id")?.to_string(),
                 agent
                     .get("owner_username")
@@ -1921,6 +1715,8 @@ fn agent_list(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
         &[
             "AGENT ID",
             "NAME",
+            "HARNESS",
+            "ROLE",
             "OWNER USER ID",
             "OWNER USERNAME",
             "ACCOUNT ID",
@@ -3801,7 +3597,7 @@ Connection precedence:
 Examples:
   hubu stack init
   hubu stack doctor --json
-  hubu init codex --token-file ~/.hubu/hubu.auth-token
+  hubu init claude --agent design
   hubu register human --username alice-example --display-name \"Alice Example\"
   hubu register agent --name local-agent --version local-dev
   hubu policy new-template --path policies/policy.yaml
@@ -3828,7 +3624,7 @@ fn print_register_help() {
 
 Usage:
   hubu register human --username USERNAME --display-name NAME [--email EMAIL]
-  hubu register agent [--name NAME] [--version VERSION] [--dry-run]
+  hubu register agent [--harness HARNESS --agent ROLE | --name NAME] [--version VERSION] [--dry-run]
 
 Examples:
   hubu register human --username alice-example --display-name \"Alice Example\" --email alice@example.com
@@ -3915,10 +3711,14 @@ fn print_register_agent_help() {
         "Register an agent for the current human user
 
 Usage:
-  hubu register agent [--name NAME] [--version VERSION] [--dry-run]
+  hubu register agent [--harness HARNESS --agent ROLE | --name NAME] [--version VERSION] [--dry-run]
 
 Options:
-  --name NAME      Agent name (default: guidance vendor/workspace template)
+  --harness NAME   Launch harness (codex, claude, tunnel or a manual client)
+  --agent ROLE     Role on the harness
+  --client-name NAME --client-version VERSION   Report the active MCP client
+  --model-provider NAME --model MODEL           Report the active model
+  --name NAME      Legacy Codex agent name (default: guidance vendor/workspace template)
   --version VALUE  Version label (default: current git short SHA, or dev)
   --dry-run        Print the computed registration envelope without submitting it
 
@@ -4016,7 +3816,7 @@ fn print_init_help() {
 
 Usage:
   hubu init [--policy FILE] [--force]
-  hubu init codex [--stack-profile ABSOLUTE_DIR] [--config FILE] [--mcp-server FILE] [--token-file FILE] [--agent-token-file FILE] [--mcp-state-file FILE] [--operation-key-db FILE] [--gongbu-endpoint URL --gongbu-token-file FILE] [--force] [--dry-run]
+  hubu init codex|claude|tunnel [--agent ROLE] [--stack-profile DIR] [--dry-run]
 
 Options:
   --policy FILE   Policy template path (default: policy.yaml)
@@ -4024,46 +3824,11 @@ Options:
 
 Note:
   Prefer `hubu policy new-template` for new policy files.
-  Use `hubu init codex` to expose Hubu MCP tools to Codex across projects.
+  Use `hubu init claude --help` for harness setup options.
 
 Examples:
   hubu init --policy policies/policy.yaml
-  hubu init codex --token-file ~/.hubu/hubu.auth-token"
-    );
-}
-
-fn print_init_codex_help() {
-    println!(
-        "Configure Codex to discover Hubu MCP tools
-
-Usage:
-  hubu init codex [--stack-profile ABSOLUTE_DIR] [--config FILE] [--mcp-server FILE] [--token-file FILE] [--agent-token-file FILE] [--mcp-state-file FILE] [--operation-key-db FILE] [--gongbu-endpoint URL --gongbu-token-file FILE] [--force] [--dry-run]
-
-Options:
-  --config FILE             Codex config path (default: $CODEX_HOME/config.toml or ~/.codex/config.toml)
-  --stack-profile DIR       Read MCP binary, backend endpoints, and token files from an active rendered stack profile
-  --mcp-server FILE         Selected MCP executable (default: hubu-unified-mcp sibling, then PATH)
-  --token-file FILE         Hubu owner credential file for the server; never given to the MCP (default: $HUBU_AUTH_TOKEN_FILE, ./hubu.auth-token, or ~/.hubu/hubu.auth-token)
-  --agent-token-file FILE   Hubu agent credential file the MCP holds (default: $HUBU_AGENT_TOKEN_FILE or hubu.agent-token beside --token-file)
-  --mcp-state-file FILE      Durable unified MCP operation registry (default: $HUBU_UNIFIED_OPERATION_STATE_PATH or beside --token-file)
-  --operation-key-db FILE    Absolute private helper database for explicitly authorized, preallocated billable operation keys
-  --gongbu-endpoint URL     Optional Gongbu backend URL for the unified entry
-  --gongbu-token-file FILE  Gongbu bearer token file; required with --gongbu-endpoint
-  --force                   Replace an existing unmanaged [mcp_servers.hubu] config block
-  --dry-run                 Print the managed Codex config block without writing files
-
-Notes:
-  Hubu spend tools are pre-approved in Codex; Hubu policy still controls needs_approval outcomes.
-  Omit --operation-key-db until a guarded workflow requires the key-redacted preallocation bridge. The option configures only a non-secret path and never creates or reads a key.
-  The command writes the only supported agent-facing surface, hubu-unified-mcp.
-  The MCP holds only the agent credential, which reaches spend, status, and read routes; owner routes answer owner_authority_required.
-  Owner actions happen through the Hubu CLI or admin portal. Re-run this command to refresh an existing managed Codex config.
-  Start hubu-server with the same HUBU_AUTH_TOKEN_FILE and HUBU_AGENT_TOKEN_FILE shown by this command.
-
-Examples:
-  hubu init codex --token-file ~/.hubu/hubu.auth-token
-  hubu init codex --operation-key-db /absolute/private/operation-keys.sqlite3 --dry-run
-  hubu init codex --dry-run"
+  hubu init claude --agent design"
     );
 }
 

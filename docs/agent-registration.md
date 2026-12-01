@@ -1,17 +1,47 @@
 # Agent registration
 
-Hubu registration binds an agent identity and version to an owner, spending
-account, and active session. The protocol is designed around one rule:
+An agent is a role on one harness. Claude Code’s design and research agents
+have separate accounts, policies and budgets. A design agent on Codex has a
+third account. The owner user ID records the install and stays in the
+fingerprint for compatibility. A change of model or client version creates
+a new version of the same agent. A thread is a session when the harness opens
+one MCP connection per thread. Threads that reach the same agent share its budget.
 
-```text
-agent fills, human reviews, server verifies
+The human selects a role and reviews the version. The client fills in the
+runtime fields and computes the fingerprints. Hubu verifies both fingerprints
+before creating or reusing records.
+
+## Two roles in Claude Code
+
+Start with a running stack and a registered owner. Run these commands in the
+respective project roots. Local scope is the default in Claude Code.
+
+```sh
+(cd ~/work/design && hubu init claude --agent design)
+(cd ~/work/research && hubu init claude --agent research)
 ```
 
-Humans normally provide only an agent name and version label. The client fills
-runtime metadata from the active Hubu session, canonicalizes the identity and
-version payloads, computes their fingerprints, presents a compact review, and
-submits the complete envelope. The server independently canonicalizes and
-hashes both payloads before it creates or reuses any record.
+Claude Code starts `hubu-design` in the design project and `hubu-research`
+in the research project. Each entry has its own agent credential path and
+operation registry. The registration credential is shared by the harness
+install. Rerunning setup refreshes it for both roles.
+
+Use `--scope project` to put an entry in the project’s `.mcp.json`.
+With `--scope user`, every session can see the entry. If both roles are
+visible in one session, it can act as either by calling that role’s tools.
+For a one-off session, put just the desired entry in a project-format file
+and run `claude --mcp-config /absolute/path/design.mcp.json --strict-mcp-config`.
+
+For Codex, `hubu init codex --agent design` installs
+`[mcp_servers.hubu-design]`. Disable other Hubu entries for a session, for
+example `codex -c mcp_servers.hubu-research.enabled=false -c mcp_servers.hubu.enabled=false`.
+Omit `--agent` on Codex to use the original v0.3.0 identity inputs.
+
+The HUB-358 setup writes the registration credential and configures the path
+to each agent credential. First-start creation of that file requires the
+HUB-357 MCP lifecycle implementation. After owner confirmation, set budgets
+by the individual agent IDs shown by `hubu agent list`. The
+[setup reference](unified-mcp.md#setup) covers the tunnel and manual clients.
 
 ## Records and identifiers
 
@@ -47,7 +77,7 @@ the installation-scoped Gongbu caller capability does not select the agent.
 Clients must read the compact registration guidance before collecting fields:
 
 ```text
-hubu registration guidance
+hubu protocol agent-registration
 GET /.well-known/hubu-agent-registration.json
 GET /registration/guidance
 ```
@@ -65,7 +95,8 @@ Clients should not infer registration requirements from prose or hard-code a
 larger questionnaire. The CLI provides the normal low-friction path:
 
 ```sh
-hubu register agent --name codex-agent --version dev
+hubu register agent --harness claude --agent design --version dev \
+  --client-name claude-code --client-version 1 --model-provider example --model design-v1
 ```
 
 When the runtime can supply stable defaults, `hubu register agent` may infer
@@ -78,17 +109,21 @@ The version-1 envelope contains these logical parts:
 ```json
 {
   "protocol_version": "hubu-agent-registration-v1",
-  "owner_user_id": "usr_...",
-  "identity": {},
-  "identity_fingerprint": "sha256:...",
-  "version": {},
-  "version_fingerprint": "sha256:...",
-  "session": {},
+  "identity": { "payload": {}, "fingerprint": "sha256:..." },
+  "version": { "payload": {}, "fingerprint": "sha256:..." },
+  "review": { "display_name": "claude/design" },
   "signature": null
 }
 ```
 
-The identity payload describes the logical agent and its owner-facing labels.
+For a named role the identity fields are `protocol_version`, `owner`,
+`agent_kind: harness_agent`, `harness`, `role`, and `agent_name`. The last
+field uses `harness/role`, so the two design agents have distinct names under
+the existing per-owner name and rename-reservation rules. The version payload
+records the launch target in `runtime.provider`, the reported client name
+and version in `hubu_client`, and the optional reported model in
+`model.provider` and `model.model`. Tunnel clients retain `tunnel` as their
+launch target across client changes.
 The version payload describes the exact implementation, model, tool/runtime,
 and configuration inputs that distinguish one version from another. Session
 data is intentionally excluded from both fingerprints so reconnecting does not
@@ -201,8 +236,8 @@ hubu agent history --agent-id agt_EXACT_AGENT_ID
 ```
 
 The CLI calls `POST /agents/rename` with `agent_id`, `name`, and `reason` only.
-The route is an owner action: it needs the owner credential and an owner
-window, which `hubu-server` opens only after the owner confirms on the Mac
+The route is an owner action: it needs the owner credential and confirmation
+for this action on the Mac
 (see [owner presence](owner-presence.md)), so agent sessions cannot rename
 themselves. Rename is not exposed through
 `hubu-unified-mcp`: there is no rename tool and the unified MCP route allowlist
@@ -212,7 +247,7 @@ A rename:
 
 - keeps the internal agent ID and `agt_...`, and therefore the account,
   budgets, holds, policy assignments, versions, sessions, and ledger history;
-- copies the stored identity payload, replaces only `agent_name`, and computes
+- copies the stored identity payload, updates `agent_name` and the named role when present, and computes
   the new identity fingerprint with the unchanged v1 canonicalization and
   hashing;
 - records the previous and the new fingerprint as aliases of the same agent;

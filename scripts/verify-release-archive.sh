@@ -181,7 +181,7 @@ generated_config="$("${package_dir}/hubu" init codex \
   --gongbu-token-file "${smoke_dir}/gongbu.mcp-token")"
 grep -F '[mcp_servers.hubu]' <<<"${generated_config}" >/dev/null
 grep -E 'command = ".*/hubu-unified-mcp"' <<<"${generated_config}" >/dev/null
-grep -F 'HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE' <<<"${generated_config}" >/dev/null
+grep -F -- '--credential-file' <<<"${generated_config}" >/dev/null
 grep -F 'HUBU_UNIFIED_GONGBU_BEARER_TOKEN_FILE' <<<"${generated_config}" >/dev/null
 if grep -F '[mcp_servers.gongbu]' <<<"${generated_config}" >/dev/null; then
   echo "default agent config emitted a second MCP server entry" >&2
