@@ -9,3 +9,4 @@ the spec wins and the issue is updated.
 | Release | Spec |
 | --- | --- |
 | v0.3.0 | [Owner and agent separation](v0.3.0-owner-agent-separation.md) |
+| v0.3.1 | [Agent identity](v0.3.1-agent-identity.md) |
