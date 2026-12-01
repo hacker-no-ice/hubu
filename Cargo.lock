@@ -968,6 +968,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "getrandom 0.4.3",
  "hubu-common",
  "hubu-core",
  "hubu-feedback",

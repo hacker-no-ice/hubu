@@ -1,0 +1,36 @@
+{
+  "identity": {
+    "fingerprint": "sha256:5549358e5de2f312c3af19934862709542a7cd916b91364e1484d967d981f7a6",
+    "payload": {
+      "agent_kind": "codex_agent",
+      "agent_name": "legacy-design",
+      "owner": {
+        "pub_id": "usr_ccsj6w701gv7",
+        "type": "hubu_user"
+      },
+      "protocol_version": "hubu-agent-registration-v1"
+    }
+  },
+  "protocol_version": "hubu-agent-registration-v1",
+  "review": {
+    "description": "Registered through the Hubu CLI",
+    "display_name": "legacy-design"
+  },
+  "signature": null,
+  "version": {
+    "fingerprint": "sha256:bd74695e270525816d27ec3a5b68b7a5172fda4c8fd08732c95031a601b30a2a",
+    "payload": {
+      "hubu_client": {
+        "name": "hubu-cli",
+        "version": "0.3.0"
+      },
+      "identity_fingerprint": "sha256:5549358e5de2f312c3af19934862709542a7cd916b91364e1484d967d981f7a6",
+      "protocol_version": "hubu-agent-registration-v1",
+      "runtime": {
+        "environment": "development",
+        "provider": "codex"
+      },
+      "version_label": "v1"
+    }
+  }
+}

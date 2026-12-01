@@ -775,7 +775,7 @@ const components = {
     copy:
       "The agent harness launches one default stdio server. The router offers bounded governed submission plus public-handle resume: primitive resume stays within Hubu, governed resume can continue stored Gongbu intent, and completed operations replay from the local registry. Agents discover selectable execution targets and pricing; provider-contract diagnostics and guarded-FLUX attestation remain authenticated operator HTTP endpoints. Governance, provider execution, backend storage, credentials, artifacts, and failures remain with their owners.",
     responsibilities: [
-      ["The only agent surface", "Written by `hubu init codex`, it is the only MCP server in releases and speaks JSON-RPC over stdio."],
+      ["The only agent surface", "`hubu init codex|claude|tunnel` configures one stdio MCP process per role, each with its own credential file and operation registry."],
       ["Separate backends", "Hubu and Gongbu have separate endpoints, credentials, clients, and health probes, with no fallback between them."],
       ["Hubu agent allowlist", "The router uses the Hubu agent credential for registration, spend, policy, budget and ledger reads. Owner administration and governance evidence remain on owner surfaces."],
       ["Live tool catalog", "Probes backends every 30 seconds and notifies clients once when the callable tool set changes."],

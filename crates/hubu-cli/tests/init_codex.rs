@@ -95,37 +95,55 @@ command = "other-mcp"
 "#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hubu"))
-        .current_dir(root.path())
-        .env("CODEX_HOME", root.path().join("codex-home"))
-        .env("HUBU_HOME", root.path().join("hubu-home"))
-        .env_remove("HUBU_URL")
-        .env_remove("HUBU_AUTH_TOKEN")
-        .env_remove("HUBU_AUTH_TOKEN_FILE")
-        .env_remove("HUBU_AGENT_TOKEN")
-        .env_remove("HUBU_AGENT_TOKEN_FILE")
-        .env_remove("HUBU_APPROVAL_TOKEN")
-        .env_remove("HUBU_APPROVAL_TOKEN_FILE")
-        .env_remove("HUBU_RECONCILIATION_TOKEN")
-        .env_remove("HUBU_RECONCILIATION_TOKEN_FILE")
-        .args(["init", "codex", "--mcp-server"])
-        .arg(&mcp_server)
-        .args(["--token-file"])
-        .arg(root.path().join("owner/hubu.auth-token"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let owner = root.path().join("owner/hubu.auth-token");
-    let agent = root.path().join("owner/hubu.agent-token");
-    let owner_token = fs::read_to_string(&owner).unwrap();
-    let agent_token = fs::read_to_string(&agent).unwrap();
-    assert!(agent_token.starts_with("hubu_agent_"));
-    assert_ne!(owner_token.trim(), agent_token.trim());
-
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            for (route, body) in [
+                ("GET /user ", r#"{"user_id":"usr_fixture"}"#),
+                ("POST /agents/registration-credentials ", "{}"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                stream.read_to_string(&mut request).unwrap();
+                assert!(request.starts_with(route));
+                assert!(request.contains("Authorization: Bearer owner-fixture"));
+                assert!(!request.contains("hubu_reg_"));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        }
+    });
+    let configure = |role: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hubu"));
+        command
+            .current_dir(root.path())
+            .env("CODEX_HOME", root.path().join("codex-home"))
+            .env("HUBU_HOME", root.path().join("hubu-home"))
+            .env("HUBU_AUTH_TOKEN", "owner-fixture")
+            .args(["--url", &url, "init", "codex", "--mcp-server"])
+            .arg(&mcp_server);
+        if let Some(role) = role {
+            command.args(["--agent", role]);
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result
+    };
+    let output = configure(None);
+    configure(Some("design"));
+    let first: toml::Table = toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    configure(Some("research"));
+    server.join().unwrap();
     let config = fs::read_to_string(config_path).unwrap();
     for retired in [
         "old-owner-token",
@@ -142,18 +160,76 @@ command = "other-mcp"
     assert!(config.contains("[mcp_servers.hubu.tools.hubu_prompt_spend_approval]"));
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains("HUBU_MCP_TRUST_CLIENT_APPROVAL is retired and ignored"));
-    let canonical_agent = fs::canonicalize(&agent).unwrap();
-    let canonical_owner = fs::canonicalize(&owner).unwrap();
-    assert!(config.contains(&format!(
-        "HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE = \"{}\"",
-        canonical_agent.display()
-    )));
-    assert!(!config.contains(&canonical_owner.display().to_string()));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains(&format!(
-        "HUBU_AGENT_TOKEN_FILE={}",
-        canonical_agent.display()
-    )));
+    assert!(!config.contains("owner-fixture"));
+    assert!(!config.contains("hubu_reg_"));
+    let installed: toml::Table = toml::from_str(&config).unwrap();
+    let servers = &installed["mcp_servers"];
+    assert_eq!(servers["hubu-design"], first["mcp_servers"]["hubu-design"]);
+    let entry = &servers["hubu-design"];
+    assert_eq!(entry["args"][0].as_str(), Some("--credential-file"));
+    assert_ne!(entry["args"][1], servers["hubu-research"]["args"][1]);
+    assert_ne!(
+        entry["env"]["HUBU_UNIFIED_OPERATION_STATE_PATH"],
+        servers["hubu-research"]["env"]["HUBU_UNIFIED_OPERATION_STATE_PATH"]
+    );
+    let path = Path::new(
+        entry["env"]["HUBU_REGISTRATION_TOKEN_FILE"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(fs::read_to_string(path).unwrap().starts_with("hubu_reg_"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn claude_role_entries_share_only_the_registration_credential() {
+    let root = tempdir().unwrap();
+    let server = root.path().join("hubu-unified-mcp");
+    fs::write(&server, "").unwrap();
+    let entry = |role: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hubu"))
+            .env("CLAUDE_CONFIG_DIR", root.path().join("claude"))
+            .env("HUBU_HOME", root.path().join("hubu"))
+            .args([
+                "init",
+                "claude",
+                "--agent",
+                role,
+                "--dry-run",
+                "--mcp-server",
+            ])
+            .arg(&server)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        config["mcpServers"][format!("hubu-{role}")].clone()
+    };
+    let design = entry("design");
+    let research = entry("research");
+    assert_eq!(design["args"][0], "--credential-file");
+    assert_ne!(design["args"][1], research["args"][1]);
+    assert_eq!(design["env"]["HUBU_REGISTRATION_HARNESS"], "claude");
+    assert_eq!(research["env"]["HUBU_REGISTRATION_ROLE"], "research");
+    assert_eq!(
+        design["env"]["HUBU_REGISTRATION_TOKEN_FILE"],
+        research["env"]["HUBU_REGISTRATION_TOKEN_FILE"]
+    );
+    assert_ne!(
+        design["env"]["HUBU_UNIFIED_OPERATION_STATE_PATH"],
+        research["env"]["HUBU_UNIFIED_OPERATION_STATE_PATH"]
+    );
 }
 
 #[test]

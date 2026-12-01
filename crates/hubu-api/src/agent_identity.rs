@@ -126,7 +126,7 @@ fn rename_agent(body: &str, state: &ServerState) -> Result<Value, RenameFailure>
             "agent rename accepts only agent_id, name, and reason: {error}"
         ))
     })?;
-    let new_name = validate_label(&request.name, "name", MAX_AGENT_NAME_CHARS)?;
+    let mut new_name = validate_label(&request.name, "name", MAX_AGENT_NAME_CHARS)?;
     let reason = validate_label(&request.reason, "reason", MAX_RENAME_REASON_CHARS)?;
     let user = authenticated_user(state)?;
 
@@ -165,6 +165,20 @@ fn rename_agent(body: &str, state: &ServerState) -> Result<Value, RenameFailure>
         .clone()
         .unwrap_or_else(|| agent.display_name.clone());
     let mut new_payload = current_payload.clone();
+    if let Some(harness) = current_payload["harness"].as_str() {
+        // The portal edits the displayed `harness/role` name; accept that
+        // form when it keeps the same harness, and the bare role slug.
+        if let Some(role) = new_name.strip_prefix(&format!("{harness}/")) {
+            new_name = role.to_string();
+        }
+        if !hubu_core::registration::valid_registration_slug(&new_name) {
+            return Err(bad_request(format!(
+                "a role agent name must be a role slug or {harness}/<role>; the harness cannot change"
+            )));
+        }
+        new_payload["role"] = json!(new_name);
+        new_name = hubu_core::registration::role_display_name(harness, &new_name);
+    }
     new_payload["agent_name"] = json!(new_name);
     let new_fingerprint = fingerprint_payload(&new_payload);
 

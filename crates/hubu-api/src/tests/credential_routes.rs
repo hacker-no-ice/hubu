@@ -422,7 +422,7 @@ fn confirm_names_the_agent_and_needs_the_owner() {
         .clone();
     assert_eq!(
         record["reason"],
-        "confirm new agent \"design\" on claude (reported by the agent)"
+        "confirm new agent \"claude/design\" on claude (reported by the agent)"
     );
 
     let unknown = confirm(&state, "agt_0000000000000000");
@@ -457,4 +457,82 @@ fn no_credential_value_reaches_storage_or_responses() {
         assert!(!database.contains(token.as_str()));
     }
     std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn registration_credential_cannot_claim_another_harness() {
+    let (path, state) = temp_state("credential-harness");
+    let user = authenticated_user(&state).unwrap();
+    let bootstrap = record_registration_credential(&state, 30);
+    let agent = mint(CredentialKind::Agent, 31);
+    for target in [None, Some("codex")] {
+        let envelope = registration_envelope("design", "v1", &user.pub_id, target);
+        let mut body = serde_json::to_value(envelope).unwrap();
+        body["agent_credential"] = json!({
+            "credential_id": agent.credential_id, "verification_hash": agent.verification_hash
+        });
+        let result = post(&state, "/agents/register", &bootstrap.token, body);
+        assert_eq!(result.status, 400, "{:?}", result.body);
+    }
+    assert_eq!(
+        get(&state, "/agents", TEST_AUTH_TOKEN).body["agents"],
+        json!([])
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn named_roles_get_distinct_accounts_and_budgets_across_harnesses() {
+    let (path, state) = temp_state("role-registration");
+    let owner = authenticated_user(&state).unwrap();
+    let mut accounts = std::collections::HashSet::new();
+    let mut budgets = std::collections::HashSet::new();
+    for (i, (harness, role)) in [
+        ("claude", "design"),
+        ("claude", "research"),
+        ("codex", "design"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bootstrap = mint(CredentialKind::Registration, 40 + i as u8);
+        let result = post(
+            &state,
+            "/agents/registration-credentials",
+            TEST_AUTH_TOKEN,
+            json!({
+                "harness":harness, "credential_id":bootstrap.credential_id, "verification_hash":bootstrap.verification_hash
+            }),
+        );
+        assert_eq!(result.status, 200);
+        let agent = mint(CredentialKind::Agent, 50 + i as u8);
+        let mut envelope = registration_envelope(role, "v1", &owner.pub_id, Some(harness));
+        let mut body = serde_json::to_value(&envelope).unwrap();
+        body["agent_credential"] = json!({"credential_id":agent.credential_id, "verification_hash":agent.verification_hash});
+        let result = post(&state, "/agents/register", &bootstrap.token, body);
+        assert_eq!(result.status, 200, "{:?}", result.body);
+        let id = result.body["agent_id"].as_str().unwrap();
+        assert!(accounts.insert(result.body["account_id"].as_str().unwrap().to_owned()));
+        assert_eq!(confirm(&state, id).status, 200);
+        let budget = create_test_agent_budget(&state, id, 100 + i as i64);
+        assert!(budgets.insert(budget.budget.budget_id));
+        envelope.version.payload["model"] = json!({"provider":"fixture","model":"large"});
+        envelope.version.fingerprint = fingerprint_payload(&envelope.version.payload);
+        let upgraded = post(
+            &state,
+            "/agents/register",
+            &agent.token,
+            serde_json::to_value(envelope).unwrap(),
+        );
+        assert_eq!(upgraded.body["agent_id"], id);
+        assert_eq!(upgraded.body["account_id"], result.body["account_id"]);
+        assert_ne!(upgraded.body["version_id"], result.body["version_id"]);
+        let agents = get(&state, "/agents", TEST_AUTH_TOKEN);
+        assert!(agents.body["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["agent_id"] == id && a["harness"] == harness && a["role"] == role));
+    }
+    std::fs::remove_file(path).unwrap();
 }

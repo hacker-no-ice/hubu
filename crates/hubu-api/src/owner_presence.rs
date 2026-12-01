@@ -526,7 +526,7 @@ pub(crate) fn random_hex(bytes: usize) -> Result<String> {
 pub(crate) fn prompt_label(value: &str) -> String {
     let mut cleaned: String = value
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '/'))
         .skip_while(|&c| c == ' ')
         .take(32)
         .collect();

@@ -96,32 +96,30 @@ supports macOS/Linux locking; inline previews remain deferred in HUB-201.
 
 ## Setup
 
-Install the CLI, Hubu server, Gongbu server, and unified MCP binary from one
-release. The preferred Codex setup is:
+Start the stack and register its owner, then configure one entry per role.
+Use `--stack-profile /absolute/path/to/profile` to select an explicit profile.
 
 ```sh
-hubu init codex
+hubu init codex --agent design
+hubu init claude --agent research --scope local
+hubu init tunnel --agent design
 ```
 
-For a rendered local stack profile:
+Codex gets a managed TOML table; Claude Code gets a scoped stdio entry.
+The tunnel target prints the generated executable launcher to pass as
+`tunnel-client init --mcp-command`. Each role has a separate operation
+registry and credential path. Codex without `--agent` keeps its v0.3.0
+identity and uses the existing operation registry. Restart the affected MCP
+connection after changing its entry.
 
-```sh
-hubu init codex --stack-profile /absolute/path/to/profile
-```
-
-The unified MCP allocates and stores private operation keys. Agents use the
-public operation handle to check status or resume approved work. The
-operation-key skill is retired.
-
-Re-run `hubu init codex` with your existing setup options to replace the
-managed block and remove legacy trust flags and owner capability settings.
-A server launched from an old config ignores the retired
-`HUBU_MCP_TRUST_CLIENT_APPROVAL` variable and reports it once on stderr.
-
-With `--stack-profile`, the command uses the running stack's handoff. Both
-setup forms configure the Hubu agent credential and set a 75-second Codex
-tool timeout so Hubu can complete its 60-second owner confirmation dialog.
-Restart Codex after changing the configuration.
+Setup writes one mode-0600 registration token per harness and stack owner.
+The root is `$CODEX_HOME/hubu/<owner>` (default `~/.codex/hubu/<owner>`),
+`$CLAUDE_CONFIG_DIR/hubu/<owner>` (default `~/.claude/hubu/<owner>`) or
+`~/.local/state/hubu-tunnel/hubu/<owner>`. Each root holds `registration.token`.
+Named roles use `hubu-<role>/agent.token` and `hubu-<role>/operations.sqlite3`.
+The tunnel launcher lives in the same role directory. The registration token
+can submit registrations. Only the owner can confirm a credential and set a
+budget. See the [two-role example](agent-registration.md#two-roles-in-claude-code).
 
 The lifecycle is:
 
@@ -144,9 +142,18 @@ Manual MCP clients configure these inputs for the router:
   human-managed [save folder allowlist](#save-artifacts-into-a-project-folder).
   Managed setup renders `$HUBU_HOME/save-folders.json`.
 - `HUBU_UNIFIED_HUBU_ENDPOINT`
-- `HUBU_UNIFIED_HUBU_BEARER_TOKEN` or
-  `HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE`, using the Hubu agent credential
+- `--credential-file /absolute/private/path/to/agent.token` as MCP process arguments
+- `HUBU_REGISTRATION_TOKEN_FILE`, the path to the harness install’s registration
+  credential. A manual installer generates the registration credential with the
+  [documented format and owner route](agent-registration.md#per-agent-credentials).
+- `HUBU_REGISTRATION_OWNER_ID`, the owner’s public ID, `HUBU_REGISTRATION_HARNESS`,
+  the configured launch target, and `HUBU_REGISTRATION_ROLE`, the role slug
 - the corresponding Gongbu endpoint and installation-scoped caller token
+
+First-start credential creation and registration require the HUB-357 MCP
+implementation. The v0.3.0 client uses a shared agent bearer and does not
+support these per-role launch arguments. Keep an existing v0.3.0 connection
+until the matching per-agent runtime is installed.
 
 Endpoint and credential values are never returned by capability discovery.
 The Gongbu caller token carries no execution identity claim. One configured

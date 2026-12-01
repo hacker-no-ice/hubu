@@ -267,14 +267,6 @@ hubu_agent="$(jq -r '.agent_token_file' "${client_handoff}")"
 gongbu_caller="$(jq -r '.gongbu_token_file' "${client_handoff}")"
 gongbu_hubu="${managed_credential_root}/gongbu/hubu-executor"
 codex_config="${workspace}/codex-config.toml"
-"${hubu_bin}" init codex \
-  --stack-profile "${profile}" \
-  --config "${codex_config}" >/dev/null
-grep -F "HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE = \"${hubu_agent}\"" "${codex_config}" >/dev/null || fail "Codex config omitted the agent credential"
-grep -F '[mcp_servers.hubu.tools.hubu_prompt_spend_approval]' "${codex_config}" >/dev/null || fail "Codex config omitted the approval prompt"
-if grep -Eq 'HUBU_(APPROVAL_TOKEN|RECONCILIATION_TOKEN|MCP_TRUST_)' "${codex_config}"; then
-  fail "Codex config retained a retired capability or trust setting"
-fi
 for directory in "${managed_credential_root}" "${managed_credential_root}/hubu" "${managed_credential_root}/gongbu"; do
   [[ "$(file_mode "${directory}")" == "700" ]] || fail "managed credential directory permissions are not private"
 done
@@ -322,6 +314,15 @@ hubu() {
 
 human_output="$(hubu register human --username hub-140-owner --display-name 'HUB-140 Owner')"
 [[ -n "$(field "${human_output}" user_id)" ]] || fail "could not register the post-start owner"
+CODEX_HOME="${workspace}/codex-home" "${hubu_bin}" init codex \
+  --stack-profile "${profile}" \
+  --config "${codex_config}" >/dev/null
+grep -F -- '--credential-file' "${codex_config}" >/dev/null || fail "Codex config omitted the per-agent credential path"
+grep -F '[mcp_servers.hubu.tools.hubu_prompt_spend_approval]' "${codex_config}" >/dev/null || fail "Codex config omitted the approval prompt"
+if grep -Eq 'HUBU_(APPROVAL_TOKEN|RECONCILIATION_TOKEN|MCP_TRUST_)' "${codex_config}"; then
+  fail "Codex config retained a retired capability or trust setting"
+fi
+
 agent_a_output="$(hubu register agent --name hub-140-agent-a --version v1)"
 agent_b_output="$(hubu register agent --name hub-140-agent-b --version v1)"
 approval_agent_output="$(hubu register agent --name hub-164-approval-agent --version v1)"

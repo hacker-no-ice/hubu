@@ -54,6 +54,8 @@ pub struct RegisterAgentResponse {
 /// Agent identity plus its spend account.
 #[derive(Debug)]
 pub struct AgentWithAccount {
+    pub harness: Option<String>,
+    pub role: Option<String>,
     pub agent: AgentIdentity,
     pub account: AgentAccount,
 }

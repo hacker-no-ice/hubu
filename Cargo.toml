@@ -23,6 +23,7 @@ repository = "https://github.com/hacker-no-ice/hubu"
 rust-version = "1.89"
 
 [workspace.dependencies]
+getrandom = "0.4"
 anstyle = "1"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

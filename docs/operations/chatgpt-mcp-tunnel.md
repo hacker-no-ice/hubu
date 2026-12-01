@@ -122,6 +122,13 @@ commands do not save the key to a file. Do not put it in chat, scripts, or Git.
 
 ## Create the stdio launcher
 
+With the v0.3.1 per-agent runtime, run `hubu init tunnel --agent design`.
+Pass the printed launcher path to `tunnel-client init --mcp-command`. Repeat
+for a second role with a distinct tunnel ID, profile and run. In v0.0.14,
+`tunnel-client run --help` accepts one control-plane tunnel ID per process.
+Each ChatGPT connection selects one of those tunnels.
+
+The following manual launcher is for the v0.3.0 shared-agent installation.
 Create a private state directory and edit a new launcher:
 
 ```sh
@@ -280,6 +287,10 @@ the client, `unset CONTROL_PLANE_API_KEY` clears it from that shell; it does not
 revoke the key in Platform.
 
 ## Capture identity metadata shape
+
+The diagnostic observes `tools/call` only. It cannot establish how often
+ChatGPT sends `initialize` across conversations. Treat the tunnel connection
+as the session until an initialize trace establishes a finer boundary.
 
 When a spend tool reports that it requires supported trusted identity, capture
 what the client actually delivers before changing anything. The opt-in
