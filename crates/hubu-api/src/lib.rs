@@ -7605,6 +7605,32 @@ lease_profiles:
     }
 
     #[test]
+    fn role_agent_rename_accepts_the_role_or_the_same_harness_qualified_name() {
+        let (path, state, user) = rename_test_state("rename-role");
+        let envelope = registration_envelope("design", "dev", &user.user_id, Some("claude"));
+        let registered =
+            to_json(register_agent(serde_json::to_string(&envelope).unwrap(), &state).unwrap());
+        let agent_id = registered["agent_id"].as_str().unwrap().to_string();
+        let agents = route(authenticated_get_request("/agents"), &state).body;
+        assert_eq!(agents["agents"][0]["display_name"], "claude/design");
+
+        let qualified = rename_via_route(&state, &agent_id, "claude/research");
+        assert_eq!(qualified.status, 200, "{}", qualified.body);
+        assert_eq!(qualified.body["display_name"], "claude/research");
+
+        let bare = rename_via_route(&state, &agent_id, "review");
+        assert_eq!(bare.status, 200, "{}", bare.body);
+        assert_eq!(bare.body["display_name"], "claude/review");
+
+        let other_harness = rename_via_route(&state, &agent_id, "codex/review");
+        assert_eq!(other_harness.status, 400, "{}", other_harness.body);
+        let agents = route(authenticated_get_request("/agents"), &state).body;
+        assert_eq!(agents["agents"][0]["harness"], "claude");
+        assert_eq!(agents["agents"][0]["role"], "review");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn rename_revision_audit_is_visible_in_identity_history() {
         let (path, state, user) = rename_test_state("rename-history");
         let registered = register_named(&state, &user, "reserch-agent").unwrap();

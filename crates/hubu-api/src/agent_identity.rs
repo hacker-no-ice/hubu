@@ -166,8 +166,15 @@ fn rename_agent(body: &str, state: &ServerState) -> Result<Value, RenameFailure>
         .unwrap_or_else(|| agent.display_name.clone());
     let mut new_payload = current_payload.clone();
     if let Some(harness) = current_payload["harness"].as_str() {
+        // The portal edits the displayed `harness/role` name; accept that
+        // form when it keeps the same harness, and the bare role slug.
+        if let Some(role) = new_name.strip_prefix(&format!("{harness}/")) {
+            new_name = role.to_string();
+        }
         if !hubu_core::registration::valid_registration_slug(&new_name) {
-            return Err(bad_request("a role agent name must be a role slug"));
+            return Err(bad_request(format!(
+                "a role agent name must be a role slug or {harness}/<role>; the harness cannot change"
+            )));
         }
         new_payload["role"] = json!(new_name);
         new_name = hubu_core::registration::role_display_name(harness, &new_name);
