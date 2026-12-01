@@ -7986,8 +7986,12 @@ lease_profiles:
         assert_eq!(replay.agent_id, first.agent_id);
         assert_eq!(replay.account_id, first.account_id);
         assert_eq!(budget.budget.agent_id, replay.agent_id);
-        let agents = list_agents(&state).unwrap();
-        assert_eq!(agents.agents[0].harness, "codex");
+        let agents = route(
+            credential_request("GET", "/agents", TEST_AUTH_TOKEN),
+            &state,
+        );
+        assert_eq!(agents.status, 200);
+        assert_eq!(agents.body["agents"][0]["harness"], "codex");
         std::fs::remove_file(path).unwrap();
     }
 
