@@ -759,8 +759,13 @@ fn inconsistent_historical_linkage_is_unassigned_and_cannot_reveal_foreign_ids()
         .unwrap()
         .unwrap()
         .id;
-    let bob_budget_id =
-        resolve_budget_id_for_user(&bob_budget.budget.budget_id, &bob_context, &state).unwrap();
+    let bob_budget_id = resolve_budget_id_for_user(
+        &bob_budget.budget.budget_id,
+        &bob_context,
+        &ReadScope::Owner,
+        &state,
+    )
+    .unwrap();
     state.auth.select_owner_user(&alice_owner).unwrap();
     // Fault injection only: simulate an inconsistent pre-existing evidence row.
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -971,7 +976,9 @@ fn ledger_context_requires_actual_hold_budget_and_version() {
     )
     .unwrap();
     let user = authenticated_user_context(&state).unwrap();
-    let other_id = resolve_budget_id_for_user(&other.budget.budget_id, &user, &state).unwrap();
+    let other_id =
+        resolve_budget_id_for_user(&other.budget.budget_id, &user, &ReadScope::Owner, &state)
+            .unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let original: String = conn
         .query_row(
