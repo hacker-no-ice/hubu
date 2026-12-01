@@ -128,11 +128,11 @@ impl Server {
                     let mut request = String::new();
                     stream.read_to_string(&mut request).unwrap();
                     let first_line = request.lines().next().unwrap_or_default();
-                    let health = first_line == "GET /health HTTP/1.1";
-                    let (status, body) = if health {
-                        ("200 OK", r#"{"status":"ok"}"#)
-                    } else {
-                        ("400 Bad Request", r#"{"error":"captured"}"#)
+                    let (status, body) = match first_line {
+                        "GET /health HTTP/1.1" => ("200 OK", r#"{"status":"ok"}"#),
+                        "GET /registration/guidance HTTP/1.1" => ("200 OK", r#"{"protocol_version":"hubu-agent-registration-v1","client_filled":{}}"#),
+                        "GET /registration/owner HTTP/1.1" => ("200 OK", r#"{"user_id":"usr_ccsj6w701gv7","display_name":"Fixture Owner"}"#),
+                        _ => ("400 Bad Request", r#"{"error":"captured"}"#),
                     };
                     write!(
                         stream,
@@ -160,6 +160,45 @@ fn fixture_profile(root: &TempDir, endpoint: &str) -> (PathBuf, PathBuf) {
     let credentials = root.path().join("credentials");
     write_active_handoff(&profile, endpoint, &credentials);
     (profile, credentials)
+}
+
+#[test]
+fn registration_context_reproduces_the_released_codex_envelope() {
+    let root = tempfile::tempdir().unwrap();
+    let credential = root.path().join("registration.token");
+    fs::write(&credential, "fixture-registration").unwrap();
+    let server = Server::start(2);
+    let result = Command::new(env!("CARGO_BIN_EXE_hubu"))
+        .env_clear()
+        .env("HUBU_HOME", root.path())
+        .env("HUBU_REGISTRATION_TOKEN_FILE", credential)
+        .env("HUBU_AGENT_TOKEN", "fixture-agent")
+        .env("HUBU_AUTH_TOKEN", "fixture-owner")
+        .args([
+            "--url",
+            &server.endpoint,
+            "register",
+            "agent",
+            "--name",
+            "legacy-design",
+            "--version",
+            "v1",
+            "--client-version",
+            "0.3.0",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert_success(&result);
+    let requests = server.finish();
+    assert!(requests[1].starts_with("GET /registration/owner "));
+    assert!(requests[1].contains("Authorization: Bearer fixture-registration\r\n"));
+    let envelope: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(include_str!(
+        "../../hubu-api/src/tests/fixtures/v030-codex-registration.json"
+    ))
+    .unwrap();
+    assert_eq!(envelope, recorded);
 }
 
 #[test]

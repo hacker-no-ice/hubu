@@ -102,6 +102,12 @@ hubu register agent --harness claude --agent design --version dev \
 When the runtime can supply stable defaults, `hubu register agent` may infer
 both labels and still show the review before submission.
 
+The client takes the owner public ID from `HUBU_REGISTRATION_OWNER_ID` when
+setup supplies it. Otherwise, `GET /registration/owner` provides `user_id`
+for the identity payload and `display_name` for the review. The owner or a
+registration credential for the selected owner can call it. The full
+`GET /user` profile requires the owner credential.
+
 ## Registration envelope
 
 The version-1 envelope contains these logical parts:
@@ -336,8 +342,8 @@ Rules:
   `agent_pending_owner_confirmation` until the owner confirms. At most 10
   registrations wait at once (`too_many_pending_agents`), and an unconfirmed
   one expires after 7 days.
-- A registration credential reaches only `POST /agents/register`; every other
-  route answers `registration_credential_scope`. Recording a new one for the
+- A registration credential can prepare its envelope with `GET /registration/owner`
+  and submit it with `POST /agents/register`. Other protected routes answer `registration_credential_scope`. Recording a new one for the
   same harness revokes the previous one.
 - Re-registering the same identity with the same credential returns the
   existing ids. A different credential while one is pending or active is

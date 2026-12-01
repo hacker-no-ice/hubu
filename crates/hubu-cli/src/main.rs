@@ -923,7 +923,13 @@ fn prepare_registration(
     let protocol_version = string_at(&guidance, "protocol_version")?;
     let user = match env::var("HUBU_REGISTRATION_OWNER_ID") {
         Ok(id) => json!({"user_id": id}),
-        Err(_) => get_json(base_url, "/user")?,
+        Err(_) => request_json(
+            base_url,
+            "GET",
+            "/registration/owner",
+            None,
+            RequestMode::RegistrationContext,
+        )?,
     };
     let user_id = string_at(&user, "user_id")?;
     let user_name = string_at(&user, "display_name").unwrap_or("Hubu User");
@@ -3098,6 +3104,7 @@ fn version() -> Result<()> {
 #[derive(Clone, Copy)]
 enum RequestMode {
     Agent,
+    RegistrationContext,
     Owner,
     OwnerAction,
     BudgetRetry,
@@ -3133,6 +3140,7 @@ fn request_json_status(
     let body_text = body.map(|body| body.to_string()).unwrap_or_default();
     let token = match mode {
         RequestMode::Agent => target.agent_token()?,
+        RequestMode::RegistrationContext => target.registration_context_token()?,
         _ => target.owner_token()?,
     };
     let authorization_header = token
@@ -3356,6 +3364,21 @@ impl ClientTarget {
         }
     }
 
+    fn registration_context_token(&self) -> Result<Option<String>> {
+        if matches!(self.credentials, CredentialSources::ActiveProfile { .. }) {
+            return self.owner_token();
+        }
+        if let Some(path) = env::var_os("HUBU_REGISTRATION_TOKEN_FILE") {
+            return read_token_file(Path::new(&path)).map(Some);
+        }
+        // Use an explicitly configured operator credential for standalone registration.
+        // An agent-only client must not pick up an ambient owner file.
+        if let Some(token) = configured_token(AUTH_TOKEN_ENV, AUTH_TOKEN_FILE_ENV)? {
+            return Ok(Some(token));
+        }
+        self.agent_token()
+    }
+
     fn agent_token(&self) -> Result<Option<String>> {
         match &self.credentials {
             CredentialSources::ActiveProfile { agent, .. } => {
@@ -3399,17 +3422,18 @@ fn configured_token(value_env: &str, file_env: &str) -> Result<Option<String>> {
         return Ok(Some(value.to_string()));
     }
     env::var_os(file_env)
-        .map(|path| {
-            let path = PathBuf::from(path);
-            let contents = fs::read_to_string(&path)
-                .with_context(|| format!("read Hubu credential file `{}`", path.display()))?;
-            let token = contents.trim();
-            if token.is_empty() {
-                bail!("Hubu credential file `{}` is empty", path.display());
-            }
-            Ok(token.to_string())
-        })
+        .map(|path| read_token_file(Path::new(&path)))
         .transpose()
+}
+
+fn read_token_file(path: &Path) -> Result<String> {
+    let contents = fs::read_to_string(path)
+        .with_context(|| format!("read Hubu credential file `{}`", path.display()))?;
+    let token = contents.trim();
+    if token.is_empty() {
+        bail!("Hubu credential file `{}` is empty", path.display());
+    }
+    Ok(token.to_string())
 }
 
 fn legacy_auth_token() -> Result<Option<String>> {

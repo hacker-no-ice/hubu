@@ -103,8 +103,8 @@ fn strict_permissions() -> Vec<String> {
             ("GET", "/spend/authorizations" | "/spend/authorizations/show") => {
                 "View spend authorization records"
             }
-            ("GET", "/agents" | "/user" | "/owner/presence") => {
-                "View agents, the current user, and owner confirmation availability"
+            ("GET", "/agents" | "/owner/presence") => {
+                "View agents and owner confirmation availability"
             }
             ("GET", "/policies" | "/policies/show") => "View policies",
             ("POST", "/agents/register") => "Register agents",

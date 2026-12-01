@@ -10,7 +10,7 @@
 //! - A pending agent credential is refused everywhere with
 //!   `agent_pending_owner_confirmation`; a revoked one with
 //!   `agent_credential_revoked` on its next request.
-//! - A registration credential reaches only `POST /agents/register`.
+//! - A registration credential can read its registration context and submit a registration.
 //! - On the spend routes, an agent credential cannot name another account
 //!   (`agent_account_mismatch`), and the shared credential no longer works
 //!   for an account that has its own credential.
@@ -231,12 +231,14 @@ pub(super) fn resolve_principal(token: &str, state: &ServerState) -> Result<Prin
     }
 }
 
-/// A registration credential reaches only `POST /agents/register`.
+/// Registration credentials can prepare and submit registrations.
 pub(super) fn registration_scope_refusal(
     request: &HttpRequest,
     principal: &Principal,
+    access: RouteAccess,
 ) -> Option<HttpResponse> {
     (principal.class == CredentialClass::Registration
+        && access != RouteAccess::RegistrationContext
         && !(request.method == "POST" && request.path == "/agents/register"))
         .then(|| {
             CredentialRefusal::new(
@@ -244,7 +246,7 @@ pub(super) fn registration_scope_refusal(
                 "registration_credential_scope",
                 "stop",
                 format!(
-                    "{} {} is not available to a registration credential; it can only submit registrations",
+                    "{} {} is not available to a registration credential; it can only prepare and submit registrations",
                     request.method, request.path
                 ),
             )
@@ -371,6 +373,29 @@ fn validate_harness(harness: &str) -> Result<()> {
     }
 }
 
+pub(super) fn registration_owner(principal: &Principal, state: &ServerState) -> Result<Value> {
+    let user = authenticated_user(state)?;
+    check_registration_owner(principal, &user.id)?;
+    Ok(json!({ "user_id": user.pub_id, "display_name": user.display_name }))
+}
+
+fn check_registration_owner(principal: &Principal, owner_user_id: &UserId) -> Result<()> {
+    if principal
+        .registration
+        .as_ref()
+        .is_some_and(|registration| &registration.owner_user_id != owner_user_id)
+    {
+        return Err(CredentialRefusal::new(
+            403,
+            "registration_credential_scope",
+            "stop",
+            "this registration credential belongs to another owner",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Checks a registration against the presenting principal before anything is
 /// created, so a refused registration leaves no new agent behind.
 pub(super) fn precheck_registration(
@@ -389,17 +414,7 @@ pub(super) fn precheck_registration(
         )
         .into());
     }
-    if let Some(registration) = &principal.registration {
-        if &registration.owner_user_id != owner_user_id {
-            return Err(CredentialRefusal::new(
-                403,
-                "registration_credential_scope",
-                "stop",
-                "this registration credential belongs to another owner",
-            )
-            .into());
-        }
-    }
+    check_registration_owner(principal, owner_user_id)?;
     if let Some(own) = &principal.agent {
         // An agent's own credential may re-register only that agent (spec
         // 5.7), and cannot bring a second credential.

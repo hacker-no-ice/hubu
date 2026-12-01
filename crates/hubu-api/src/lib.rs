@@ -1945,7 +1945,6 @@ fn dispatch_route_locked(
     let request_now = Utc::now();
     let budget_versions_public_id = budget_versions_public_id(&request.path).map(str::to_string);
     let result = match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/user") => current_user(state).map(to_json),
         ("GET", "/agents") => {
             list_agents_for_scope(state, scope, query_flag(&request, "all")).map(to_json)
         }
@@ -1985,6 +1984,7 @@ fn dispatch_route_locked(
             .map_err(Into::into),
         ("GET", "/registration/guidance")
         | ("GET", "/.well-known/hubu-agent-registration.json") => Ok(registration_guidance()),
+        ("GET", "/user") => current_user(state).map(to_json),
         ("GET", "/users") => list_users(state).map(to_json),
         ("POST", "/init") => init(request.body, state).map(to_json),
         ("POST", "/user/spending-target") => set_spending_target(request.body, state).map(to_json),
@@ -2350,8 +2350,7 @@ fn spend_retry_error_response(error: &anyhow::Error) -> (u16, Option<Value>) {
 enum CredentialClass {
     Owner,
     Agent,
-    /// Reaches only `POST /agents/register` (spec 5.4); the route layer
-    /// refuses it everywhere else.
+    /// Reads registration context and submits registrations.
     Registration,
 }
 
@@ -2370,6 +2369,8 @@ impl CredentialClass {
 enum RouteAccess {
     /// The agent allowlist: reachable by the agent credential and the owner.
     Agent,
+    /// Reads the two owner fields needed to prepare a registration.
+    RegistrationContext,
     /// Owner bearer only: owner reads and tightening writes. Needs no owner
     /// window and never prompts.
     OwnerBearer,
@@ -2385,7 +2386,9 @@ impl RouteAccess {
     fn admits(self, class: CredentialClass) -> bool {
         match (self, class) {
             (_, CredentialClass::Owner) => true,
-            (Self::Agent, CredentialClass::Agent | CredentialClass::Registration) => true,
+            (Self::Agent, CredentialClass::Agent | CredentialClass::Registration)
+            | (Self::RegistrationContext, CredentialClass::Registration) => true,
+            (Self::RegistrationContext, CredentialClass::Agent) => false,
             (
                 Self::OwnerBearer | Self::OwnerAction | Self::Executor,
                 CredentialClass::Agent | CredentialClass::Registration,
@@ -2396,6 +2399,7 @@ impl RouteAccess {
     fn as_str(self) -> &'static str {
         match self {
             Self::Agent => "agent",
+            Self::RegistrationContext => "registration_context",
             Self::OwnerBearer => "owner_bearer",
             Self::OwnerAction => "owner_action",
             Self::Executor => "executor",
@@ -2426,14 +2430,18 @@ const ROUTE_ACCESS: &[(&str, &str, RouteAccess)] = &[
     ("GET", "/spend/authorizations/show", RouteAccess::Agent),
     ("GET", "/watch", RouteAccess::Agent),
     ("GET", "/agents", RouteAccess::Agent),
-    ("GET", "/user", RouteAccess::Agent),
     ("GET", "/policies", RouteAccess::Agent),
     ("GET", "/policies/show", RouteAccess::Agent),
-    // Also the one route a registration credential reaches. A registration
-    // that brings a credential stays pending until the owner confirms it.
+    // A registration that brings a credential stays pending until confirmation.
     ("POST", "/agents/register", RouteAccess::Agent),
     ("GET", "/owner/presence", RouteAccess::Agent),
+    (
+        "GET",
+        "/registration/owner",
+        RouteAccess::RegistrationContext,
+    ),
     // Owner reads.
+    ("GET", "/user", RouteAccess::OwnerBearer),
     ("GET", "/users", RouteAccess::OwnerBearer),
     ("GET", "/user/spending-target", RouteAccess::OwnerBearer),
     (
@@ -2927,6 +2935,7 @@ fn registration_guidance() -> Value {
             }
         ],
         "client_filled": {
+            "owner.pub_id": "HUBU_REGISTRATION_OWNER_ID from setup or user_id from GET /registration/owner",
             "agent_identity.vendor": "codex",
             "agent_name.default_template": "{vendor}-{workspace}",
             "harness": "configured launch target",
@@ -3008,7 +3017,7 @@ fn registration_guidance() -> Value {
             "verification_hash": "sha256: followed by the lowercase hex SHA-256 of the secret part",
             "minted_by": "the client that registers (the Hubu MCP server); it writes the credential to the agent's own credential file with mode 0600 before registering",
             "register_field": "send agent_credential {credential_id, verification_hash, harness?} beside the envelope or simple fields in POST /agents/register",
-            "registration_credential": "hubu_reg_<credential_id>_<secret>, written by hubu init <harness>; it reaches only POST /agents/register and must bring agent_credential",
+            "registration_credential": "hubu_reg_<credential_id>_<secret>, written by hubu init <harness>; it can read user_id and display_name from GET /registration/owner and submit POST /agents/register with agent_credential",
             "pending": "a new credential is pending until the owner confirms it with POST /agents/confirm (an owner action); every request with it is refused with agent_pending_owner_confirmation",
             "pending_limits": "at most 10 registrations wait for the owner at once (too_many_pending_agents); an unconfirmed registration expires after 7 days",
             "re_registration": "the same identity with the same credential returns the existing ids; a different credential while one is pending or active is refused with agent_already_registered",
@@ -8339,6 +8348,7 @@ lease_profiles:
         ("GET", "/agents", "/agents"),
         ("GET", "/agents?all=true", "/agents"),
         ("GET", "/user", "/user"),
+        ("GET", "/registration/owner", "/registration/owner"),
         ("GET", "/policies", "/policies"),
         ("GET", "/policies/show", "/policies/show"),
         ("POST", "/agents/register", "/agents/register"),
@@ -8459,7 +8469,10 @@ lease_profiles:
                         "agent credential must reach {method} {sample}: {:?}",
                         agent.body
                     ),
-                    RouteAccess::OwnerBearer | RouteAccess::OwnerAction | RouteAccess::Executor => {
+                    RouteAccess::OwnerBearer
+                    | RouteAccess::OwnerAction
+                    | RouteAccess::Executor
+                    | RouteAccess::RegistrationContext => {
                         assert!(
                             is_owner_authority_rejection(&agent),
                             "agent credential must be rejected on {method} {sample}: {} {:?}",
