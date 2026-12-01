@@ -15,8 +15,8 @@
 //!   (`agent_account_mismatch`), and the shared credential no longer works
 //!   for an account that has its own credential.
 //!
-//! Sessions on the spend path, an optional `account_id`, and scoped reads
-//! follow in HUB-162 and HUB-360.
+//! Reads are scoped to the agent's account in `read_scope` (HUB-360).
+//! Sessions on the spend path and an optional `account_id` follow in HUB-162.
 use super::*;
 use hubu_common::models::AgentIdentity;
 use hubu_core::agent_credential::{

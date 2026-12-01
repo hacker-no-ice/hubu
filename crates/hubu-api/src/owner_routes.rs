@@ -38,7 +38,8 @@ struct OwnerActionSpec {
 
 pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
     if is_public_route(&request) {
-        return dispatch_route(request, state);
+        // Public routes read no account data.
+        return dispatch_route(request, state, &ReadScope::Owner);
     }
     let principal = match authenticate_request(&request, state) {
         Ok(principal) => principal,
@@ -71,6 +72,7 @@ pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
         }
     };
     let class = principal.class;
+    let scope = ReadScope::for_principal(&principal);
     if let Some(response) = agent_credentials::registration_scope_refusal(&request, &principal) {
         return response;
     }
@@ -103,7 +105,7 @@ pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
                     if let Err(error) = record_presence(state, &record) {
                         return internal_presence_error(&error);
                     }
-                    return dispatch_route_locked(request, state, delegated_policy_id);
+                    return dispatch_route_locked(request, state, &scope, delegated_policy_id);
                 }
                 Ok(None) => {}
                 Err(error) => return internal_presence_error(&error),
@@ -138,10 +140,10 @@ pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
         (_, "POST", "/agents/register") if class != CredentialClass::Owner => {
             register_as(request, state, &principal)
         }
-        (_, "POST", "/spend/approval/prompt") => approval_prompt(request, state, client),
+        (_, "POST", "/spend/approval/prompt") => approval_prompt(request, state, client, &scope),
         (RouteAccess::OwnerAction, _, _) => owner_action(request, state, client),
         (RouteAccess::OwnerBearer, "POST", _) => tightening(request, state, client),
-        _ => dispatch_route(request, state),
+        _ => dispatch_route(request, state, &scope),
     }
 }
 
@@ -191,7 +193,7 @@ fn owner_action(request: HttpRequest, state: &ServerState, client: OwnerClient) 
         Ok(None) if position.is_some() => return approval_not_pending(),
         // An approval that is no longer pending: the handler replays or
         // rejects it without granting anything new.
-        Ok(None) => return dispatch_route(request, state),
+        Ok(None) => return dispatch_route(request, state, &ReadScope::Owner),
         Err(error) => return invalid_owner_action(&request, &error),
     };
     if let Some((position, total)) = position {
@@ -201,7 +203,7 @@ fn owner_action(request: HttpRequest, state: &ServerState, client: OwnerClient) 
         return presence_required(&spec);
     }
     match (spec.kind, prompt_and_record(state, &spec, client)) {
-        (_, Ok(_)) => dispatch_route(request, state),
+        (_, Ok(_)) => dispatch_route(request, state, &ReadScope::Owner),
         // Deny closes the request in every flow (spec 5.6, owner decision
         // 2026-11-19): the owner's own Approve and an agent-raised prompt
         // behave the same.
@@ -255,7 +257,7 @@ fn tightening(request: HttpRequest, state: &ServerState, client: OwnerClient) ->
     if let Err(error) = record_presence(state, &record) {
         return internal_presence_error(&error);
     }
-    dispatch_route(request, state)
+    dispatch_route(request, state, &ReadScope::Owner)
 }
 
 #[derive(Deserialize)]
@@ -266,8 +268,14 @@ struct ApprovalPromptHttpRequest {
 
 /// `POST /spend/approval/prompt` (spec section 5.6). An `Agent` route: the
 /// agent may raise the approval dialog after the owner says yes in chat, but
-/// only the owner's confirmation approves.
-fn approval_prompt(request: HttpRequest, state: &ServerState, client: OwnerClient) -> HttpResponse {
+/// only the owner's confirmation approves. An agent's own credential reaches
+/// only its own requests; another account's answers like a missing one.
+fn approval_prompt(
+    request: HttpRequest,
+    state: &ServerState,
+    client: OwnerClient,
+    scope: &ReadScope,
+) -> HttpResponse {
     let body: ApprovalPromptHttpRequest = match serde_json::from_str(&request.body) {
         Ok(body) => body,
         Err(error) => {
@@ -280,7 +288,9 @@ fn approval_prompt(request: HttpRequest, state: &ServerState, client: OwnerClien
             }
         }
     };
-    let spec = match with_dispatch(state, || approval_spec(&body.approval_request_id, state)) {
+    let spec = match with_dispatch(state, || {
+        approval_spec(&body.approval_request_id, scope, state)
+    }) {
         Ok(Some(spec)) => spec,
         Ok(None) => return approval_not_pending(),
         Err(error) => return invalid_owner_action(&request, &error),
@@ -302,7 +312,7 @@ fn approval_prompt(request: HttpRequest, state: &ServerState, client: OwnerClien
                 "approved".to_string()
             } else {
                 with_dispatch(state, || {
-                    get_spend_approval(Some(&body.approval_request_id), state)
+                    get_spend_approval(Some(&body.approval_request_id), scope, state)
                         .ok()
                         .map(|approval| approval.status)
                 })
@@ -333,7 +343,8 @@ fn approval_not_pending() -> HttpResponse {
     }
 }
 
-/// Resolves an approval as `decision` under the dispatch lock.
+/// Resolves an approval as `decision` under the dispatch lock, with the
+/// owner's authority: the caller already holds the owner's answer.
 fn resolve_approval(
     state: &ServerState,
     approval_request_id: &str,
@@ -352,6 +363,7 @@ fn resolve_approval(
             .to_string(),
         },
         state,
+        &ReadScope::Owner,
     )
 }
 
@@ -568,7 +580,7 @@ fn format_money(amount: &str, currency: Option<&str>) -> Result<String> {
 }
 
 fn agent_name(state: &ServerState, agent_pub_id: &str) -> Result<String> {
-    let agents = to_json(list_agents_for_scope(state, true)?);
+    let agents = to_json(list_agents_for_scope(state, &ReadScope::Owner, true)?);
     agents["agents"]
         .as_array()
         .and_then(|agents| {
@@ -606,7 +618,7 @@ fn owner_action_spec(
             let map = body_object(&request.body)?;
             let amount = body_str(&map, "amount_limit")
                 .ok_or_else(|| anyhow!("budget update requires `amount_limit`"))?;
-            let budgets = to_json(list_budgets_at(state, true, Utc::now())?);
+            let budgets = to_json(list_budgets_at(state, &ReadScope::Owner, true, Utc::now())?);
             let budget = budgets["budgets"]
                 .as_array()
                 .and_then(|budgets| {
@@ -723,7 +735,7 @@ fn owner_action_spec(
         }
         ("POST", "/spend/approval/resolve") => {
             let request: ResolveSpendApprovalHttpRequest = serde_json::from_str(&request.body)?;
-            approval_spec(&request.approval_request_id, state)
+            approval_spec(&request.approval_request_id, &ReadScope::Owner, state)
         }
         ("POST", "/spend/executor/settle" | "/spend/executor/release") => {
             let map = body_object(&request.body)?;
@@ -753,9 +765,10 @@ fn owner_action_spec(
 /// longer pending.
 fn approval_spec(
     approval_request_id: &str,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<Option<OwnerActionSpec>> {
-    let approval = to_json(get_spend_approval(Some(approval_request_id), state)?);
+    let approval = to_json(get_spend_approval(Some(approval_request_id), scope, state)?);
     if approval["status"].as_str() != Some("pending") {
         return Ok(None);
     }

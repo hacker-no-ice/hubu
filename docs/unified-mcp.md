@@ -225,6 +225,13 @@ and executor or reconciliation operations use their owner or executor surfaces.
 Calling a retired tool returns an MCP tool error directing the caller to the
 Hubu admin portal.
 
+Reads follow the credential. With an agent's own credential (v0.3.1), the
+agent, budget, ledger, authorization record and approval tools return only that
+agent's account, and `hubu_show_policy` returns only the policy that applies to
+it. An id from another account answers exactly like one that does not exist,
+and `hubu_prompt_spend_approval` accepts only the agent's own requests. The
+owner and the shared v0.3.0 agent credential keep the owner's whole view.
+
 Spend submission, authorization, and composite governed execution follow
 Hubu policy. When policy requires human approval, the composite returns
 `approval_required` before payment or provider work. Show the immutable
@@ -278,8 +285,8 @@ trusted harness identity and a newly allocated private operation key.
   for byte without recomputing timing or repeating backend mutation.
   Nonterminal `approval_required` and `in_progress` responses are not cached, so
   later calls can project an approved or completed durable state.
-- `hubu_get_spend_approval` reads the owner-scoped immutable review and durable
-  `pending`, `approved`, or `denied` status without using approval authority.
+- `hubu_get_spend_approval` reads the immutable review and durable `pending`,
+  `approved`, or `denied` status without using approval authority.
 - `hubu_prompt_spend_approval` raises the server's owner confirmation dialog
   for one pending request. The response withholds authorization continuations
   so the agent resumes separately by public handle.
@@ -385,8 +392,9 @@ The composite outcome is one of:
 
 The approval tools have deliberately separate jobs:
 
-- `hubu_get_spend_approval` accepts only `approval_request_id`. It is an
-  owner-scoped read and returns the immutable review plus its durable status.
+- `hubu_get_spend_approval` accepts only `approval_request_id`. It is a read,
+  scoped like the others in the [approval boundary](#approval-boundary), and
+  returns the immutable review plus its durable status.
 - `hubu_prompt_spend_approval` accepts only `approval_request_id`. Call it
   after the owner says to approve in the conversation. The owner confirms
   the request on the Mac. The result carries the durable approval state and
@@ -872,8 +880,9 @@ The router implementation and ownership map live in
 
 `hubu_list_ledger` reads canonical wallet/provider/adjustment postings with
 optional agent/account/budget filters and pagination. `hubu_list_authorization_records`
-discovers owner-scoped authorization records; `hubu_get_authorization_record` accepts
-only a public `authorization_id`, never a private operation key. Exact values,
+discovers authorization records; `hubu_get_authorization_record` accepts
+only a public `authorization_id`, never a private operation key. With an
+agent's own credential all three return only that agent's account. Exact values,
 full-budget coverage and safe evidence references follow the
 [history contract](ledger-history.md).
 

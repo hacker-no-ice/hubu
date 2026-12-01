@@ -3,8 +3,8 @@
 use super::*;
 use hubu_core::agent_credential::{format_credential, parse_credential, CredentialKind};
 
-struct Minted {
-    token: String,
+pub(super) struct Minted {
+    pub(super) token: String,
     credential_id: String,
     verification_hash: String,
     secret: String,
@@ -28,7 +28,7 @@ fn mint(kind: CredentialKind, seed: u8) -> Minted {
     }
 }
 
-fn temp_state(label: &str) -> (std::path::PathBuf, ServerState) {
+pub(super) fn temp_state(label: &str) -> (std::path::PathBuf, ServerState) {
     let path = std::env::temp_dir().join(format!("hubu-api-{label}-{}.sqlite", UserId::new()));
     let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
     init(
@@ -39,14 +39,14 @@ fn temp_state(label: &str) -> (std::path::PathBuf, ServerState) {
     (path, state)
 }
 
-fn post(state: &ServerState, path: &str, token: &str, body: Value) -> HttpResponse {
+pub(super) fn post(state: &ServerState, path: &str, token: &str, body: Value) -> HttpResponse {
     route(
         credential_request_with_body("POST", path, token, body),
         state,
     )
 }
 
-fn get(state: &ServerState, path: &str, token: &str) -> HttpResponse {
+pub(super) fn get(state: &ServerState, path: &str, token: &str) -> HttpResponse {
     route(credential_request("GET", path, token), state)
 }
 
@@ -87,7 +87,7 @@ fn register_with(
     )
 }
 
-fn confirm(state: &ServerState, agent_id: &str) -> HttpResponse {
+pub(super) fn confirm(state: &ServerState, agent_id: &str) -> HttpResponse {
     post(
         state,
         "/agents/confirm",
@@ -116,7 +116,7 @@ fn error_code(response: &HttpResponse) -> &str {
 }
 
 /// A pending agent: registered with a registration credential, not confirmed.
-fn pending_agent(state: &ServerState, name: &str, seed: u8) -> (Minted, Value) {
+pub(super) fn pending_agent(state: &ServerState, name: &str, seed: u8) -> (Minted, Value) {
     let registration = record_registration_credential(state, seed);
     let agent = mint(CredentialKind::Agent, seed.wrapping_add(1));
     let response = register_with(state, &registration.token, name, &agent);

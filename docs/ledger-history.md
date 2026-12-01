@@ -1,7 +1,9 @@
 # Ledger and authorization records
 
 Hubu exposes one owner-scoped history model through HTTP, the CLI, and unified
-MCP. These are read operations: they never authorize, claim, settle, release,
+MCP. An agent's own credential reads it narrowed to its account (v0.3.1), and
+an id from another account answers like one that does not exist. These are read
+operations: they never authorize, claim, settle, release,
 correct a posting, or execute a provider request. Provider settlement writes the
 [canonical ledger](ledger-accounting.md) before history reads it.
 

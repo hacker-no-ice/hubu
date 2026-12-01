@@ -23,7 +23,11 @@ operation identity and recovery state across restarts for retries, status and
 approval resume. Hubu owns financial state; Gongbu owns managed execution.
 
 Prerequisites below describe availability. Credential scopes, request
-validation, and server-side owner confirmation still apply.
+validation, and server-side owner confirmation still apply. With an agent's own
+credential (v0.3.1), the Hubu reads return only that agent's account and the
+one policy that applies to it, and an id from another account answers like one
+that does not exist. The owner and the shared v0.3.0 agent credential keep the
+owner's whole view.
 
 ### Discovery and support
 
@@ -95,8 +99,8 @@ Resuming a stored governed-execution intent also requires ready Gongbu.
 | Tool | Prerequisites | Purpose |
 | --- | --- | --- |
 | `hubu_list_ledger` | Hubu | Canonical recorded spend, agent-budget filters and coverage |
-| `hubu_list_authorization_records` | Hubu | Paginated owner-scoped authorization discovery |
-| `hubu_get_authorization_record` | Hubu | Owner-scoped public authorization record inspection |
+| `hubu_list_authorization_records` | Hubu | Paginated authorization discovery |
+| `hubu_get_authorization_record` | Hubu | Public authorization record inspection |
 
 Backend outages can reduce discovery. The current inventory is maintained in
 the [routing fixture](../fixtures/unified-mcp-routing-v1.json),
