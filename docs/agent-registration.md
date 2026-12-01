@@ -1,17 +1,47 @@
 # Agent registration
 
-Hubu registration binds an agent identity and version to an owner, spending
-account, and active session. The protocol is designed around one rule:
+An agent is a role on one harness. Claude Code’s design and research agents
+have separate accounts, policies and budgets. A design agent on Codex has a
+third account. The owner user ID records the install and stays in the
+fingerprint for compatibility. A change of model or client version creates
+a new version of the same agent. A thread is a session when the harness opens
+one MCP connection per thread. Threads that reach the same agent share its budget.
 
-```text
-agent fills, human reviews, server verifies
+The human selects a role and reviews the version. The client fills in the
+runtime fields and computes the fingerprints. Hubu verifies both fingerprints
+before creating or reusing records.
+
+## Two roles in Claude Code
+
+Start with a running stack and a registered owner. Run these commands in the
+respective project roots. Local scope is the default in Claude Code.
+
+```sh
+(cd ~/work/design && hubu init claude --agent design)
+(cd ~/work/research && hubu init claude --agent research)
 ```
 
-Humans normally provide only an agent name and version label. The client fills
-runtime metadata from the active Hubu session, canonicalizes the identity and
-version payloads, computes their fingerprints, presents a compact review, and
-submits the complete envelope. The server independently canonicalizes and
-hashes both payloads before it creates or reuses any record.
+Claude Code starts `hubu-design` in the design project and `hubu-research`
+in the research project. Each entry has its own agent credential path and
+operation registry. The registration credential is shared by the harness
+install. Rerunning setup refreshes it for both roles.
+
+Use `--scope project` to put an entry in the project’s `.mcp.json`.
+With `--scope user`, every session can see the entry. If both roles are
+visible in one session, it can act as either by calling that role’s tools.
+For a one-off session, put just the desired entry in a project-format file
+and run `claude --mcp-config /absolute/path/design.mcp.json --strict-mcp-config`.
+
+For Codex, `hubu init codex --agent design` installs
+`[mcp_servers.hubu-design]`. Disable other Hubu entries for a session, for
+example `codex -c mcp_servers.hubu-research.enabled=false -c mcp_servers.hubu.enabled=false`.
+Omit `--agent` on Codex to use the original v0.3.0 identity inputs.
+
+The HUB-358 setup writes the registration credential and configures the path
+to each agent credential. First-start creation of that file requires the
+HUB-357 MCP lifecycle implementation. After owner confirmation, set budgets
+by the individual agent IDs shown by `hubu agent list`. The
+[setup reference](unified-mcp.md#setup) covers the tunnel and manual clients.
 
 ## Records and identifiers
 
@@ -47,7 +77,7 @@ the installation-scoped Gongbu caller capability does not select the agent.
 Clients must read the compact registration guidance before collecting fields:
 
 ```text
-hubu registration guidance
+hubu protocol agent-registration
 GET /.well-known/hubu-agent-registration.json
 GET /registration/guidance
 ```
@@ -65,7 +95,8 @@ Clients should not infer registration requirements from prose or hard-code a
 larger questionnaire. The CLI provides the normal low-friction path:
 
 ```sh
-hubu register agent --name codex-agent --version dev
+hubu register agent --harness claude --agent design --version dev \
+  --client-name claude-code --client-version 1 --model-provider example --model design-v1
 ```
 
 When the runtime can supply stable defaults, `hubu register agent` may infer
@@ -78,17 +109,21 @@ The version-1 envelope contains these logical parts:
 ```json
 {
   "protocol_version": "hubu-agent-registration-v1",
-  "owner_user_id": "usr_...",
-  "identity": {},
-  "identity_fingerprint": "sha256:...",
-  "version": {},
-  "version_fingerprint": "sha256:...",
-  "session": {},
+  "identity": { "payload": {}, "fingerprint": "sha256:..." },
+  "version": { "payload": {}, "fingerprint": "sha256:..." },
+  "review": { "display_name": "claude/design" },
   "signature": null
 }
 ```
 
-The identity payload describes the logical agent and its owner-facing labels.
+For a named role the identity fields are `protocol_version`, `owner`,
+`agent_kind: harness_agent`, `harness`, `role`, and `agent_name`. The last
+field uses `harness/role`, so the two design agents have distinct names under
+the existing per-owner name and rename-reservation rules. The version payload
+records the launch target in `runtime.provider`, the reported client name
+and version in `hubu_client`, and the optional reported model in
+`model.provider` and `model.model`. Tunnel clients retain `tunnel` as their
+launch target across client changes.
 The version payload describes the exact implementation, model, tool/runtime,
 and configuration inputs that distinguish one version from another. Session
 data is intentionally excluded from both fingerprints so reconnecting does not
@@ -201,8 +236,8 @@ hubu agent history --agent-id agt_EXACT_AGENT_ID
 ```
 
 The CLI calls `POST /agents/rename` with `agent_id`, `name`, and `reason` only.
-The route is an owner action: it needs the owner credential and an owner
-window, which `hubu-server` opens only after the owner confirms on the Mac
+The route is an owner action: it needs the owner credential and confirmation
+for this action on the Mac
 (see [owner presence](owner-presence.md)), so agent sessions cannot rename
 themselves. Rename is not exposed through
 `hubu-unified-mcp`: there is no rename tool and the unified MCP route allowlist
@@ -212,7 +247,7 @@ A rename:
 
 - keeps the internal agent ID and `agt_...`, and therefore the account,
   budgets, holds, policy assignments, versions, sessions, and ledger history;
-- copies the stored identity payload, replaces only `agent_name`, and computes
+- copies the stored identity payload, updates `agent_name` and the named role when present, and computes
   the new identity fingerprint with the unchanged v1 canonicalization and
   hashing;
 - records the previous and the new fingerprint as aliases of the same agent;
@@ -251,6 +286,77 @@ Agents registered before identity payloads were stored are renamed by
 rebuilding the payload Hubu's own clients send and accepting it only when it
 reproduces the stored fingerprint exactly. Otherwise the rename fails with
 `agent_rename_identity_payload_unavailable`.
+
+## Per-agent credentials
+
+Since v0.3.1 (HUB-357) each agent can hold its own credential, bound to its one
+account. The v0.3.1 tech spec, section 5, is the design; this section describes
+what the server enforces today.
+
+The client mints the secret and Hubu never sees it. A credential is
+`hubu_agent_<credential_id>_<secret>`: a 16-byte id and a 32-byte secret, both
+lowercase base32 without padding. The client writes it to the agent's own
+credential file (mode 0600) and registers with only the id and the
+verification hash, `sha256:` plus the hex SHA-256 of the secret:
+
+```json
+{
+  "name": "design",
+  "version": "v1",
+  "agent_credential": {
+    "credential_id": "<26 base32 characters>",
+    "verification_hash": "sha256:<64 hex characters>",
+    "harness": "claude"
+  }
+}
+```
+
+`agent_credential` sits beside either the envelope or the simple fields.
+
+| Step | Route | Who |
+|---|---|---|
+| Record a registration credential (`hubu_reg_...`) minted by `hubu init <harness>` | `POST /agents/registration-credentials` with `harness`, `credential_id`, `verification_hash` | Owner credential; no prompt, recorded as `registration_credential.create` |
+| Register an agent with its credential hash | `POST /agents/register` | Registration credential (must bring `agent_credential`), owner, or the agent's own credential |
+| Confirm one or more pending agents | `POST /agents/confirm` with `agent_ids` | Owner action (`agent.confirm`), one dialog for the whole list |
+| Revoke an agent's credential | `POST /agents/credential/revoke` with `agent_id` | Owner action (`agent.credential.revoke`) |
+| Replace an agent's credential | `POST /agents/credential/rotate` with `agent_id`, `credential_id`, `verification_hash` | Owner action (`agent.credential.rotate`) |
+
+Rules:
+
+- A new credential is **pending**. Every request with it is refused with
+  `agent_pending_owner_confirmation` until the owner confirms. At most 10
+  registrations wait at once (`too_many_pending_agents`), and an unconfirmed
+  one expires after 7 days.
+- A registration credential reaches only `POST /agents/register`; every other
+  route answers `registration_credential_scope`. Recording a new one for the
+  same harness revokes the previous one.
+- Re-registering the same identity with the same credential returns the
+  existing ids. A different credential while one is pending or active is
+  refused with `agent_already_registered`; the owner rotates or revokes
+  instead. After a revoke the agent can register a new credential, which waits
+  for confirmation again. An agent's own credential can re-register only its
+  own agent.
+- A revoked credential is refused on its next request with
+  `agent_credential_revoked`. Budget, ledger and ids stay.
+- On `POST /spend/authorize`, `/spend` and `/spend/void`, an agent credential
+  that names another account is refused with `agent_account_mismatch` before
+  anything is reserved. The shared v0.3.0 agent credential no longer works for
+  an account that has a credential of its own; agents without one keep it until
+  the migration retires it.
+- `GET /agents` and the registration response report `credential_status`:
+  `pending`, `active`, `revoked` or `expired`.
+- Reads with an agent's own credential return only its own account (HUB-360,
+  spec section 8): `GET /budgets`, `/ledger`, `/ledger/transactions`,
+  `/ledger/summary`, `/spend/authorizations`, `/spend/authorizations/show`,
+  `/spend/approval` and `/watch`. `GET /agents`, with or without `all=true`,
+  returns only its own record, and `GET /policies` and `/policies/show` return
+  only the policy that applies to it: its override, else the default. An id
+  from another account gets exactly the response of an id that does not exist,
+  and `POST /spend/approval/prompt` accepts only its own requests. The owner
+  and the shared v0.3.0 agent credential keep the owner's whole view.
+
+Hubu stores the verification hash in `agent_credentials` and
+`registration_credentials`, never a credential value.
 
 ## Persistence flow
 

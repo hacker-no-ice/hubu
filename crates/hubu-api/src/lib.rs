@@ -1,3 +1,4 @@
+mod agent_credentials;
 mod agent_identity;
 mod financial_observer;
 mod governance;
@@ -5,7 +6,9 @@ mod governance_overrides;
 mod history;
 mod owner_presence;
 mod owner_routes;
+mod read_scope;
 use owner_routes::{owner_presence_records, route};
+use read_scope::ReadScope;
 use std::{
     collections::{BTreeMap, HashMap},
     env,
@@ -222,6 +225,8 @@ struct ServerState {
     auth: LocalAuth,
     users: Mutex<UserManager>,
     registration: Mutex<RegistrationManager>,
+    /// Per-agent and registration credentials (HUB-357).
+    agent_credentials: Mutex<hubu_core::agent_credential::AgentCredentialManager>,
     spend: Arc<Mutex<SpendManager>>,
     budgets: Mutex<BudgetManager>,
     spending_targets: Mutex<SpendingTargetManager>,
@@ -263,6 +268,9 @@ impl ServerState {
                 "db_path": db_path,
             }),
         );
+        let presence = owner_presence::OwnerPresence::new(default_presence_provider(&path)?);
+        let mut governance =
+            SqliteGovernanceRepository::open(&path).context("initialize governance store")?;
         let mut users = UserManager::open(&path).context("initialize user store")?;
         let default_user = users.ensure_default_user()?;
         let auth = LocalAuth::new(default_user.id.clone()).context("initialize local API auth")?;
@@ -276,7 +284,6 @@ impl ServerState {
                 "owner_user_pub_id": default_user.pub_id,
             }),
         );
-        let presence = owner_presence::OwnerPresence::new(default_presence_provider(&path)?);
         // The fixture prompts nobody, so scripted runs skip the rate limit
         // unless a proof kit asks for it. Tests set it per test.
         if cfg!(test)
@@ -290,8 +297,6 @@ impl ServerState {
             "owner_presence_configured",
             json!({ "provider": presence.provider_name() }),
         );
-        let mut governance =
-            SqliteGovernanceRepository::open(&path).context("initialize governance store")?;
         governance
             .expire_overdue_budget_holds(Utc::now())
             .context("reconcile expired budget holds")?;
@@ -365,6 +370,10 @@ impl ServerState {
             users: Mutex::new(users),
             registration: Mutex::new(
                 RegistrationManager::open(&path).context("initialize agent registration store")?,
+            ),
+            agent_credentials: Mutex::new(
+                hubu_core::agent_credential::AgentCredentialManager::open(&path)
+                    .context("initialize agent credential store")?,
             ),
             spend,
             budgets: Mutex::new(budgets),
@@ -916,6 +925,10 @@ struct RegisterAgentHttpResponse {
     /// `created` for a new identity, `reused` for an existing identity
     /// fingerprint, or `alias` when it resolved through an owner rename.
     identity_resolution: &'static str,
+    /// `pending` until the owner confirms, then `active`; absent for an agent
+    /// that has no credential of its own (HUB-357).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<agent_identity::RegistrationWarningHttpResponse>,
 }
@@ -1018,6 +1031,8 @@ struct AgentListHttpResponse {
 
 #[derive(Debug, Serialize)]
 struct AgentHttpResponse {
+    harness: String,
+    role: String,
     agent_id: String,
     display_name: String,
     description: Option<String>,
@@ -1027,6 +1042,10 @@ struct AgentHttpResponse {
     status: String,
     account_id: String,
     account_status: String,
+    /// `pending`, `active`, `revoked` or `expired`; absent for an agent with
+    /// no credential of its own (HUB-357).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_status: Option<&'static str>,
     created_at: String,
 }
 
@@ -1898,9 +1917,9 @@ fn declared_content_length(head: &str) -> Result<usize> {
 }
 
 /// Runs one request's handler under the dispatch lock.
-fn dispatch_route(request: HttpRequest, state: &ServerState) -> HttpResponse {
+fn dispatch_route(request: HttpRequest, state: &ServerState, scope: &ReadScope) -> HttpResponse {
     let _dispatch = lock_dispatch(state);
-    dispatch_route_locked(request, state, None)
+    dispatch_route_locked(request, state, scope, None)
 }
 
 fn lock_dispatch(state: &ServerState) -> std::sync::MutexGuard<'_, ()> {
@@ -1914,11 +1933,43 @@ fn lock_dispatch(state: &ServerState) -> std::sync::MutexGuard<'_, ()> {
 fn dispatch_route_locked(
     request: HttpRequest,
     state: &ServerState,
+    scope: &ReadScope,
     delegated_policy_id: Option<&str>,
 ) -> HttpResponse {
     let request_now = Utc::now();
     let budget_versions_public_id = budget_versions_public_id(&request.path).map(str::to_string);
     let result = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/user") => current_user(state).map(to_json),
+        ("GET", "/agents") => {
+            list_agents_for_scope(state, scope, query_flag(&request, "all")).map(to_json)
+        }
+        ("GET", "/policies") => list_policies(state, scope).map(to_json),
+        ("GET", "/policies/show") => inspect_policy(&request, state, scope, false),
+        ("GET", "/budgets") => {
+            list_budgets_at(state, scope, query_flag(&request, "all"), request_now).map(to_json)
+        }
+        ("GET", "/spend/approval") => get_spend_approval(
+            request.query.get("approval_request_id").map(String::as_str),
+            scope,
+            state,
+        )
+        .map(to_json),
+        ("GET", "/owner/presence") => Ok(state.presence.status()),
+        ("GET", "/ledger") => list_ledger(state, scope).map(to_json),
+        ("GET", "/watch") => history::watch(&request, scope, state),
+        ("GET", "/ledger/transactions") => history::ledger(&request, scope, state),
+        ("GET", "/ledger/summary") => history::spend_summary(&request, scope, state),
+        ("GET", "/spend/authorizations") => {
+            history::authorization_records(&request, scope, state, false)
+        }
+        ("GET", "/spend/authorizations/show") => {
+            history::authorization_records(&request, scope, state, true)
+        }
+        // An account-bound credential can reach only the reads above. New reads
+        // enter below this boundary until their scope is explicitly wired in.
+        ("GET", _) if matches!(scope, ReadScope::Account { .. }) => {
+            return owner_authority_required_response(&request);
+        }
         ("GET", "/health") => Ok(json!({ "status": "ok" })),
         ("GET", "/version") => serde_json::to_value(build_info())
             .map(|mut version| {
@@ -1928,7 +1979,6 @@ fn dispatch_route_locked(
             .map_err(Into::into),
         ("GET", "/registration/guidance")
         | ("GET", "/.well-known/hubu-agent-registration.json") => Ok(registration_guidance()),
-        ("GET", "/user") => current_user(state).map(to_json),
         ("GET", "/users") => list_users(state).map(to_json),
         ("POST", "/init") => init(request.body, state).map(to_json),
         ("POST", "/user/spending-target") => set_spending_target(request.body, state).map(to_json),
@@ -1939,21 +1989,27 @@ fn dispatch_route_locked(
             revoke_spending_target(request.body, state).map(to_json)
         }
         ("POST", "/agents/register") => register_agent(request.body, state).map(to_json),
+        ("POST", agent_credentials::REGISTRATION_CREDENTIALS_ROUTE) => {
+            agent_credentials::record_registration_credential(&request.body, state)
+        }
+        ("POST", agent_credentials::AGENT_CONFIRM_ROUTE) => {
+            agent_credentials::confirm_agents(&request.body, state)
+        }
+        ("POST", agent_credentials::AGENT_CREDENTIAL_REVOKE_ROUTE) => {
+            agent_credentials::revoke_credential(&request.body, state)
+        }
+        ("POST", agent_credentials::AGENT_CREDENTIAL_ROTATE_ROUTE) => {
+            agent_credentials::rotate_credential(&request.body, state)
+        }
         ("POST", agent_identity::AGENT_RENAME_ROUTE) => {
             return agent_identity::rename_agent_http(&request.body, state);
         }
         ("GET", agent_identity::AGENT_IDENTITY_HISTORY_ROUTE) => {
             agent_identity::agent_identity_history(&request, state)
         }
-        ("GET", "/agents") if query_flag(&request, "all") => {
-            list_agents_for_scope(state, true).map(to_json)
-        }
-        ("GET", "/agents") => list_agents(state).map(to_json),
-        ("GET", "/policies") => list_policies(state).map(to_json),
-        ("GET", "/policies/show") => inspect_policy(&request, state, false),
-        ("GET", "/policies/export") => inspect_policy(&request, state, true),
-        ("GET", "/policies/history") => policy_history(&request, state),
-        ("GET", "/policies/diff") => policy_diff(&request, state),
+        ("GET", "/policies/export") => inspect_policy(&request, state, scope, true),
+        ("GET", "/policies/history") => policy_history(&request, state, scope),
+        ("GET", "/policies/diff") => policy_diff(&request, state, scope),
         ("POST", "/policies") => {
             apply_policy_request(request.body, state, delegated_policy_id).map(to_json)
         }
@@ -1978,21 +2034,12 @@ fn dispatch_route_locked(
         )
         .map(to_json)
         .map_err(anyhow::Error::new),
-        ("GET", "/budgets") => {
-            list_budgets_at(state, query_flag(&request, "all"), request_now).map(to_json)
-        }
         ("POST", "/spend/authorize") => {
             authorize_spend_at(request.body, state, request_now).map(to_json)
         }
-        ("GET", "/spend/approval") => get_spend_approval(
-            request.query.get("approval_request_id").map(String::as_str),
-            state,
-        )
-        .map(to_json),
         ("POST", "/spend/approval/resolve") => {
             resolve_spend_approval_at(request.body, state, request_now).map(to_json)
         }
-        ("GET", "/owner/presence") => Ok(state.presence.status()),
         ("GET", "/governance/owner-presence") => owner_presence_records(&request, state),
         ("GET", "/governance/overrides") => governance_overrides::list(state),
         ("POST", "/governance/overrides") => governance_overrides::set(&request.body, state),
@@ -2017,59 +2064,57 @@ fn dispatch_route_locked(
         ("POST", "/spend/executor/settle") => finalize_executor_spend(request.body, state, true),
         ("POST", "/spend/executor/release") => finalize_executor_spend(request.body, state, false),
         ("POST", "/spend") => spend_at(request.body, state, request_now).map(to_json),
-        ("GET", "/ledger") => list_ledger(state).map(to_json),
-        ("GET", "/watch") => history::watch(&request, state),
         ("GET", _) if governance::is_read_path(&request.path) => {
             return governance::read(&request, state);
-        }
-        ("GET", "/ledger/transactions") => history::ledger(&request, state),
-        ("GET", "/ledger/summary") => history::spend_summary(&request, state),
-        ("GET", "/spend/authorizations") => history::authorization_records(&request, state, false),
-        ("GET", "/spend/authorizations/show") => {
-            history::authorization_records(&request, state, true)
         }
         _ => Err(anyhow!("no route for {} {}", request.method, request.path)),
     };
 
     match result {
         Ok(body) => HttpResponse { status: 200, body },
-        Err(error) => {
-            log_event(
-                "warn",
-                "http_request_rejected",
-                json!({
-                    "method": request.method,
-                    "path": request.path,
-                    "error": error.to_string(),
-                }),
-            );
-            if let Some(response) = budget_version_error_response(&error) {
-                return response;
-            }
-            if let Some(response) = registration_error_response(&error) {
-                return response;
-            }
-            if matches!(
-                error.downcast_ref::<hubu_core::persistence::AuthorizationVoidError>(),
-                Some(
-                    hubu_core::persistence::AuthorizationVoidError::ClaimedOrUsed
-                        | hubu_core::persistence::AuthorizationVoidError::RevokedOrFinalized
-                )
-            ) {
-                return HttpResponse {
-                    status: 409,
-                    body: json!({"error":error.to_string(),"error_code":"authorization_not_voidable"}),
-                };
-            }
-            let message = error.to_string();
-            let (status, retry_guidance) = spend_retry_error_response(&error);
-            let mut body = json!({ "error": message, "retry_guidance": retry_guidance });
-            if let Some(error_code) = spend_http_error_code(&error) {
-                body["error_code"] = json!(error_code);
-            }
-            HttpResponse { status, body }
-        }
+        Err(error) => handler_error_response(&request.method, &request.path, error),
     }
+}
+
+/// The response for an error a route handler returned.
+fn handler_error_response(method: &str, path: &str, error: anyhow::Error) -> HttpResponse {
+    log_event(
+        "warn",
+        "http_request_rejected",
+        json!({
+            "method": method,
+            "path": path,
+            "error": error.to_string(),
+        }),
+    );
+    if let Some(response) = budget_version_error_response(&error) {
+        return response;
+    }
+    if let Some(response) = registration_error_response(&error) {
+        return response;
+    }
+    if let Some(response) = agent_credentials::credential_refusal_response(&error) {
+        return response;
+    }
+    if matches!(
+        error.downcast_ref::<hubu_core::persistence::AuthorizationVoidError>(),
+        Some(
+            hubu_core::persistence::AuthorizationVoidError::ClaimedOrUsed
+                | hubu_core::persistence::AuthorizationVoidError::RevokedOrFinalized
+        )
+    ) {
+        return HttpResponse {
+            status: 409,
+            body: json!({"error":error.to_string(),"error_code":"authorization_not_voidable"}),
+        };
+    }
+    let message = error.to_string();
+    let (status, retry_guidance) = spend_retry_error_response(&error);
+    let mut body = json!({ "error": message, "retry_guidance": retry_guidance });
+    if let Some(error_code) = spend_http_error_code(&error) {
+        body["error_code"] = json!(error_code);
+    }
+    HttpResponse { status, body }
 }
 
 /// Structured responses for registration name conflicts (HUB-251).
@@ -2292,13 +2337,16 @@ fn spend_retry_error_response(error: &anyhow::Error) -> (u16, Option<Value>) {
 
 /// Which class of local bearer presented a request.
 ///
-/// v0.3.0 has two classes: the owner credential and one shared agent
-/// credential. Later releases add per-agent and executor classes, so this is a
-/// class rather than a boolean.
+/// v0.3.1 has the owner credential, agent credentials (each agent's own, or
+/// the shared v0.3.0 credential while it lasts), and registration
+/// credentials. Executor credentials follow in v0.3.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CredentialClass {
     Owner,
     Agent,
+    /// Reaches only `POST /agents/register` (spec 5.4); the route layer
+    /// refuses it everywhere else.
+    Registration,
 }
 
 impl CredentialClass {
@@ -2306,6 +2354,7 @@ impl CredentialClass {
         match self {
             Self::Owner => "owner",
             Self::Agent => "agent",
+            Self::Registration => "registration",
         }
     }
 }
@@ -2330,10 +2379,11 @@ impl RouteAccess {
     fn admits(self, class: CredentialClass) -> bool {
         match (self, class) {
             (_, CredentialClass::Owner) => true,
-            (Self::Agent, CredentialClass::Agent) => true,
-            (Self::OwnerBearer | Self::OwnerAction | Self::Executor, CredentialClass::Agent) => {
-                false
-            }
+            (Self::Agent, CredentialClass::Agent | CredentialClass::Registration) => true,
+            (
+                Self::OwnerBearer | Self::OwnerAction | Self::Executor,
+                CredentialClass::Agent | CredentialClass::Registration,
+            ) => false,
         }
     }
 
@@ -2373,7 +2423,8 @@ const ROUTE_ACCESS: &[(&str, &str, RouteAccess)] = &[
     ("GET", "/user", RouteAccess::Agent),
     ("GET", "/policies", RouteAccess::Agent),
     ("GET", "/policies/show", RouteAccess::Agent),
-    // A new agent stays pending until the owner confirms (enforced in v0.3.1).
+    // Also the one route a registration credential reaches. A registration
+    // that brings a credential stays pending until the owner confirms it.
     ("POST", "/agents/register", RouteAccess::Agent),
     ("GET", "/owner/presence", RouteAccess::Agent),
     // Owner reads.
@@ -2405,6 +2456,13 @@ const ROUTE_ACCESS: &[(&str, &str, RouteAccess)] = &[
         OWNER_PRESENCE_RECORDS_ROUTE,
         RouteAccess::OwnerBearer,
     ),
+    // Records the hash of a registration credential minted by `hubu init`.
+    // It grants no spend authority: what it registers waits for the owner.
+    (
+        "POST",
+        agent_credentials::REGISTRATION_CREDENTIALS_ROUTE,
+        RouteAccess::OwnerBearer,
+    ),
     // Tightening writes: they only remove authority.
     ("POST", "/budgets/revoke", RouteAccess::OwnerBearer),
     (
@@ -2414,6 +2472,21 @@ const ROUTE_ACCESS: &[(&str, &str, RouteAccess)] = &[
     ),
     // Owner actions.
     ("POST", "/init", RouteAccess::OwnerAction),
+    (
+        "POST",
+        agent_credentials::AGENT_CONFIRM_ROUTE,
+        RouteAccess::OwnerAction,
+    ),
+    (
+        "POST",
+        agent_credentials::AGENT_CREDENTIAL_REVOKE_ROUTE,
+        RouteAccess::OwnerAction,
+    ),
+    (
+        "POST",
+        agent_credentials::AGENT_CREDENTIAL_ROTATE_ROUTE,
+        RouteAccess::OwnerAction,
+    ),
     ("POST", "/governance/overrides", RouteAccess::OwnerAction),
     ("POST", "/user/spending-target", RouteAccess::OwnerAction),
     (
@@ -2521,7 +2594,10 @@ fn is_public_route(request: &HttpRequest) -> bool {
 // origins, and keep protected traffic on loopback hosts. These checks reduce
 // common localhost attack paths, but the token remains the actual local
 // capability and should not be treated as human approval for real-money flows.
-fn authenticate_request(request: &HttpRequest, state: &ServerState) -> Result<CredentialClass> {
+fn authenticate_request(
+    request: &HttpRequest,
+    state: &ServerState,
+) -> Result<agent_credentials::Principal> {
     if request.headers.contains_key("origin") {
         return Err(anyhow!(
             "browser-origin requests are not accepted by the Hubu local API"
@@ -2568,10 +2644,11 @@ fn authenticate_request(request: &HttpRequest, state: &ServerState) -> Result<Cr
     if !scheme.eq_ignore_ascii_case("bearer") || token.trim().is_empty() {
         return Err(anyhow!("invalid authorization bearer token"));
     }
-    state
-        .auth
-        .classify(token.trim())
-        .ok_or_else(|| anyhow!("invalid authorization bearer token"))
+    let token = token.trim();
+    match state.auth.classify(token) {
+        Some(class) => Ok(agent_credentials::Principal::shared(class)),
+        None => agent_credentials::resolve_principal(token, state),
+    }
 }
 
 fn spend_executor_guidance(state: &ServerState) -> Value {
@@ -2846,11 +2923,23 @@ fn registration_guidance() -> Value {
         "client_filled": {
             "agent_identity.vendor": "codex",
             "agent_name.default_template": "{vendor}-{workspace}",
-            "agent_kind": "codex_agent",
-            "runtime.provider": "codex",
+            "harness": "configured launch target",
+            "role": "configured role",
+            "model.provider": "reported model provider when known",
+            "model.model": "reported model when known",
             "runtime.environment": "development",
             "hubu_client.name": "current_client_name",
             "hubu_client.version": "current_client_version"
+        },
+        "role_registration": {
+            "agent_kind": "harness_agent",
+            "agent_name": "{harness}/{role}",
+            "role_and_harness_format": "1 to 64 lowercase ASCII letters, digits, hyphens or underscores, beginning with a letter",
+            "stable_fields": ["protocol_version", "owner", "agent_kind", "agent_name", "harness", "role"],
+            "versioned_reports": ["hubu_client", "model"],
+            "hash_rule": "Hash each complete payload. Report hubu_client and model in the version payload.",
+            "runtime.provider": "configured harness, including tunnel regardless of the connecting client",
+            "legacy": "For Codex with no explicit role, retain the v0.3.0 identity payload and default name. agent_identity.vendor is the compatibility default for earlier clients only."
         },
         "identity_payload": {
             "required": [
@@ -2887,6 +2976,7 @@ fn registration_guidance() -> Value {
             "owner",
             "agent_kind",
             "version_label",
+            "harness", "role", "hubu_client", "model",
             "runtime.provider",
             "runtime.environment",
             "code.repository_url"
@@ -2905,6 +2995,21 @@ fn registration_guidance() -> Value {
             "unique_names": "agent names are unique per owner after normalization; registering a new identity under an existing agent's name fails with HTTP 409 display_name_conflict and details.existing_agent_id",
             "reserved_names": "a previous name stays reserved for its agent; another agent of the same owner cannot register or be renamed into it",
             "protocol_unchanged": "canonicalization, hashing, and server-side fingerprint recompute-and-reject are identical to protocol v1"
+        },
+        "agent_credential": {
+            "summary": "each agent has its own credential bound to one account; Hubu stores only a verification hash and never sees the secret",
+            "format": "hubu_agent_<credential_id>_<secret>: credential_id is 16 random bytes and secret 32 random bytes, both lowercase base32 without padding",
+            "verification_hash": "sha256: followed by the lowercase hex SHA-256 of the secret part",
+            "minted_by": "the client that registers (the Hubu MCP server); it writes the credential to the agent's own credential file with mode 0600 before registering",
+            "register_field": "send agent_credential {credential_id, verification_hash, harness?} beside the envelope or simple fields in POST /agents/register",
+            "registration_credential": "hubu_reg_<credential_id>_<secret>, written by hubu init <harness>; it reaches only POST /agents/register and must bring agent_credential",
+            "pending": "a new credential is pending until the owner confirms it with POST /agents/confirm (an owner action); every request with it is refused with agent_pending_owner_confirmation",
+            "pending_limits": "at most 10 registrations wait for the owner at once (too_many_pending_agents); an unconfirmed registration expires after 7 days",
+            "re_registration": "the same identity with the same credential returns the existing ids; a different credential while one is pending or active is refused with agent_already_registered",
+            "revoke": "POST /agents/credential/revoke (owner action): the credential is refused on its next request with agent_credential_revoked; budget, ledger and ids stay",
+            "rotate": "POST /agents/credential/rotate {agent_id, credential_id, verification_hash} (owner action): activates the new hash and revokes the old one",
+            "spend_binding": "an agent credential that names another account on POST /spend/authorize, /spend or /spend/void is refused with agent_account_mismatch before anything is reserved",
+            "credential_status": "GET /agents and the registration response report credential_status: pending, active, revoked or expired"
         },
         "rename": {
             "actor": "human_owner_only",
@@ -2991,18 +3096,51 @@ fn user_http_response(user: User, current_user_id: &UserId) -> UserHttpResponse 
 }
 
 fn register_agent(body: String, state: &ServerState) -> Result<RegisterAgentHttpResponse> {
+    register_agent_as(body, state, &agent_credentials::Principal::owner())
+}
+
+/// Registers for the presenting principal. A registration that brings
+/// `agent_credential` records it as pending for the owner to confirm; a
+/// registration credential must bring one (HUB-357).
+fn register_agent_as(
+    body: String,
+    state: &ServerState,
+    principal: &agent_credentials::Principal,
+) -> Result<RegisterAgentHttpResponse> {
+    let mut submitted = agent_credentials::submitted_credential(&body)?;
     let request: RegisterAgentHttpRequest = serde_json::from_str(&body)?;
+    let user = authenticated_user(state)?;
+    let bootstrap_harness = principal.registration.as_ref().map(|c| c.harness.as_str());
+    let reported_harness = submitted.as_ref().and_then(|c| c.harness.as_deref());
+    let credential_harness = bootstrap_harness
+        .or_else(|| principal.agent.as_ref().and_then(|c| c.harness.as_deref()))
+        .or(reported_harness);
     let (request_shape, envelope) = match request {
         RegisterAgentHttpRequest::Envelope(envelope) => ("envelope", envelope),
-        RegisterAgentHttpRequest::Simple(request) => (
-            "simple",
-            simple_registration_envelope(
-                &request.name,
-                &request.version,
-                &authenticated_user(state)?.pub_id,
-            ),
-        ),
+        RegisterAgentHttpRequest::Simple(request) => {
+            // The short form predates named roles. A non-Codex bootstrap
+            // carries its launch target; clients with named Codex roles submit
+            // a full envelope to distinguish them from v0.3.0 agents.
+            let target = credential_harness.filter(|h| *h != "codex");
+            (
+                "simple",
+                registration_envelope(&request.name, &request.version, &user.pub_id, target),
+            )
+        }
     };
+    let harness = envelope.identity.payload["harness"]
+        .as_str()
+        .unwrap_or("codex");
+    if credential_harness.is_some_and(|h| h != harness)
+        || reported_harness.is_some_and(|h| h != harness)
+    {
+        return Err(anyhow!(
+            "registration harness does not match the credential's harness"
+        ));
+    }
+    if let Some(credential) = &mut submitted {
+        credential.harness = Some(harness.into());
+    }
     log_event(
         "info",
         "agent_registration_received",
@@ -3011,7 +3149,6 @@ fn register_agent(body: String, state: &ServerState) -> Result<RegisterAgentHttp
             "protocol_version": envelope.protocol_version,
         }),
     );
-    let user = authenticated_user(state)?;
     let registration_request = registration_request_from_envelope(envelope, &user)?;
     let submitted_fingerprint = registration_request.identity_fingerprint.clone();
 
@@ -3029,6 +3166,13 @@ fn register_agent(body: String, state: &ServerState) -> Result<RegisterAgentHttp
             &registration_request.owner_user_id,
             &submitted_fingerprint,
         )?;
+        agent_credentials::precheck_registration(
+            principal,
+            submitted.as_ref(),
+            existing.as_ref().map(|resolution| &resolution.agent.id),
+            &registration_request.owner_user_id,
+            state,
+        )?;
         let response = registration.register_agent(registration_request)?;
         let identity_resolution = match existing {
             None => "created",
@@ -3038,6 +3182,13 @@ fn register_agent(body: String, state: &ServerState) -> Result<RegisterAgentHttp
         (response, identity_resolution)
     };
     let (response, identity_resolution) = response;
+    let credential_status = agent_credentials::record_registration(
+        principal,
+        submitted,
+        &response.agent,
+        &response.account,
+        state,
+    )?;
     let warnings =
         if response.resolved_via_alias && response.agent.fingerprint != submitted_fingerprint {
             let warning = agent_identity::stale_identity_warning(
@@ -3085,36 +3236,48 @@ fn register_agent(body: String, state: &ServerState) -> Result<RegisterAgentHttp
         account_id: response.account.pub_id,
         session_id: response.session.pub_id,
         identity_resolution,
+        credential_status,
         warnings,
     })
 }
 
+#[cfg(test)]
 fn simple_registration_envelope(
     agent_name: &str,
     version_label: &str,
     owner_pub_id: &str,
 ) -> RegistrationEnvelope {
-    let identity_payload = json!({
-        "protocol_version": REGISTRATION_PROTOCOL_VERSION,
-        "owner": {
-            "type": "hubu_user",
-            "pub_id": owner_pub_id
-        },
-        "agent_name": agent_name,
-        "agent_kind": "codex_agent"
-    });
+    registration_envelope(agent_name, version_label, owner_pub_id, None)
+}
+
+fn registration_envelope(
+    agent_name: &str,
+    version_label: &str,
+    owner_pub_id: &str,
+    role_harness: Option<&str>,
+) -> RegistrationEnvelope {
+    let identity_payload = hubu_core::registration::identity_payload(
+        REGISTRATION_PROTOCOL_VERSION,
+        owner_pub_id,
+        agent_name,
+        role_harness,
+    );
+    let display_name = identity_payload["agent_name"]
+        .as_str()
+        .expect("generated name")
+        .to_owned();
     let identity_fingerprint = fingerprint_payload(&identity_payload);
     let version_payload = json!({
         "protocol_version": REGISTRATION_PROTOCOL_VERSION,
         "identity_fingerprint": identity_fingerprint,
         "version_label": version_label,
         "runtime": {
-            "provider": "codex",
+            "provider": role_harness.unwrap_or("codex"),
             "environment": "development"
         },
         "hubu_client": {
-            "name": "hubu-cli",
-            "version": env!("CARGO_PKG_VERSION")
+            "name": role_harness.unwrap_or("hubu-cli"),
+            "version": if role_harness.is_some() {"unknown"} else {env!("CARGO_PKG_VERSION")}
         }
     });
     let version_fingerprint = fingerprint_payload(&version_payload);
@@ -3130,7 +3293,7 @@ fn simple_registration_envelope(
             fingerprint: version_fingerprint,
         },
         review: Some(RegistrationReview {
-            display_name: Some(agent_name.to_string()),
+            display_name: Some(display_name),
             description: Some("Registered through the Hubu CLI".to_string()),
         }),
         signature: None,
@@ -3195,7 +3358,54 @@ fn registration_request_from_envelope(
     let agent_name = string_field(&envelope.identity.payload, "agent_name")?;
     let agent_kind = string_field(&envelope.identity.payload, "agent_kind")?;
     let agent_type = match agent_kind.as_str() {
-        "codex_agent" => AgentType::AutonomousAgent,
+        "codex_agent"
+            if envelope.identity.payload.get("harness").is_none()
+                && envelope.identity.payload.get("role").is_none() =>
+        {
+            AgentType::AutonomousAgent
+        }
+        "harness_agent" => {
+            let identity = &envelope.identity.payload;
+            let harness = string_field(identity, "harness")?;
+            let role = string_field(identity, "role")?;
+            if !hubu_core::registration::valid_registration_slug(&harness)
+                || !hubu_core::registration::valid_registration_slug(&role)
+                || agent_name != hubu_core::registration::role_display_name(&harness, &role)
+            {
+                return Err(anyhow!("role registrations require harness and role slugs and the qualified agent_name harness/role"));
+            }
+            if identity.as_object().is_some_and(|fields| {
+                fields.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "protocol_version"
+                            | "owner"
+                            | "agent_kind"
+                            | "agent_name"
+                            | "harness"
+                            | "role"
+                    )
+                })
+            }) {
+                return Err(anyhow!("unknown role identity field"));
+            }
+            if identity["owner"]
+                .as_object()
+                .is_some_and(|owner| owner.len() != 2)
+            {
+                return Err(anyhow!("role identity owner accepts only type and pub_id"));
+            }
+            let version = &envelope.version.payload;
+            if version.get("model").is_some() && model_identity_from_payload(version).is_none() {
+                return Err(anyhow!("reported model requires provider and model"));
+            }
+            if version["runtime"]["provider"] != harness {
+                return Err(anyhow!(
+                    "version runtime.provider must be the configured harness"
+                ));
+            }
+            AgentType::AutonomousAgent
+        }
         other => return Err(anyhow!("unsupported agent_kind `{other}`")),
     };
     let version_label = string_field(&envelope.version.payload, "version_label")?;
@@ -3206,6 +3416,11 @@ fn registration_request_from_envelope(
         .as_ref()
         .and_then(|review| review.display_name.clone())
         .unwrap_or_else(|| agent_name.clone());
+    if agent_kind == "harness_agent" && display_name != agent_name {
+        return Err(anyhow!(
+            "role registration display_name must match its qualified agent_name"
+        ));
+    }
     let description = review
         .and_then(|review| review.description)
         .or_else(|| Some("Registered through the Hubu registration protocol".to_string()));
@@ -3590,13 +3805,43 @@ fn apply_policy_request(
     })
 }
 
-fn list_policies(state: &ServerState) -> Result<PolicyListHttpResponse> {
-    let user = authenticated_user_context(state)?;
+/// The owner's policy assignments a read may return. For one agent that is
+/// only the assignment that applies to it: its override, else the default.
+fn policy_assignments_in_scope(
+    governance: &SqliteGovernanceRepository,
+    user: &UserContext,
+    scope: &ReadScope,
+) -> Result<Vec<hubu_core::persistence::PolicyAssignmentRecord>> {
+    let mut assignments: Vec<_> = governance
+        .load_policy_assignments()?
+        .into_iter()
+        .filter(|assignment| assignment.owner_user_id == user.user_id)
+        .collect();
+    if let ReadScope::Account { agent_id, .. } = scope {
+        let own = PolicyAssignmentScope::AgentOverride(agent_id.clone());
+        let applies = assignments
+            .iter()
+            .position(|assignment| assignment.scope == own)
+            .or_else(|| {
+                assignments
+                    .iter()
+                    .position(|assignment| assignment.scope == PolicyAssignmentScope::UserDefault)
+            });
+        assignments = applies
+            .map(|index| assignments.swap_remove(index))
+            .into_iter()
+            .collect();
+    }
+    Ok(assignments)
+}
+
+fn list_policies(state: &ServerState, scope: &ReadScope) -> Result<PolicyListHttpResponse> {
+    let user = scope.user_context(state)?;
     let governance = state
         .governance
         .lock()
         .map_err(|_| anyhow!("governance store lock poisoned"))?;
-    let assignments = governance.load_policy_assignments()?;
+    let assignments = policy_assignments_in_scope(&governance, &user, scope)?;
     let resources = governance.load_policies(&user.user_id)?;
     drop(governance);
 
@@ -3604,13 +3849,14 @@ fn list_policies(state: &ServerState) -> Result<PolicyListHttpResponse> {
     for resource in resources {
         let resource_assignments = assignments
             .iter()
-            .filter(|assignment| {
-                assignment.owner_user_id == user.user_id
-                    && assignment.policy_id == resource.policy_id
-            })
+            .filter(|assignment| assignment.policy_id == resource.policy_id)
             .cloned()
             .collect::<Vec<_>>();
         if resource_assignments.is_empty() {
+            // An unassigned policy applies to no agent.
+            if matches!(scope, ReadScope::Account { .. }) {
+                continue;
+            }
             policies.push(PolicyHttpResponse {
                 scope: "unassigned".to_string(),
                 agent_id: None,
@@ -3670,43 +3916,56 @@ fn policy_http_response(
     })
 }
 
-fn policy_selector(request: &HttpRequest, state: &ServerState) -> Result<(UserContext, String)> {
-    let user = authenticated_user_context(state)?;
+/// The policy a request selects. An agent's own credential selects the policy
+/// that applies to it whether it names its own agent or nothing.
+fn policy_selector(
+    request: &HttpRequest,
+    state: &ServerState,
+    scope: &ReadScope,
+) -> Result<(UserContext, String)> {
+    let user = scope.user_context(state)?;
     if let Some(selector) = request.query.get("policy_id") {
         return Ok((user, selector.clone()));
     }
-
-    let scope = resolve_policy_scope(
-        request.query.get("agent_id").map(String::as_str),
-        &user,
-        state,
-    )?;
-    let assignment = state
-        .governance
-        .lock()
-        .map_err(|_| anyhow!("governance store lock poisoned"))?
-        .load_policy_assignments()?
-        .into_iter()
-        .find(|assignment| assignment.owner_user_id == user.user_id && assignment.scope == scope)
-        .ok_or_else(|| anyhow!("no policy assignment found for requested scope"))?;
-    Ok((user, assignment.policy_id))
-}
-
-fn inspect_policy(request: &HttpRequest, state: &ServerState, export: bool) -> Result<Value> {
-    let (user, selector) = policy_selector(request, state)?;
+    let wanted = match request.query.get("agent_id") {
+        Some(id) => PolicyAssignmentScope::AgentOverride(scope.resolve_agent(id, &user, state)?),
+        None => PolicyAssignmentScope::UserDefault,
+    };
     let governance = state
         .governance
         .lock()
         .map_err(|_| anyhow!("governance store lock poisoned"))?;
+    let assignment = policy_assignments_in_scope(&governance, &user, scope)?
+        .into_iter()
+        .find(|assignment| matches!(scope, ReadScope::Account { .. }) || assignment.scope == wanted)
+        .ok_or_else(|| anyhow!("no policy assignment found for requested scope"))?;
+    Ok((user, assignment.policy_id))
+}
+
+fn inspect_policy(
+    request: &HttpRequest,
+    state: &ServerState,
+    scope: &ReadScope,
+    export: bool,
+) -> Result<Value> {
+    let (user, selector) = policy_selector(request, state, scope)?;
+    let governance = state
+        .governance
+        .lock()
+        .map_err(|_| anyhow!("governance store lock poisoned"))?;
+    let assignments = policy_assignments_in_scope(&governance, &user, scope)?;
     let resource = governance
         .load_policy(&user.user_id, &selector)?
-        .ok_or_else(|| anyhow!("unknown policy `{selector}`"))?;
-    let assignments = governance
-        .load_policy_assignments()?
-        .into_iter()
-        .filter(|assignment| {
-            assignment.owner_user_id == user.user_id && assignment.policy_id == resource.policy_id
+        .filter(|resource| {
+            matches!(scope, ReadScope::Owner)
+                || assignments
+                    .iter()
+                    .any(|assignment| assignment.policy_id == resource.policy_id)
         })
+        .ok_or_else(|| anyhow!("unknown policy `{selector}`"))?;
+    let assignments = assignments
+        .into_iter()
+        .filter(|assignment| assignment.policy_id == resource.policy_id)
         .map(|assignment| {
             let agent_id = match assignment.scope {
                 PolicyAssignmentScope::UserDefault => None,
@@ -3740,8 +3999,8 @@ fn inspect_policy(request: &HttpRequest, state: &ServerState, export: bool) -> R
     Ok(response)
 }
 
-fn policy_history(request: &HttpRequest, state: &ServerState) -> Result<Value> {
-    let (user, selector) = policy_selector(request, state)?;
+fn policy_history(request: &HttpRequest, state: &ServerState, scope: &ReadScope) -> Result<Value> {
+    let (user, selector) = policy_selector(request, state, scope)?;
     let governance = state
         .governance
         .lock()
@@ -3754,8 +4013,8 @@ fn policy_history(request: &HttpRequest, state: &ServerState) -> Result<Value> {
     Ok(json!({ "policy_id": revisions[0].policy_id, "revisions": revisions, "audit": audit }))
 }
 
-fn policy_diff(request: &HttpRequest, state: &ServerState) -> Result<Value> {
-    let (user, selector) = policy_selector(request, state)?;
+fn policy_diff(request: &HttpRequest, state: &ServerState, scope: &ReadScope) -> Result<Value> {
+    let (user, selector) = policy_selector(request, state, scope)?;
     let from_revision = request
         .query
         .get("from_revision")
@@ -3838,29 +4097,34 @@ fn policy_load_error_message(error: PolicyLoadError) -> String {
     }
 }
 
-fn list_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
-    list_agents_for_scope(state, false)
+/// `GET /agents`: the owner's agents, or every owner's with `include_all`.
+/// An agent's own credential sees only its own record either way.
+fn list_agents_for_scope(
+    state: &ServerState,
+    scope: &ReadScope,
+    include_all: bool,
+) -> Result<AgentListHttpResponse> {
+    let user = scope.user_context(state)?;
+    let mut agents = if include_all && matches!(scope, ReadScope::Owner) {
+        list_all_agents(state)?
+    } else {
+        let owner = owner_metadata_for_user_id(&user.user_id, state)?;
+        state
+            .registration
+            .lock()
+            .map_err(|_| anyhow!("registration manager lock poisoned"))?
+            .agents_for_user(&user.user_id)?
+            .into_iter()
+            .map(|agent| (agent.agent.id.clone(), agent_http_response(agent, &owner)))
+            .collect()
+    };
+    agents.retain(|(agent_id, _)| scope.admits_agent(agent_id));
+    Ok(AgentListHttpResponse {
+        agents: with_credential_statuses(agents, state)?,
+    })
 }
 
-fn list_agents_for_scope(state: &ServerState, include_all: bool) -> Result<AgentListHttpResponse> {
-    let user = authenticated_user_context(state)?;
-    if include_all {
-        return list_all_agents(state);
-    }
-    let owner = owner_metadata_for_user_id(&user.user_id, state)?;
-    let agents = state
-        .registration
-        .lock()
-        .map_err(|_| anyhow!("registration manager lock poisoned"))?
-        .agents_for_user(&user.user_id)?
-        .into_iter()
-        .map(|agent| agent_http_response(agent, &owner))
-        .collect();
-
-    Ok(AgentListHttpResponse { agents })
-}
-
-fn list_all_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
+fn list_all_agents(state: &ServerState) -> Result<Vec<(AgentId, AgentHttpResponse)>> {
     let users = state
         .users
         .lock()
@@ -3881,14 +4145,18 @@ fn list_all_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
             registration
                 .agents_for_user(&user.id)?
                 .into_iter()
-                .map(|agent| agent_http_response(agent, &owner)),
+                .map(|agent| (agent.agent.id.clone(), agent_http_response(agent, &owner))),
         );
     }
-    Ok(AgentListHttpResponse { agents })
+    Ok(agents)
 }
 
 fn agent_http_response(agent: AgentWithAccount, owner: &OwnerHttpMetadata) -> AgentHttpResponse {
     AgentHttpResponse {
+        harness: agent.harness.unwrap_or_else(|| "codex".into()),
+        role: agent
+            .role
+            .unwrap_or_else(|| agent.agent.display_name.clone()),
         agent_id: agent.agent.pub_id,
         display_name: agent.agent.display_name,
         description: agent.agent.description,
@@ -3910,8 +4178,25 @@ fn agent_http_response(agent: AgentWithAccount, owner: &OwnerHttpMetadata) -> Ag
             hubu_common::models::account::AccountStatus::Suspended => "suspended",
         }
         .to_string(),
+        credential_status: None,
         created_at: agent.agent.created_at.to_rfc3339(),
     }
+}
+
+/// Fills each agent's credential status from the credential store.
+fn with_credential_statuses(
+    agents: Vec<(AgentId, AgentHttpResponse)>,
+    state: &ServerState,
+) -> Result<Vec<AgentHttpResponse>> {
+    let statuses =
+        agent_credentials::credential_statuses(agents.iter().map(|(id, _)| id.clone()), state)?;
+    Ok(agents
+        .into_iter()
+        .map(|(id, mut agent)| {
+            agent.credential_status = statuses.get(&id).copied();
+            agent
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -4066,17 +4351,18 @@ fn revoke_spending_target(
 
 #[cfg(test)]
 fn list_budgets(state: &ServerState, include_all: bool) -> Result<ListBudgetsHttpResponse> {
-    list_budgets_at(state, include_all, Utc::now())
+    list_budgets_at(state, &ReadScope::Owner, include_all, Utc::now())
 }
 
 fn list_budgets_at(
     state: &ServerState,
+    scope: &ReadScope,
     include_all: bool,
     now: DateTime<Utc>,
 ) -> Result<ListBudgetsHttpResponse> {
-    let user = authenticated_user_context(state)?;
+    let user = scope.user_context(state)?;
     reconcile_expired_budget_holds_at(state, now)?;
-    let budgets = budgets_for_user(&user, state)?;
+    let budgets = budgets_for_user(&user, scope, state)?;
     let budgets = budgets
         .into_iter()
         .map(|budget| budget.evaluate_at(now).map_err(anyhow::Error::from))
@@ -4089,7 +4375,12 @@ fn list_budgets_at(
     Ok(ListBudgetsHttpResponse { budgets })
 }
 
-fn budgets_for_user(user: &UserContext, state: &ServerState) -> Result<Vec<BudgetWithBalance>> {
+/// The user's budgets, or only one agent's for an agent's own credential.
+fn budgets_for_user(
+    user: &UserContext,
+    scope: &ReadScope,
+    state: &ServerState,
+) -> Result<Vec<BudgetWithBalance>> {
     let agent_ids = {
         let registration = state
             .registration
@@ -4099,6 +4390,7 @@ fn budgets_for_user(user: &UserContext, state: &ServerState) -> Result<Vec<Budge
             .agents_for_user(&user.user_id)?
             .into_iter()
             .map(|agent| agent.agent.id)
+            .filter(|agent_id| scope.admits_agent(agent_id))
             .collect::<Vec<_>>()
     };
     let manager = state
@@ -4115,18 +4407,20 @@ fn budgets_for_user(user: &UserContext, state: &ServerState) -> Result<Vec<Budge
 fn resolve_budget_id_for_user(
     budget_pub_id: &str,
     user: &UserContext,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<BudgetId> {
-    budget_id_for_user(budget_pub_id, user, state)?
+    budget_id_for_user(budget_pub_id, user, scope, state)?
         .ok_or_else(|| anyhow!("unknown budget id {budget_pub_id}"))
 }
 
 fn budget_id_for_user(
     budget_pub_id: &str,
     user: &UserContext,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<Option<BudgetId>> {
-    Ok(budgets_for_user(user, state)?
+    Ok(budgets_for_user(user, scope, state)?
         .into_iter()
         .find(|budget| public_budget_id(&budget.budget.id) == budget_pub_id)
         .map(|budget| budget.budget.id))
@@ -4152,7 +4446,8 @@ fn resolve_spending_target_id(
 fn revoke_budget(body: String, state: &ServerState) -> Result<RevokeBudgetHttpResponse> {
     let request: BudgetIdHttpRequest = serde_json::from_str(&body)?;
     let user = authenticated_user_context(state)?;
-    let budget_id = resolve_budget_id_for_user(&request.budget_id, &user, state)?;
+    let budget_id =
+        resolve_budget_id_for_user(&request.budget_id, &user, &ReadScope::Owner, state)?;
     let revoked = {
         let mut budgets = state
             .budgets
@@ -4192,7 +4487,7 @@ fn update_budget_limit_at(
     let user = UserContext::new(authenticated_user.id.clone());
     reconcile_expired_budget_holds_at(state, now)
         .map_err(BudgetVersionHttpError::UpdateInternal)?;
-    let budget_id = budget_id_for_user(budget_pub_id, &user, state)
+    let budget_id = budget_id_for_user(budget_pub_id, &user, &ReadScope::Owner, state)
         .map_err(BudgetVersionHttpError::UpdateInternal)?
         .ok_or(BudgetVersionHttpError::NotFound)?;
 
@@ -4245,7 +4540,7 @@ fn budget_version_history_at(
     }
     let user = authenticated_user_context(state).map_err(BudgetVersionHttpError::ReadInternal)?;
     reconcile_expired_budget_holds_at(state, now).map_err(BudgetVersionHttpError::ReadInternal)?;
-    let budget_id = budget_id_for_user(budget_pub_id, &user, state)
+    let budget_id = budget_id_for_user(budget_pub_id, &user, &ReadScope::Owner, state)
         .map_err(BudgetVersionHttpError::ReadInternal)?
         .ok_or(BudgetVersionHttpError::NotFound)?;
 
@@ -4315,13 +4610,14 @@ fn authorize_spend_at(
 
 fn get_spend_approval(
     approval_request_id: Option<&str>,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<SpendApprovalHttpResponse> {
     let approval_request_id: SpendDecisionId = approval_request_id
         .ok_or_else(|| anyhow!("approval_request_id is required"))?
         .parse()
         .with_context(|| "parse approval_request_id")?;
-    let user = authenticated_user_context(state)?;
+    let user = scope.user_context(state)?;
     let decision = state
         .spend
         .lock()
@@ -4330,6 +4626,7 @@ fn get_spend_approval(
         .ok_or_else(|| anyhow!("unknown spend approval request"))?;
     if decision.owner_user_id != user.user_id
         || decision.evaluation.decision != Effect::NeedsApproval
+        || !scope.admits_account(&decision.request.agent_account_id)
     {
         return Err(anyhow!("unknown spend approval request"));
     }
@@ -6433,7 +6730,7 @@ fn spending_target_warnings_for_periods(
             .map_err(|_| anyhow!("spending target manager lock poisoned"))?;
         manager.get_targets_by_user_id(&user.user_id)
     };
-    let budgets = budgets_for_user(user, state)?;
+    let budgets = budgets_for_user(user, &ReadScope::Owner, state)?;
     Ok(targets
         .into_iter()
         .filter(|target| {
@@ -6465,7 +6762,7 @@ fn spending_target_warnings_for_periods(
 }
 
 fn budgets_for_user_id(user_id: &UserId, state: &ServerState) -> Result<Vec<BudgetWithBalance>> {
-    budgets_for_user(&UserContext::new(user_id.clone()), state)
+    budgets_for_user(&UserContext::new(user_id.clone()), &ReadScope::Owner, state)
 }
 
 fn max_concurrent_allocated_amount(
@@ -6589,7 +6886,7 @@ fn resolve_agent_id_for_user(
         .map_err(|_| anyhow!("registration manager lock poisoned"))?;
     let agent_id = registration
         .agent_id_for_pub_id(agent_pub_id)?
-        .ok_or_else(|| anyhow!("unknown public agent id {agent_pub_id}"))?;
+        .ok_or_else(|| unknown_public_agent(agent_pub_id))?;
     let agent = registration
         .agent_for_id(&agent_id)?
         .ok_or_else(|| anyhow!("agent index is stale for {agent_pub_id}"))?;
@@ -6599,6 +6896,10 @@ fn resolve_agent_id_for_user(
         ));
     }
     Ok(agent_id)
+}
+
+fn unknown_public_agent(agent_pub_id: &str) -> anyhow::Error {
+    anyhow!("unknown public agent id {agent_pub_id}")
 }
 
 fn authenticated_user_context(state: &ServerState) -> Result<UserContext> {
@@ -6632,15 +6933,22 @@ fn owner_metadata_for_user_id(user_id: &UserId, state: &ServerState) -> Result<O
     })
 }
 
-fn list_ledger(state: &ServerState) -> Result<LedgerHttpResponse> {
-    let user = authenticated_user_context(state)?;
+fn list_ledger(state: &ServerState, scope: &ReadScope) -> Result<LedgerHttpResponse> {
+    let user = scope.user_context(state)?;
     let payments = state
         .payments
         .lock()
         .map_err(|_| anyhow!("payment manager lock poisoned"))?;
-    let transactions = payments
-        .ledger()
-        .list_transactions()?
+    let ledger = payments.ledger();
+    let transactions = match scope {
+        ReadScope::Owner => ledger.list_transactions()?,
+        ReadScope::Account {
+            agent_id,
+            account_id,
+            ..
+        } => ledger.wallet_transactions_for_account(&user.user_id, agent_id, account_id)?,
+    };
+    let transactions = transactions
         .into_iter()
         .filter(|transaction| transaction.owner_user_id == user.user_id)
         .map(|transaction| ledger_transaction_response(payments.ledger(), transaction, state))
@@ -6875,9 +7183,11 @@ mod tests {
         }
     }
     mod authorization_void;
+    mod credential_routes;
     mod governance;
     mod history;
     mod owner_presence_routes;
+    mod read_scope;
     use super::*;
     use chrono::Duration;
 
@@ -7368,7 +7678,39 @@ lease_profiles:
             &state,
         )
         .expect("the same account and budget keep working after rename");
-        assert_eq!(list_ledger(&state).unwrap().transactions.len(), 2);
+        assert_eq!(
+            list_ledger(&state, &ReadScope::Owner)
+                .unwrap()
+                .transactions
+                .len(),
+            2
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn role_agent_rename_accepts_the_role_or_the_same_harness_qualified_name() {
+        let (path, state, user) = rename_test_state("rename-role");
+        let envelope = registration_envelope("design", "dev", &user.user_id, Some("claude"));
+        let registered =
+            to_json(register_agent(serde_json::to_string(&envelope).unwrap(), &state).unwrap());
+        let agent_id = registered["agent_id"].as_str().unwrap().to_string();
+        let agents = route(authenticated_get_request("/agents"), &state).body;
+        assert_eq!(agents["agents"][0]["display_name"], "claude/design");
+
+        let qualified = rename_via_route(&state, &agent_id, "claude/research");
+        assert_eq!(qualified.status, 200, "{}", qualified.body);
+        assert_eq!(qualified.body["display_name"], "claude/research");
+
+        let bare = rename_via_route(&state, &agent_id, "review");
+        assert_eq!(bare.status, 200, "{}", bare.body);
+        assert_eq!(bare.body["display_name"], "claude/review");
+
+        let other_harness = rename_via_route(&state, &agent_id, "codex/review");
+        assert_eq!(other_harness.status, 400, "{}", other_harness.body);
+        let agents = route(authenticated_get_request("/agents"), &state).body;
+        assert_eq!(agents["agents"][0]["harness"], "claude");
+        assert_eq!(agents["agents"][0]["role"], "review");
         std::fs::remove_file(path).ok();
     }
 
@@ -7698,6 +8040,46 @@ lease_profiles:
     }
 
     #[test]
+    fn released_codex_envelope_resolves_to_existing_account_and_budget() {
+        // Recorded with the released v0.3.0 CLI against a disposable stack.
+        let recorded = include_str!("tests/fixtures/v030-codex-registration.json");
+        let envelope: RegistrationEnvelope = serde_json::from_str(recorded).unwrap();
+        let (path, state, owner) = rename_test_state("v030-replay");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE users SET pub_id = ?1 WHERE pub_id = ?2",
+                [
+                    envelope.identity.payload["owner"]["pub_id"]
+                        .as_str()
+                        .unwrap(),
+                    &owner.user_id,
+                ],
+            )
+            .unwrap();
+        let first = register_agent(recorded.into(), &state).unwrap();
+        let budget = create_test_agent_budget(&state, &first.agent_id, 500);
+        drop(state);
+        let state = ServerState::new_with_db_path(&path).unwrap();
+        let replay = register_agent(
+            json!({"name":"legacy-design","version":"v1"}).to_string(),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(replay.identity_resolution, "reused");
+        assert_eq!(replay.agent_id, first.agent_id);
+        assert_eq!(replay.account_id, first.account_id);
+        assert_eq!(budget.budget.agent_id, replay.agent_id);
+        let agents = route(
+            credential_request("GET", "/agents", TEST_AUTH_TOKEN),
+            &state,
+        );
+        assert_eq!(agents.status, 200);
+        assert_eq!(agents.body["agents"][0]["harness"], "codex");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn registration_guidance_is_available_for_agents() {
         let path = std::env::temp_dir().join(format!("hubu-api-guidance-{}.sqlite", UserId::new()));
         let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
@@ -7939,6 +8321,22 @@ lease_profiles:
         ),
         ("POST", "/agents/rename", "/agents/rename"),
         ("GET", "/agents/history", "/agents/history"),
+        (
+            "POST",
+            "/agents/registration-credentials",
+            "/agents/registration-credentials",
+        ),
+        ("POST", "/agents/confirm", "/agents/confirm"),
+        (
+            "POST",
+            "/agents/credential/revoke",
+            "/agents/credential/revoke",
+        ),
+        (
+            "POST",
+            "/agents/credential/rotate",
+            "/agents/credential/rotate",
+        ),
         ("GET", "/policies/export", "/policies/export"),
         ("GET", "/policies/history", "/policies/history"),
         ("GET", "/policies/diff", "/policies/diff"),
@@ -8002,8 +8400,15 @@ lease_profiles:
 
     #[test]
     fn agent_credential_reaches_only_declared_agent_routes() {
-        let path = std::env::temp_dir().join(format!("hubu-api-classes-{}.sqlite", UserId::new()));
-        let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
+        let (path, state) = credential_routes::temp_state("classes");
+        let tokens = [("design", 21), ("research", 23)].map(|(name, seed)| {
+            let (credential, agent) = credential_routes::pending_agent(&state, name, seed);
+            assert_eq!(
+                credential_routes::confirm(&state, agent["agent_id"].as_str().unwrap()).status,
+                200
+            );
+            credential.token
+        });
         for (method, sample, pattern) in ROUTE_SAMPLES {
             let access = declared_access(method, pattern)
                 .unwrap_or_else(|| panic!("{method} {pattern} has no declared credential class"));
@@ -8013,21 +8418,24 @@ lease_profiles:
                 "{method} {sample} must resolve to its declaration {pattern}"
             );
 
-            let agent = route(credential_request(method, sample, TEST_AGENT_TOKEN), &state);
-            match access {
-                RouteAccess::Agent => assert!(
-                    !is_owner_authority_rejection(&agent) && agent.status != 401,
-                    "agent credential must reach {method} {sample}: {:?}",
-                    agent.body
-                ),
-                RouteAccess::OwnerBearer | RouteAccess::OwnerAction | RouteAccess::Executor => {
-                    assert!(
-                        is_owner_authority_rejection(&agent),
-                        "agent credential must be rejected on {method} {sample}: {} {:?}",
-                        agent.status,
+            for token in [TEST_AGENT_TOKEN, &tokens[0], &tokens[1]] {
+                let agent = route(credential_request(method, sample, token), &state);
+                assert!(!agent.body.to_string().contains(token));
+                match access {
+                    RouteAccess::Agent => assert!(
+                        !is_owner_authority_rejection(&agent) && agent.status != 401,
+                        "agent credential must reach {method} {sample}: {:?}",
                         agent.body
-                    );
-                    assert_eq!(agent.body["retry_guidance"]["action"], "ask_owner");
+                    ),
+                    RouteAccess::OwnerBearer | RouteAccess::OwnerAction | RouteAccess::Executor => {
+                        assert!(
+                            is_owner_authority_rejection(&agent),
+                            "agent credential must be rejected on {method} {sample}: {} {:?}",
+                            agent.status,
+                            agent.body
+                        );
+                        assert_eq!(agent.body["retry_guidance"]["action"], "ask_owner");
+                    }
                 }
             }
 
@@ -8042,10 +8450,7 @@ lease_profiles:
                 !error.starts_with("no route for"),
                 "{method} {sample} is declared but not routed"
             );
-            for response in [&agent, &owner] {
-                let body = response.body.to_string();
-                assert!(!body.contains(TEST_AUTH_TOKEN) && !body.contains(TEST_AGENT_TOKEN));
-            }
+            assert!(!owner.body.to_string().contains(TEST_AUTH_TOKEN));
         }
         for (method, pattern, _) in ROUTE_ACCESS {
             assert!(
@@ -8100,6 +8505,20 @@ lease_profiles:
                         }
                         other => panic!("unknown route constant {other}; declare it"),
                     }
+                } else if let Some(constant) = rest.strip_prefix("agent_credentials::") {
+                    match &constant[..constant.find(')').expect("closing paren")] {
+                        "REGISTRATION_CREDENTIALS_ROUTE" => {
+                            agent_credentials::REGISTRATION_CREDENTIALS_ROUTE.to_string()
+                        }
+                        "AGENT_CONFIRM_ROUTE" => agent_credentials::AGENT_CONFIRM_ROUTE.to_string(),
+                        "AGENT_CREDENTIAL_REVOKE_ROUTE" => {
+                            agent_credentials::AGENT_CREDENTIAL_REVOKE_ROUTE.to_string()
+                        }
+                        "AGENT_CREDENTIAL_ROTATE_ROUTE" => {
+                            agent_credentials::AGENT_CREDENTIAL_ROTATE_ROUTE.to_string()
+                        }
+                        other => panic!("unknown route constant {other}; declare it"),
+                    }
                 } else if rest.starts_with("_)") {
                     let guard = &rest[..rest.find("=>").expect("guard arm")];
                     guarded.push(format!("{method} {}", guard.trim()));
@@ -8133,6 +8552,7 @@ lease_profiles:
         assert_eq!(
             guarded,
             vec![
+                "GET _) if matches!(scope, ReadScope::Account { .. })".to_string(),
                 "GET _) if budget_versions_public_id.is_some()".to_string(),
                 "GET _) if governance::is_read_path(&request.path)".to_string(),
                 "POST _) if budget_versions_public_id.is_some()".to_string(),
@@ -8521,7 +8941,7 @@ lease_profiles:
         assert_eq!(budget_hold.frozen_amount.whole_cents(), 0);
         assert_eq!(budget_hold.remaining_amount.whole_cents(), 7_500);
 
-        let ledger = list_ledger(&state).expect("ledger should list");
+        let ledger = list_ledger(&state, &ReadScope::Owner).expect("ledger should list");
         assert_eq!(ledger.transactions.len(), 1);
         let transaction = &ledger.transactions[0];
         assert_eq!(transaction.owner_user_id, user.user_id);
@@ -9541,7 +9961,7 @@ lease_profiles:
         )
         .unwrap();
 
-        let default = list_budgets_at(&state, false, now).unwrap();
+        let default = list_budgets_at(&state, &ReadScope::Owner, false, now).unwrap();
         let mut default_states = default
             .budgets
             .iter()
@@ -9550,7 +9970,7 @@ lease_profiles:
         default_states.sort_unstable();
         assert_eq!(default_states, ["active", "exhausted", "scheduled"]);
 
-        let all = list_budgets_at(&state, true, now).unwrap();
+        let all = list_budgets_at(&state, &ReadScope::Owner, true, now).unwrap();
         let mut all_states = all
             .budgets
             .iter()
@@ -9872,7 +10292,7 @@ lease_profiles:
             2_500
         );
         assert_eq!(
-            list_ledger(&state)
+            list_ledger(&state, &ReadScope::Owner)
                 .expect("ledger should list")
                 .transactions
                 .len(),
@@ -9967,7 +10387,7 @@ lease_profiles:
         assert_eq!(budget_hold.frozen_amount.whole_cents(), 500);
         assert_eq!(budget_hold.remaining_amount.whole_cents(), 0);
 
-        let ledger = list_ledger(&state).expect("ledger should list");
+        let ledger = list_ledger(&state, &ReadScope::Owner).expect("ledger should list");
         assert!(ledger.transactions.is_empty());
         std::fs::remove_file(path).ok();
     }
@@ -12151,7 +12571,8 @@ rules:
         )
         .expect("agent should register");
 
-        let agents = list_agents(&state).expect("agents should list");
+        let agents =
+            list_agents_for_scope(&state, &ReadScope::Owner, false).expect("agents should list");
         assert_eq!(agents.agents.len(), 1);
         assert_eq!(agents.agents[0].agent_id, agent.agent_id);
         assert_eq!(agents.agents[0].display_name, "yaml-policy-agent");
@@ -12667,7 +13088,7 @@ rules: []
         assert_eq!(budget_hold.frozen_amount.whole_cents(), 0);
         assert_eq!(budget_hold.remaining_amount.whole_cents(), 10_000);
 
-        let ledger = list_ledger(&state).expect("ledger should list");
+        let ledger = list_ledger(&state, &ReadScope::Owner).expect("ledger should list");
         assert!(ledger.transactions.is_empty());
         std::fs::remove_file(path).ok();
     }
@@ -13176,7 +13597,7 @@ rules: []
         assert_eq!(pending.body["decision"], "needs_approval");
         assert_eq!(pending.body["approval"]["status"], "pending");
         assert!(pending.body["payment"].is_null());
-        assert!(list_ledger(&state)
+        assert!(list_ledger(&state, &ReadScope::Owner)
             .expect("pending spend should leave the ledger readable")
             .transactions
             .is_empty());
@@ -13226,7 +13647,8 @@ rules: []
         assert_eq!(replay.body["payment"]["payment_id"], payment_id);
         assert_eq!(replay.body["idempotent_replay"], true);
 
-        let ledger = list_ledger(&state).expect("settled spend should list its ledger entry");
+        let ledger = list_ledger(&state, &ReadScope::Owner)
+            .expect("settled spend should list its ledger entry");
         assert_eq!(ledger.transactions.len(), 1);
         let payment_attempts = state
             .payment_attempts
@@ -13304,7 +13726,7 @@ rules: []
         assert_eq!(replay.body["budget_hold"]["status"], "released");
         assert_eq!(replay.body["idempotent_replay"], true);
 
-        assert!(list_ledger(&state)
+        assert!(list_ledger(&state, &ReadScope::Owner)
             .expect("failed payment should leave the ledger readable")
             .transactions
             .is_empty());
@@ -13598,7 +14020,7 @@ rules: []
             .iter()
             .all(|record| record["action"] == "spend.approval.approve"
                 && record["reason"].as_str().unwrap()
-                    == "approve 6.00 USD on AcmeCafe for agent approval-owner-boundary-agent"));
+                    == "get your approval for approval-owner-boundary-agent to spend up to 6.00 USD on AcmeCafe"));
         std::fs::remove_file(path).ok();
     }
 
@@ -13914,7 +14336,7 @@ rules: []
         assert_eq!(budgets.budgets[0].consumed_amount.whole_cents(), 2_500);
         assert_eq!(budgets.budgets[0].remaining_amount.whole_cents(), 7_500);
 
-        let ledger = list_ledger(&restarted).expect("ledger should reload");
+        let ledger = list_ledger(&restarted, &ReadScope::Owner).expect("ledger should reload");
         assert_eq!(ledger.transactions.len(), 1);
         assert_eq!(ledger.transactions[0].owner_user_id, user_id);
 

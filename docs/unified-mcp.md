@@ -96,42 +96,30 @@ supports macOS/Linux locking; inline previews remain deferred in HUB-201.
 
 ## Setup
 
-Install the CLI, Hubu server, Gongbu server, and unified MCP binary from one
-release. The preferred Codex setup is:
+Start the stack and register its owner, then configure one entry per role.
+Use `--stack-profile /absolute/path/to/profile` to select an explicit profile.
 
 ```sh
-hubu init codex
+hubu init codex --agent design
+hubu init claude --agent research --scope local
+hubu init tunnel --agent design
 ```
 
-For a rendered local stack profile:
+Codex gets a managed TOML table; Claude Code gets a scoped stdio entry.
+The tunnel target prints the generated executable launcher to pass as
+`tunnel-client init --mcp-command`. Each role has a separate operation
+registry and credential path. Codex without `--agent` keeps its v0.3.0
+identity and uses the existing operation registry. Restart the affected MCP
+connection after changing its entry.
 
-```sh
-hubu init codex --stack-profile /absolute/path/to/profile
-```
-
-An explicitly gated workflow that uses the key-redacted preallocation bridge
-also supplies its non-secret, absolute helper-store coordinate:
-
-```sh
-hubu init codex \
-  --stack-profile /absolute/path/to/profile \
-  --operation-key-db /absolute/private/operation-keys.sqlite3
-```
-
-The option only renders `HUBU_UNIFIED_OPERATION_KEY_DB`; it does not create,
-inspect, or allocate a key. Omit it for ordinary operation. Create the private
-store and its first scoped record only after the workflow's separate human
-authorization gate.
-
-Re-run `hubu init codex` with your existing setup options to replace the
-managed block and remove legacy trust flags and owner capability settings.
-A server launched from an old config ignores the retired
-`HUBU_MCP_TRUST_CLIENT_APPROVAL` variable and reports it once on stderr.
-
-With `--stack-profile`, the command uses the running stack's handoff. Both
-setup forms configure the Hubu agent credential and set a 75-second Codex
-tool timeout so Hubu can complete its 60-second owner confirmation dialog.
-Restart Codex after changing the configuration.
+Setup writes one mode-0600 registration token per harness and stack owner.
+The root is `$CODEX_HOME/hubu/<owner>` (default `~/.codex/hubu/<owner>`),
+`$CLAUDE_CONFIG_DIR/hubu/<owner>` (default `~/.claude/hubu/<owner>`) or
+`~/.local/state/hubu-tunnel/hubu/<owner>`. Each root holds `registration.token`.
+Named roles use `hubu-<role>/agent.token` and `hubu-<role>/operations.sqlite3`.
+The tunnel launcher lives in the same role directory. The registration token
+can submit registrations. Only the owner can confirm a credential and set a
+budget. See the [two-role example](agent-registration.md#two-roles-in-claude-code).
 
 The lifecycle is:
 
@@ -150,27 +138,50 @@ Manual MCP clients configure these inputs for the router:
 - `HUBU_UNIFIED_OPERATION_STATE_PATH`, an absolute path to the router-owned
   SQLite registry. Managed setup always renders it. A manual client may omit
   it, but new billable Hubu operations are then unavailable.
-- `HUBU_UNIFIED_OPERATION_KEY_DB`, an optional absolute path to the private
-  operation-key helper database. Use it only for an explicitly gated,
-  human-authorized workflow.
-  When configured, new trusted Codex calls require exactly one active helper
-  record whose canonical tool name and arguments match; absence, mismatch,
-  reuse, or store failure rejects the call before backend access with no
-  allocator fallback. Exact redelivery and restart use the binding already in
-  the router registry and do not reread the helper database.
 - `HUBU_UNIFIED_SAVE_FOLDERS_FILE`, an optional absolute path to the
   human-managed [save folder allowlist](#save-artifacts-into-a-project-folder).
   Managed setup renders `$HUBU_HOME/save-folders.json`.
 - `HUBU_UNIFIED_HUBU_ENDPOINT`
-- `HUBU_UNIFIED_HUBU_BEARER_TOKEN` or
-  `HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE`, using the Hubu agent credential
+- `--credential-file /absolute/private/path/to/agent.token` as MCP process arguments
+- `HUBU_REGISTRATION_TOKEN_FILE`, the path to the harness install’s registration
+  credential. A manual installer generates the registration credential with the
+  [documented format and owner route](agent-registration.md#per-agent-credentials).
+- `HUBU_REGISTRATION_OWNER_ID`, the owner’s public ID, `HUBU_REGISTRATION_HARNESS`,
+  the configured launch target, and `HUBU_REGISTRATION_ROLE`, the role slug
 - the corresponding Gongbu endpoint and installation-scoped caller token
+
+First-start credential creation and registration require the HUB-357 MCP
+implementation. The v0.3.0 client uses a shared agent bearer and does not
+support these per-role launch arguments. Keep an existing v0.3.0 connection
+until the matching per-agent runtime is installed.
 
 Endpoint and credential values are never returned by capability discovery.
 The Gongbu caller token carries no execution identity claim. One configured
 installation caller may read known executions and artifacts across the owner's
 agents, but the API does not promise owner-wide browse/list and this local
 capability model is not strong multi-user or per-agent isolation.
+
+### Legacy preallocated-key bridge
+
+Operators maintaining an existing human-gated Codex workflow can configure its
+private helper store with `HUBU_UNIFIED_OPERATION_KEY_DB`.
+`hubu init codex --operation-key-db /absolute/private/operation-keys.sqlite3`
+writes that setting. The option only configures the path.
+
+After separate human authorization, an operator can use the
+[compatibility helper](../skills/generate-hubu-operation-key/scripts/operation_keys.py)
+with `begin-unified` to allocate one key-redacted record for the exact public
+tool name and arguments. Use `reuse-unified` to verify its scope during
+recovery and `--reference-only` when listing or closing records. Close the
+record after verifying settlement or release. Keep the store and its sidecars
+in an owner-only directory and keep private keys out of tool arguments,
+metadata, and logs.
+
+New trusted Codex calls require exactly one active matching record. A missing,
+invalid, already claimed, or inaccessible record rejects the call before
+backend access. On exact redelivery with the original trusted call ID, the
+router reuses its existing binding even after restart, without rereading the
+helper store.
 
 ## Ownership boundary
 
@@ -221,17 +232,34 @@ and executor or reconciliation operations use their owner or executor surfaces.
 Calling a retired tool returns an MCP tool error directing the caller to the
 Hubu admin portal.
 
+Reads follow the credential. With an agent's own credential (v0.3.1), the
+agent, budget, ledger, authorization record and approval tools return only that
+agent's account, and `hubu_show_policy` returns only the policy that applies to
+it. An id from another account answers exactly like one that does not exist,
+and `hubu_prompt_spend_approval` accepts only the agent's own requests. The
+owner and the shared v0.3.0 agent credential keep the owner's whole view.
+
 Spend submission, authorization, and composite governed execution follow
 Hubu policy. When policy requires human approval, the composite returns
 `approval_required` before payment or provider work. Show the immutable
-approval review. After the owner says to approve in the conversation, call
-`hubu_prompt_spend_approval` with the existing approval request ID. Hubu
-shows the confirmation dialog on the owner's Mac and waits for the result.
+approval review and share the response's `review_url` as **Review request**. The link
+opens the exact request in the signed-in [admin portal](admin-ui.md). The
+owner can choose **Approve** on that page to open Touch ID. After the owner
+says to approve in the conversation, call `hubu_prompt_spend_approval` with
+the existing approval request ID. Hubu shows the confirmation dialog on the
+owner's Mac and waits for the result.
 Deny in the dialog closes the request. Timeout or an unavailable provider
 leaves the request pending. The owner can also decide through the admin portal
 or CLI. After approval, `hubu_resume_operation` continues the same operation
 by public handle. See [owner presence](owner-presence.md) for server-side
 authorization and prompt outcomes.
+
+The router builds pending approval links for `http://127.0.0.1:8790`, the
+default portal address. If you run `hubu ui --listen` on another port, set
+`HUBU_UNIFIED_APPROVAL_PORTAL_ADDR` in the MCP server's environment to its
+loopback address and port, such as `127.0.0.1:8791`. For an OS-assigned port,
+use the address printed by `hubu ui` after it starts. The link carries the
+public approval request ID. Portal sign-in uses the existing session flow.
 
 ## MCP behavior and responses
 
@@ -264,8 +292,8 @@ trusted harness identity and a newly allocated private operation key.
   for byte without recomputing timing or repeating backend mutation.
   Nonterminal `approval_required` and `in_progress` responses are not cached, so
   later calls can project an approved or completed durable state.
-- `hubu_get_spend_approval` reads the owner-scoped immutable review and durable
-  `pending`, `approved`, or `denied` status without using approval authority.
+- `hubu_get_spend_approval` reads the immutable review and durable `pending`,
+  `approved`, or `denied` status without using approval authority.
 - `hubu_prompt_spend_approval` raises the server's owner confirmation dialog
   for one pending request. The response withholds authorization continuations
   so the agent resumes separately by public handle.
@@ -371,8 +399,9 @@ The composite outcome is one of:
 
 The approval tools have deliberately separate jobs:
 
-- `hubu_get_spend_approval` accepts only `approval_request_id`. It is an
-  owner-scoped read and returns the immutable review plus its durable status.
+- `hubu_get_spend_approval` accepts only `approval_request_id`. It is a read,
+  scoped like the others in the [approval boundary](#approval-boundary), and
+  returns the immutable review plus its durable status.
 - `hubu_prompt_spend_approval` accepts only `approval_request_id`. Call it
   after the owner says to approve in the conversation. The owner confirms
   the request on the Mac. The result carries the durable approval state and
@@ -858,8 +887,9 @@ The router implementation and ownership map live in
 
 `hubu_list_ledger` reads canonical wallet/provider/adjustment postings with
 optional agent/account/budget filters and pagination. `hubu_list_authorization_records`
-discovers owner-scoped authorization records; `hubu_get_authorization_record` accepts
-only a public `authorization_id`, never a private operation key. Exact values,
+discovers authorization records; `hubu_get_authorization_record` accepts
+only a public `authorization_id`, never a private operation key. With an
+agent's own credential all three return only that agent's account. Exact values,
 full-budget coverage and safe evidence references follow the
 [history contract](ledger-history.md).
 

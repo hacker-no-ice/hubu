@@ -40,6 +40,13 @@ fn main() {
         return;
     }
 
+    // Never silently start with an ambient bearer when a caller requested
+    // a credential-file launch that this binary does not implement.
+    if std::env::args_os().nth(1).is_some() {
+        eprintln!("hubu-unified-mcp: unsupported startup argument; per-agent setup requires an MCP build with --credential-file support");
+        std::process::exit(2);
+    }
+
     if let Err(error) =
         hubu_unified_mcp::run_stdio_from_env(BufReader::new(io::stdin()), io::stdout().lock())
     {

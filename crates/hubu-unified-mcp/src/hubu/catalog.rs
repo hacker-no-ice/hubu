@@ -29,7 +29,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         read_tool(
             "hubu_show_policy",
-            "Show the current policy content and assignments.",
+            "Show the current policy content and assignments. With an agent's own credential, only the policy that applies to that agent.",
             json_schema(json!({
                 "policy_id": { "type": "string" },
                 "agent_id": { "type": "string" }
@@ -37,7 +37,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         write_tool(
             "hubu_submit_spend",
-            "Submit a mock-only spend request for demos and recover exact retries of that mock operation. Does not execute a real provider payment. Trusted harness metadata supplies normalized operation and optional task identity outside model arguments. Returns a public operation handle and decision-aware recovery guidance; a definitive denial is terminal and corrected work requires a new tool call. Human approval is only required when the decision is needs_approval.",
+            "Submit a mock-only spend request for demos and recover exact retries of that mock operation. Does not execute a real provider payment. Trusted harness metadata supplies normalized operation and optional task identity outside model arguments. Returns a public operation handle and decision-aware recovery guidance; a definitive denial is terminal and corrected work requires a new tool call. Human approval is only required when the decision is needs_approval. Share review_url as Review request when present.",
             json_schema_required(json!({
                 "account_id": { "type": "string" },
                 "amount": spend_amount_input_schema(),
@@ -50,7 +50,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         write_tool(
             "hubu_authorize_spend",
-            "Authorize an agent spend request. Trusted harness metadata supplies normalized operation and optional task identity outside model arguments. Returns a public operation handle and decision-aware recovery guidance without exposing the private backend operation key; a definitive denial is terminal and corrected work requires a new tool call.",
+            "Authorize an agent spend request. Trusted harness metadata supplies normalized operation and optional task identity outside model arguments. Returns a public operation handle and decision-aware recovery guidance without exposing the private backend operation key; a definitive denial is terminal and corrected work requires a new tool call. Share review_url as Review request when present.",
             json_schema_required(json!({
                 "account_id": { "type": "string" },
                 "amount": spend_amount_input_schema(),
@@ -63,33 +63,33 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         read_tool(
             "hubu_get_spend_approval",
-            "Get the durable pending, approved, or denied state and immutable human review payload for one spend approval request.",
+            "Get the durable pending, approved, or denied state and immutable human review payload for one spend approval request. With an agent's own credential, only that agent's requests. Share review_url as Review request when present.",
             json_schema_required(json!({
                 "approval_request_id": { "type": "string" }
             }), &["approval_request_id"]),
         ),
         approval_prompt_tool(
             "hubu_prompt_spend_approval",
-            "Raise the server’s confirmation dialog for a pending spend approval. Call only after the owner says to approve in the conversation. The owner confirms on the Mac.",
+            "Raise the server’s confirmation dialog for a pending spend approval. Call only after the owner says to approve in the conversation. The owner confirms on the Mac. With an agent's own credential, only that agent's requests.",
             json_schema_required(json!({
                 "approval_request_id": { "type": "string" }
             }), &["approval_request_id"]),
         ),
         read_tool(
             "hubu_list_agents",
-            "List registered agents for the active Hubu user.",
+            "List registered agents for the active Hubu user. With an agent's own credential, only that agent.",
             json_schema(json!({})),
         ),
         read_tool(
             "hubu_list_budgets",
-            "List scheduled, active, and exhausted budgets for the active Hubu user. Set include_all to include expired and revoked budgets.",
+            "List scheduled, active, and exhausted budgets for the active Hubu user, or only the agent's own with its own credential. Set include_all to include expired and revoked budgets.",
             json_schema(json!({
                 "include_all": { "type": "boolean" }
             })),
         ),
         read_tool(
             "hubu_list_ledger",
-            "List the active user's ledger transactions with exact costs and corrections. A budget filter requires agent_id; coverage describes gaps across the complete budget, independent of pagination.",
+            "List the active user's ledger transactions with exact costs and corrections, or only the agent's own account with its own credential. A budget filter requires agent_id; coverage describes gaps across the complete budget, independent of pagination.",
             json_schema(json!({
                 "agent_id": { "type": "string" }, "account_id": { "type": "string" },
                 "budget_id": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
@@ -98,7 +98,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         read_tool(
             "hubu_list_authorization_records",
-            "List authorization records and their current lifecycle state. Follow next_cursor to retrieve subsequent pages.",
+            "List authorization records and their current lifecycle state. With an agent's own credential, only that agent's account. Follow next_cursor to retrieve subsequent pages.",
             json_schema(json!({
                 "agent_id": { "type": "string" }, "account_id": { "type": "string" },
                 "status": { "type": "string", "enum": ["authorized", "unknown", "needs_approval", "claimed", "settled", "released", "expired", "reconciliation_required"] },
@@ -107,7 +107,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         read_tool(
             "hubu_get_authorization_record",
-            "Inspect one authorization record by its public authorization_id, including safe lifecycle and accounting references.",
+            "Inspect one authorization record by its public authorization_id, including safe lifecycle and accounting references. With an agent's own credential, only that agent's account.",
             json_schema_required(json!({ "authorization_id": { "type": "string" } }), &["authorization_id"]),
         ),
     ]
