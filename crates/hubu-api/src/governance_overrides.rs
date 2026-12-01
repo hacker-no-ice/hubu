@@ -195,7 +195,7 @@ fn lower_budget(id: &str, body: &str, state: &ServerState) -> Result<Option<Stri
     };
     let user = authenticated_user_context(state)?;
     let revision = u64::try_from(request.expected_revision).ok();
-    Ok(budgets_for_user(&user, state)?
+    Ok(budgets_for_user(&user, &ReadScope::Owner, state)?
         .into_iter()
         .find(|entry| public_budget_id(&entry.budget.id) == id)
         .filter(|entry| {

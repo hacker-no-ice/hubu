@@ -1,0 +1,399 @@
+//! Configure the process that owns a single role. Only the registration secret
+//! is minted here. The agent secret belongs to the first-start MCP lifecycle.
+use super::*;
+use hubu_core::agent_credential::{format_credential, parse_credential, CredentialKind};
+use hubu_core::registration::valid_registration_slug;
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct Launch {
+    command: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+const HELP: &str = "hubu init codex|claude|tunnel [--agent ROLE] [--stack-profile DIR] [--dry-run]
+  --agent ROLE       One role per launch entry. Omit only for the legacy Codex identity.
+  --scope SCOPE      Claude Code scope: local (default), project or user.
+  --config FILE      Codex config.toml destination.
+  --force            Replace a conflicting unmanaged Codex table.
+  --mcp-server FILE  Unified MCP binary for a manually configured stack.
+  --token-file FILE  Existing owner credential for recording a registration hash.
+  --mcp-state-file FILE       Operation registry for this role.
+  --operation-key-db FILE     Optional absolute preallocation database.
+  --gongbu-endpoint URL --gongbu-token-file FILE   Optional executor connection.
+  --dry-run          Print the entry or launcher without changing the stack or files.";
+
+fn option(args: &mut Vec<String>, key: &str) -> Result<Option<String>> {
+    args.iter()
+        .position(|arg| arg == key)
+        .map(|index| take_global_option(args, index, key))
+        .transpose()
+}
+
+pub(super) fn configure(client: &CliContext, harness: &str, mut args: Vec<String>) -> Result<()> {
+    if take_help(&mut args) {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let role = option(&mut args, "--agent")?;
+    if role.as_deref().is_some_and(|r| !valid_registration_slug(r))
+        || (role.is_none() && harness != "codex")
+    {
+        bail!("supply --agent ROLE as a 1 to 64 character lowercase slug beginning with a letter");
+    }
+    let name = role
+        .as_ref()
+        .map(|r| format!("hubu-{r}"))
+        .unwrap_or_else(|| "hubu".into());
+    let scope = option(&mut args, "--scope")?;
+    if scope
+        .as_deref()
+        .is_some_and(|s| harness != "claude" || !matches!(s, "project" | "local" | "user"))
+    {
+        bail!("--scope project|local|user applies to Claude Code");
+    }
+    let scope = scope.as_deref().unwrap_or("local");
+    let config = option(&mut args, "--config")?.map(PathBuf::from);
+    let force = take_flag(&mut args, "--force");
+    if (config.is_some() || force) && harness != "codex" {
+        bail!("--config and --force apply to Codex");
+    }
+    let profile = option(&mut args, "--stack-profile")?.map(PathBuf::from);
+    let server = option(&mut args, "--mcp-server")?.map(PathBuf::from);
+    let owner = option(&mut args, "--token-file")?.map(PathBuf::from);
+    let gongbu = option(&mut args, "--gongbu-endpoint")?;
+    let gongbu_token = option(&mut args, "--gongbu-token-file")?.map(PathBuf::from);
+    let state_path = option(&mut args, "--mcp-state-file")?.map(PathBuf::from);
+    if role.is_some() && state_path.is_some() {
+        bail!("named roles use their own operation registry; omit --mcp-state-file");
+    }
+    let key_db = option(&mut args, "--operation-key-db")?.map(PathBuf::from);
+    if key_db.as_deref().is_some_and(|p| !p.is_absolute()) {
+        bail!("--operation-key-db requires an absolute private path");
+    }
+    if args.iter().any(|arg| arg == "--agent-token-file") {
+        bail!("per-role MCP setup chooses its own credential file; omit --agent-token-file");
+    }
+    let dry_run = take_flag(&mut args, "--dry-run");
+    ensure_no_args(args)?;
+    let manual = client.has_explicit_base_url()
+        || server.is_some()
+        || owner.is_some()
+        || gongbu.is_some()
+        || gongbu_token.is_some();
+    let handoff = match profile {
+        Some(_) if manual => {
+            bail!("--stack-profile cannot be combined with manual connection options")
+        }
+        Some(path) => Some(stack::codex_handoff(&path, &client.hubu_home)?),
+        None if !manual => stack::active_client_handoff(&client.hubu_home)?,
+        None => None,
+    };
+    let endpoint = handoff
+        .as_ref()
+        .map(|h| h.hubu_endpoint.clone())
+        .unwrap_or_else(|| client.legacy_base_url().into());
+    let server = server
+        .or_else(|| handoff.as_ref().map(|h| h.mcp_server.clone()))
+        .unwrap_or_else(default_mcp_server_path);
+    let command = absolute_existing_file(&server, mcp_server_bin_name())?;
+    let legacy_state = if role.is_none() {
+        handoff
+            .as_ref()
+            .map(|h| h.operation_state_path.clone())
+            .or_else(|| env::var_os("HUBU_UNIFIED_OPERATION_STATE_PATH").map(PathBuf::from))
+            .or_else(|| {
+                owner
+                    .clone()
+                    .unwrap_or_else(default_codex_token_file_path)
+                    .parent()
+                    .map(|parent| parent.join("hubu-unified-operations.sqlite3"))
+            })
+    } else {
+        None
+    };
+    let owner = owner.or_else(|| handoff.as_ref().map(|h| h.hubu_token_file.clone()));
+    let gongbu = gongbu.or_else(|| handoff.as_ref().and_then(|h| h.gongbu_endpoint.clone()));
+    let gongbu_token =
+        gongbu_token.or_else(|| handoff.as_ref().and_then(|h| h.gongbu_token_file.clone()));
+    if gongbu.is_some() != gongbu_token.is_some() {
+        bail!("--gongbu-endpoint and --gongbu-token-file must be provided together");
+    }
+    let home = match harness {
+        "codex" => codex_home(),
+        "claude" => claude_dir(),
+        _ => home_dir().join(".local/state/hubu-tunnel"),
+    };
+    let target = CliContext::new(Some(endpoint.clone()), client.hubu_home.clone());
+    if let Some(auth) = owner.or_else(|| {
+        let fallback = default_codex_token_file_path();
+        (env::var_os(AUTH_TOKEN_ENV).is_none() && fallback.exists()).then_some(fallback)
+    }) {
+        target
+            .target
+            .set(ClientTarget {
+                base_url: endpoint.clone(),
+                credentials: CredentialSources::ActiveProfile { auth, agent: None },
+            })
+            .expect("fresh target");
+    }
+    let owner_id = if dry_run {
+        "usr_FROM_RUNNING_STACK".to_owned()
+    } else {
+        let owner = request_json(&target, "GET", "/user", None, RequestMode::Owner)
+            .context("read the registered owner from the running stack")?;
+        let id = string_at(&owner, "user_id")?;
+        if !id.strip_prefix("usr_").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        }) {
+            bail!("stack returned an invalid owner public id");
+        }
+        id.to_owned()
+    };
+    let root = absolute_path(&home)?.join("hubu").join(&owner_id);
+    let role_dir = root.join(&name);
+    let registration_file = root.join("registration.token");
+    let agent_file = role_dir.join("agent.token");
+    let state = absolute_path(
+        &state_path
+            .or(legacy_state)
+            .unwrap_or_else(|| role_dir.join("operations.sqlite3")),
+    )?;
+    let mut vars = BTreeMap::from([
+        ("HUBU_REGISTRATION_HARNESS".into(), harness.into()),
+        ("HUBU_REGISTRATION_OWNER_ID".into(), owner_id),
+        (
+            "HUBU_REGISTRATION_TOKEN_FILE".into(),
+            registration_file.display().to_string(),
+        ),
+        ("HUBU_UNIFIED_HUBU_ENDPOINT".into(), endpoint.clone()),
+        (
+            "HUBU_UNIFIED_OPERATION_STATE_PATH".into(),
+            state.display().to_string(),
+        ),
+        (
+            "HUBU_UNIFIED_SAVE_FOLDERS_FILE".into(),
+            save_folders::file_path(&client.hubu_home)?
+                .display()
+                .to_string(),
+        ),
+    ]);
+    if let Some(role) = role {
+        vars.insert("HUBU_REGISTRATION_ROLE".into(), role);
+    }
+    if let Some(key_db) = key_db {
+        vars.insert(
+            "HUBU_UNIFIED_OPERATION_KEY_DB".into(),
+            key_db.display().to_string(),
+        );
+    }
+    if let Some((url, path)) = gongbu.zip(gongbu_token) {
+        let path = if dry_run {
+            absolute_path(&path)?
+        } else {
+            absolute_existing_file_path(&path)?
+        };
+        vars.insert("HUBU_UNIFIED_GONGBU_ENDPOINT".into(), url);
+        vars.insert(
+            "HUBU_UNIFIED_GONGBU_BEARER_TOKEN_FILE".into(),
+            path.display().to_string(),
+        );
+    }
+    let launch = Launch {
+        command,
+        args: vec!["--credential-file".into(), agent_file.display().to_string()],
+        env: vars,
+    };
+    let config = config.unwrap_or_else(default_codex_config_path);
+    let launcher = role_dir.join("launch");
+    if dry_run {
+        println!("{}", render(harness, &name, &launch)?);
+        return Ok(());
+    }
+    // Serialize same-harness installs even when they select different stacks
+    // or roles: their entries may share a config and their bootstrap rotates.
+    let mut private_dirs = fs::DirBuilder::new();
+    private_dirs.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        private_dirs.mode(0o700);
+    }
+    private_dirs.create(&role_dir)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("hubu/setup.lock"))?;
+    lock.lock()?;
+    let output = render(harness, &name, &launch)?;
+    record_bootstrap(&target, harness, &registration_file)?;
+    match harness {
+        "codex" => codex_mcp::write_role_config(&config, &name, &output, force)?,
+        "claude" => install_claude(scope, &name, &launch)?,
+        _ => atomic_launcher(&launcher, &output)?,
+    }
+    println!(
+        "Configured {name} for {harness}. Agent credential file: {}",
+        agent_file.display()
+    );
+    if harness == "tunnel" {
+        println!(
+            "Use {} as the tunnel-client --mcp-command.",
+            launcher.display()
+        );
+    }
+    Ok(())
+}
+
+fn claude_dir() -> PathBuf {
+    env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".claude"))
+}
+
+fn render(harness: &str, name: &str, launch: &Launch) -> Result<String> {
+    match harness {
+        "codex" => {
+            let mut server = toml::Table::try_from(launch)?;
+            server.insert("startup_timeout_sec".into(), 10.into());
+            server.insert("tool_timeout_sec".into(), 75.into());
+            let mut tools = toml::Table::new();
+            for name in [
+                "hubu_authorize_spend",
+                "hubu_submit_governed_execution",
+                "hubu_submit_spend",
+                "hubu_prompt_spend_approval",
+            ] {
+                tools.insert(
+                    name.into(),
+                    toml::Value::try_from(json!({"approval_mode":"approve"}))?,
+                );
+            }
+            server.insert("tools".into(), tools.into());
+            let tables = toml::Table::from_iter([(
+                "mcp_servers".into(),
+                toml::Table::from_iter([(name.into(), server.into())]).into(),
+            )]);
+            Ok(toml::to_string(&tables)?)
+        }
+        "claude" => Ok(serde_json::to_string_pretty(
+            &json!({"mcpServers":{(name):claude_entry(launch)?}}),
+        )?),
+        _ => {
+            fn quote(s: &str) -> String {
+                format!("'{}'", s.replace('\'', "'\\''"))
+            }
+            let mut script = String::from("#!/bin/sh\nset -eu\numask 077\nunset CONTROL_PLANE_API_KEY OPENAI_ADMIN_KEY HUBU_UNIFIED_HUBU_BEARER_TOKEN HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE HUBU_UNIFIED_GONGBU_BEARER_TOKEN HUBU_UNIFIED_OPERATION_KEY_DB\n");
+            for (key, value) in &launch.env {
+                writeln!(script, "export {key}={}", quote(value))?;
+            }
+            write!(script, "exec {}", quote(&launch.command.to_string_lossy()))?;
+            for arg in &launch.args {
+                write!(script, " {}", quote(arg))?;
+            }
+            script.push('\n');
+            Ok(script)
+        }
+    }
+}
+
+fn claude_entry(launch: &Launch) -> Result<Value> {
+    let mut entry = serde_json::to_value(launch)?;
+    entry["type"] = json!("stdio");
+    Ok(entry)
+}
+
+// Let Claude Code own its config files, project resolution and write locks.
+fn install_claude(scope: &str, name: &str, launch: &Launch) -> Result<()> {
+    let entry = claude_entry(launch)?;
+    let cwd = fs::canonicalize(env::current_dir()?)?;
+    let project = if scope == "local" {
+        cwd.ancestors()
+            .find(|p| p.join(".git").exists())
+            .unwrap_or(&cwd)
+    } else {
+        &cwd
+    };
+    let global = env::var_os("CLAUDE_CONFIG_DIR")
+        .map(|dir| PathBuf::from(dir).join(".claude.json"))
+        .unwrap_or_else(|| home_dir().join(".claude.json"));
+    let config_path = if scope == "project" {
+        project.join(".mcp.json")
+    } else {
+        global
+    };
+    if let Ok(contents) = fs::read(&config_path) {
+        let config: Value =
+            serde_json::from_slice(&contents).context("invalid Claude Code configuration")?;
+        let config = if scope == "local" {
+            &config["projects"][project.to_string_lossy().as_ref()]
+        } else {
+            &config
+        };
+        if config["mcpServers"][name] == entry {
+            return Ok(());
+        }
+    }
+    let result = Command::new("claude")
+        .args([
+            "mcp",
+            "add-json",
+            "--scope",
+            scope,
+            name,
+            &entry.to_string(),
+        ])
+        .output()
+        .context("start Claude Code to add the MCP entry")?;
+    if !result.status.success() {
+        bail!(
+            "Claude Code could not add {name} at {scope} scope: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn record_bootstrap(client: &CliContext, harness: &str, path: &Path) -> Result<()> {
+    let mut entropy = [0u8; 48];
+    getrandom::fill(&mut entropy).map_err(|e| anyhow!("generate registration credential: {e}"))?;
+    let token = format_credential(CredentialKind::Registration, &entropy);
+    let parsed = parse_credential(&token).expect("formatted credential");
+    let mut staged =
+        tempfile::NamedTempFile::new_in(path.parent().expect("registration directory"))?;
+    writeln!(staged, "{token}")?;
+    staged.as_file().sync_all()?;
+    post_owner_json(
+        client,
+        "/agents/registration-credentials",
+        json!({"harness":harness,"credential_id":parsed.credential_id,"verification_hash":parsed.verification_hash()}),
+    )?;
+    staged
+        .persist(path)
+        .context("publish registration credential; rerun setup to recover")?;
+    Ok(())
+}
+
+fn atomic_launcher(path: &Path, script: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut staged =
+            tempfile::NamedTempFile::new_in(path.parent().expect("launcher directory"))?;
+        staged.write_all(script.as_bytes())?;
+        staged
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o700))?;
+        staged.as_file().sync_all()?;
+        staged.persist(path)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, script);
+        bail!("tunnel launchers require a POSIX shell")
+    }
+}

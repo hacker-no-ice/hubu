@@ -69,6 +69,10 @@ else
 fi
 
 target="$(jq -r '.target' "${package_dir}/PROVENANCE.json")"
+if [[ "${target}" == *-apple-darwin ]]; then
+  root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  "${root_dir}/scripts/sign-hubu-macos-binaries.sh" verify "${package_dir}"
+fi
 jq -e \
   --arg product_version "${product_version}" \
   --arg source_commit "${source_commit}" \
@@ -177,7 +181,7 @@ generated_config="$("${package_dir}/hubu" init codex \
   --gongbu-token-file "${smoke_dir}/gongbu.mcp-token")"
 grep -F '[mcp_servers.hubu]' <<<"${generated_config}" >/dev/null
 grep -E 'command = ".*/hubu-unified-mcp"' <<<"${generated_config}" >/dev/null
-grep -F 'HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE' <<<"${generated_config}" >/dev/null
+grep -F -- '--credential-file' <<<"${generated_config}" >/dev/null
 grep -F 'HUBU_UNIFIED_GONGBU_BEARER_TOKEN_FILE' <<<"${generated_config}" >/dev/null
 if grep -F '[mcp_servers.gongbu]' <<<"${generated_config}" >/dev/null; then
   echo "default agent config emitted a second MCP server entry" >&2
