@@ -6,7 +6,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
-use hubu_common::ids::{LedgerAccountId, LedgerEntryId, LedgerTransactionId, UserId};
+use hubu_common::ids::{
+    AgentAccountId, AgentId, LedgerAccountId, LedgerEntryId, LedgerTransactionId, UserId,
+};
 use hubu_common::money::Currency;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -354,7 +356,36 @@ impl SqliteLedger {
              WHERE kind = 'wallet_payment'
              ORDER BY created_at ASC, id ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
+        Self::wallet_transactions(&mut stmt, [])
+    }
+
+    /// Wallet postings with verified attribution to this agent and account.
+    /// Older postings without attribution remain visible to their owner.
+    pub fn wallet_transactions_for_account(
+        &self,
+        owner: &UserId,
+        agent: &AgentId,
+        account: &AgentAccountId,
+    ) -> Result<Vec<LedgerTransaction>, LedgerError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.owner_user_id, t.external_ref, t.description, t.created_at
+             FROM ledger_transactions t JOIN ledger_transaction_metadata m ON m.transaction_id=t.id
+             WHERE t.kind='wallet_payment' AND t.owner_user_id=?1
+               AND json_extract(m.record_json, '$.agent_id')=?2
+               AND json_extract(m.record_json, '$.agent_account_id')=?3
+             ORDER BY t.created_at, t.id",
+        )?;
+        Self::wallet_transactions(
+            &mut stmt,
+            params![owner.to_string(), agent.to_string(), account.to_string()],
+        )
+    }
+
+    fn wallet_transactions(
+        stmt: &mut rusqlite::Statement<'_>,
+        bindings: impl rusqlite::Params,
+    ) -> Result<Vec<LedgerTransaction>, LedgerError> {
+        let rows = stmt.query_map(bindings, |row| {
             let id: String = row.get(0)?;
             let owner_user_id: String = row.get(1)?;
             let created_at: String = row.get(4)?;

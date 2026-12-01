@@ -6,7 +6,9 @@ mod governance_overrides;
 mod history;
 mod owner_presence;
 mod owner_routes;
+mod read_scope;
 use owner_routes::{owner_presence_records, route};
+use read_scope::ReadScope;
 use std::{
     collections::{BTreeMap, HashMap},
     env,
@@ -1915,9 +1917,9 @@ fn declared_content_length(head: &str) -> Result<usize> {
 }
 
 /// Runs one request's handler under the dispatch lock.
-fn dispatch_route(request: HttpRequest, state: &ServerState) -> HttpResponse {
+fn dispatch_route(request: HttpRequest, state: &ServerState, scope: &ReadScope) -> HttpResponse {
     let _dispatch = lock_dispatch(state);
-    dispatch_route_locked(request, state, None)
+    dispatch_route_locked(request, state, scope, None)
 }
 
 fn lock_dispatch(state: &ServerState) -> std::sync::MutexGuard<'_, ()> {
@@ -1931,11 +1933,43 @@ fn lock_dispatch(state: &ServerState) -> std::sync::MutexGuard<'_, ()> {
 fn dispatch_route_locked(
     request: HttpRequest,
     state: &ServerState,
+    scope: &ReadScope,
     delegated_policy_id: Option<&str>,
 ) -> HttpResponse {
     let request_now = Utc::now();
     let budget_versions_public_id = budget_versions_public_id(&request.path).map(str::to_string);
     let result = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/user") => current_user(state).map(to_json),
+        ("GET", "/agents") => {
+            list_agents_for_scope(state, scope, query_flag(&request, "all")).map(to_json)
+        }
+        ("GET", "/policies") => list_policies(state, scope).map(to_json),
+        ("GET", "/policies/show") => inspect_policy(&request, state, scope, false),
+        ("GET", "/budgets") => {
+            list_budgets_at(state, scope, query_flag(&request, "all"), request_now).map(to_json)
+        }
+        ("GET", "/spend/approval") => get_spend_approval(
+            request.query.get("approval_request_id").map(String::as_str),
+            scope,
+            state,
+        )
+        .map(to_json),
+        ("GET", "/owner/presence") => Ok(state.presence.status()),
+        ("GET", "/ledger") => list_ledger(state, scope).map(to_json),
+        ("GET", "/watch") => history::watch(&request, scope, state),
+        ("GET", "/ledger/transactions") => history::ledger(&request, scope, state),
+        ("GET", "/ledger/summary") => history::spend_summary(&request, scope, state),
+        ("GET", "/spend/authorizations") => {
+            history::authorization_records(&request, scope, state, false)
+        }
+        ("GET", "/spend/authorizations/show") => {
+            history::authorization_records(&request, scope, state, true)
+        }
+        // An account-bound credential can reach only the reads above. New reads
+        // enter below this boundary until their scope is explicitly wired in.
+        ("GET", _) if matches!(scope, ReadScope::Account { .. }) => {
+            return owner_authority_required_response(&request);
+        }
         ("GET", "/health") => Ok(json!({ "status": "ok" })),
         ("GET", "/version") => serde_json::to_value(build_info())
             .map(|mut version| {
@@ -1945,7 +1979,6 @@ fn dispatch_route_locked(
             .map_err(Into::into),
         ("GET", "/registration/guidance")
         | ("GET", "/.well-known/hubu-agent-registration.json") => Ok(registration_guidance()),
-        ("GET", "/user") => current_user(state).map(to_json),
         ("GET", "/users") => list_users(state).map(to_json),
         ("POST", "/init") => init(request.body, state).map(to_json),
         ("POST", "/user/spending-target") => set_spending_target(request.body, state).map(to_json),
@@ -1974,15 +2007,9 @@ fn dispatch_route_locked(
         ("GET", agent_identity::AGENT_IDENTITY_HISTORY_ROUTE) => {
             agent_identity::agent_identity_history(&request, state)
         }
-        ("GET", "/agents") if query_flag(&request, "all") => {
-            list_agents_for_scope(state, true).map(to_json)
-        }
-        ("GET", "/agents") => list_agents(state).map(to_json),
-        ("GET", "/policies") => list_policies(state).map(to_json),
-        ("GET", "/policies/show") => inspect_policy(&request, state, false),
-        ("GET", "/policies/export") => inspect_policy(&request, state, true),
-        ("GET", "/policies/history") => policy_history(&request, state),
-        ("GET", "/policies/diff") => policy_diff(&request, state),
+        ("GET", "/policies/export") => inspect_policy(&request, state, scope, true),
+        ("GET", "/policies/history") => policy_history(&request, state, scope),
+        ("GET", "/policies/diff") => policy_diff(&request, state, scope),
         ("POST", "/policies") => {
             apply_policy_request(request.body, state, delegated_policy_id).map(to_json)
         }
@@ -2007,21 +2034,12 @@ fn dispatch_route_locked(
         )
         .map(to_json)
         .map_err(anyhow::Error::new),
-        ("GET", "/budgets") => {
-            list_budgets_at(state, query_flag(&request, "all"), request_now).map(to_json)
-        }
         ("POST", "/spend/authorize") => {
             authorize_spend_at(request.body, state, request_now).map(to_json)
         }
-        ("GET", "/spend/approval") => get_spend_approval(
-            request.query.get("approval_request_id").map(String::as_str),
-            state,
-        )
-        .map(to_json),
         ("POST", "/spend/approval/resolve") => {
             resolve_spend_approval_at(request.body, state, request_now).map(to_json)
         }
-        ("GET", "/owner/presence") => Ok(state.presence.status()),
         ("GET", "/governance/owner-presence") => owner_presence_records(&request, state),
         ("GET", "/governance/overrides") => governance_overrides::list(state),
         ("POST", "/governance/overrides") => governance_overrides::set(&request.body, state),
@@ -2046,16 +2064,8 @@ fn dispatch_route_locked(
         ("POST", "/spend/executor/settle") => finalize_executor_spend(request.body, state, true),
         ("POST", "/spend/executor/release") => finalize_executor_spend(request.body, state, false),
         ("POST", "/spend") => spend_at(request.body, state, request_now).map(to_json),
-        ("GET", "/ledger") => list_ledger(state).map(to_json),
-        ("GET", "/watch") => history::watch(&request, state),
         ("GET", _) if governance::is_read_path(&request.path) => {
             return governance::read(&request, state);
-        }
-        ("GET", "/ledger/transactions") => history::ledger(&request, state),
-        ("GET", "/ledger/summary") => history::spend_summary(&request, state),
-        ("GET", "/spend/authorizations") => history::authorization_records(&request, state, false),
-        ("GET", "/spend/authorizations/show") => {
-            history::authorization_records(&request, state, true)
         }
         _ => Err(anyhow!("no route for {} {}", request.method, request.path)),
     };
@@ -3795,13 +3805,43 @@ fn apply_policy_request(
     })
 }
 
-fn list_policies(state: &ServerState) -> Result<PolicyListHttpResponse> {
-    let user = authenticated_user_context(state)?;
+/// The owner's policy assignments a read may return. For one agent that is
+/// only the assignment that applies to it: its override, else the default.
+fn policy_assignments_in_scope(
+    governance: &SqliteGovernanceRepository,
+    user: &UserContext,
+    scope: &ReadScope,
+) -> Result<Vec<hubu_core::persistence::PolicyAssignmentRecord>> {
+    let mut assignments: Vec<_> = governance
+        .load_policy_assignments()?
+        .into_iter()
+        .filter(|assignment| assignment.owner_user_id == user.user_id)
+        .collect();
+    if let ReadScope::Account { agent_id, .. } = scope {
+        let own = PolicyAssignmentScope::AgentOverride(agent_id.clone());
+        let applies = assignments
+            .iter()
+            .position(|assignment| assignment.scope == own)
+            .or_else(|| {
+                assignments
+                    .iter()
+                    .position(|assignment| assignment.scope == PolicyAssignmentScope::UserDefault)
+            });
+        assignments = applies
+            .map(|index| assignments.swap_remove(index))
+            .into_iter()
+            .collect();
+    }
+    Ok(assignments)
+}
+
+fn list_policies(state: &ServerState, scope: &ReadScope) -> Result<PolicyListHttpResponse> {
+    let user = scope.user_context(state)?;
     let governance = state
         .governance
         .lock()
         .map_err(|_| anyhow!("governance store lock poisoned"))?;
-    let assignments = governance.load_policy_assignments()?;
+    let assignments = policy_assignments_in_scope(&governance, &user, scope)?;
     let resources = governance.load_policies(&user.user_id)?;
     drop(governance);
 
@@ -3809,13 +3849,14 @@ fn list_policies(state: &ServerState) -> Result<PolicyListHttpResponse> {
     for resource in resources {
         let resource_assignments = assignments
             .iter()
-            .filter(|assignment| {
-                assignment.owner_user_id == user.user_id
-                    && assignment.policy_id == resource.policy_id
-            })
+            .filter(|assignment| assignment.policy_id == resource.policy_id)
             .cloned()
             .collect::<Vec<_>>();
         if resource_assignments.is_empty() {
+            // An unassigned policy applies to no agent.
+            if matches!(scope, ReadScope::Account { .. }) {
+                continue;
+            }
             policies.push(PolicyHttpResponse {
                 scope: "unassigned".to_string(),
                 agent_id: None,
@@ -3875,43 +3916,56 @@ fn policy_http_response(
     })
 }
 
-fn policy_selector(request: &HttpRequest, state: &ServerState) -> Result<(UserContext, String)> {
-    let user = authenticated_user_context(state)?;
+/// The policy a request selects. An agent's own credential selects the policy
+/// that applies to it whether it names its own agent or nothing.
+fn policy_selector(
+    request: &HttpRequest,
+    state: &ServerState,
+    scope: &ReadScope,
+) -> Result<(UserContext, String)> {
+    let user = scope.user_context(state)?;
     if let Some(selector) = request.query.get("policy_id") {
         return Ok((user, selector.clone()));
     }
-
-    let scope = resolve_policy_scope(
-        request.query.get("agent_id").map(String::as_str),
-        &user,
-        state,
-    )?;
-    let assignment = state
-        .governance
-        .lock()
-        .map_err(|_| anyhow!("governance store lock poisoned"))?
-        .load_policy_assignments()?
-        .into_iter()
-        .find(|assignment| assignment.owner_user_id == user.user_id && assignment.scope == scope)
-        .ok_or_else(|| anyhow!("no policy assignment found for requested scope"))?;
-    Ok((user, assignment.policy_id))
-}
-
-fn inspect_policy(request: &HttpRequest, state: &ServerState, export: bool) -> Result<Value> {
-    let (user, selector) = policy_selector(request, state)?;
+    let wanted = match request.query.get("agent_id") {
+        Some(id) => PolicyAssignmentScope::AgentOverride(scope.resolve_agent(id, &user, state)?),
+        None => PolicyAssignmentScope::UserDefault,
+    };
     let governance = state
         .governance
         .lock()
         .map_err(|_| anyhow!("governance store lock poisoned"))?;
+    let assignment = policy_assignments_in_scope(&governance, &user, scope)?
+        .into_iter()
+        .find(|assignment| matches!(scope, ReadScope::Account { .. }) || assignment.scope == wanted)
+        .ok_or_else(|| anyhow!("no policy assignment found for requested scope"))?;
+    Ok((user, assignment.policy_id))
+}
+
+fn inspect_policy(
+    request: &HttpRequest,
+    state: &ServerState,
+    scope: &ReadScope,
+    export: bool,
+) -> Result<Value> {
+    let (user, selector) = policy_selector(request, state, scope)?;
+    let governance = state
+        .governance
+        .lock()
+        .map_err(|_| anyhow!("governance store lock poisoned"))?;
+    let assignments = policy_assignments_in_scope(&governance, &user, scope)?;
     let resource = governance
         .load_policy(&user.user_id, &selector)?
-        .ok_or_else(|| anyhow!("unknown policy `{selector}`"))?;
-    let assignments = governance
-        .load_policy_assignments()?
-        .into_iter()
-        .filter(|assignment| {
-            assignment.owner_user_id == user.user_id && assignment.policy_id == resource.policy_id
+        .filter(|resource| {
+            matches!(scope, ReadScope::Owner)
+                || assignments
+                    .iter()
+                    .any(|assignment| assignment.policy_id == resource.policy_id)
         })
+        .ok_or_else(|| anyhow!("unknown policy `{selector}`"))?;
+    let assignments = assignments
+        .into_iter()
+        .filter(|assignment| assignment.policy_id == resource.policy_id)
         .map(|assignment| {
             let agent_id = match assignment.scope {
                 PolicyAssignmentScope::UserDefault => None,
@@ -3945,8 +3999,8 @@ fn inspect_policy(request: &HttpRequest, state: &ServerState, export: bool) -> R
     Ok(response)
 }
 
-fn policy_history(request: &HttpRequest, state: &ServerState) -> Result<Value> {
-    let (user, selector) = policy_selector(request, state)?;
+fn policy_history(request: &HttpRequest, state: &ServerState, scope: &ReadScope) -> Result<Value> {
+    let (user, selector) = policy_selector(request, state, scope)?;
     let governance = state
         .governance
         .lock()
@@ -3959,8 +4013,8 @@ fn policy_history(request: &HttpRequest, state: &ServerState) -> Result<Value> {
     Ok(json!({ "policy_id": revisions[0].policy_id, "revisions": revisions, "audit": audit }))
 }
 
-fn policy_diff(request: &HttpRequest, state: &ServerState) -> Result<Value> {
-    let (user, selector) = policy_selector(request, state)?;
+fn policy_diff(request: &HttpRequest, state: &ServerState, scope: &ReadScope) -> Result<Value> {
+    let (user, selector) = policy_selector(request, state, scope)?;
     let from_revision = request
         .query
         .get("from_revision")
@@ -4043,31 +4097,34 @@ fn policy_load_error_message(error: PolicyLoadError) -> String {
     }
 }
 
-fn list_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
-    list_agents_for_scope(state, false)
-}
-
-fn list_agents_for_scope(state: &ServerState, include_all: bool) -> Result<AgentListHttpResponse> {
-    let user = authenticated_user_context(state)?;
-    if include_all {
-        return list_all_agents(state);
-    }
-    let owner = owner_metadata_for_user_id(&user.user_id, state)?;
-    let agents = state
-        .registration
-        .lock()
-        .map_err(|_| anyhow!("registration manager lock poisoned"))?
-        .agents_for_user(&user.user_id)?
-        .into_iter()
-        .map(|agent| (agent.agent.id.clone(), agent_http_response(agent, &owner)))
-        .collect();
-
+/// `GET /agents`: the owner's agents, or every owner's with `include_all`.
+/// An agent's own credential sees only its own record either way.
+fn list_agents_for_scope(
+    state: &ServerState,
+    scope: &ReadScope,
+    include_all: bool,
+) -> Result<AgentListHttpResponse> {
+    let user = scope.user_context(state)?;
+    let mut agents = if include_all && matches!(scope, ReadScope::Owner) {
+        list_all_agents(state)?
+    } else {
+        let owner = owner_metadata_for_user_id(&user.user_id, state)?;
+        state
+            .registration
+            .lock()
+            .map_err(|_| anyhow!("registration manager lock poisoned"))?
+            .agents_for_user(&user.user_id)?
+            .into_iter()
+            .map(|agent| (agent.agent.id.clone(), agent_http_response(agent, &owner)))
+            .collect()
+    };
+    agents.retain(|(agent_id, _)| scope.admits_agent(agent_id));
     Ok(AgentListHttpResponse {
         agents: with_credential_statuses(agents, state)?,
     })
 }
 
-fn list_all_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
+fn list_all_agents(state: &ServerState) -> Result<Vec<(AgentId, AgentHttpResponse)>> {
     let users = state
         .users
         .lock()
@@ -4091,10 +4148,7 @@ fn list_all_agents(state: &ServerState) -> Result<AgentListHttpResponse> {
                 .map(|agent| (agent.agent.id.clone(), agent_http_response(agent, &owner))),
         );
     }
-    drop(registration);
-    Ok(AgentListHttpResponse {
-        agents: with_credential_statuses(agents, state)?,
-    })
+    Ok(agents)
 }
 
 fn agent_http_response(agent: AgentWithAccount, owner: &OwnerHttpMetadata) -> AgentHttpResponse {
@@ -4297,17 +4351,18 @@ fn revoke_spending_target(
 
 #[cfg(test)]
 fn list_budgets(state: &ServerState, include_all: bool) -> Result<ListBudgetsHttpResponse> {
-    list_budgets_at(state, include_all, Utc::now())
+    list_budgets_at(state, &ReadScope::Owner, include_all, Utc::now())
 }
 
 fn list_budgets_at(
     state: &ServerState,
+    scope: &ReadScope,
     include_all: bool,
     now: DateTime<Utc>,
 ) -> Result<ListBudgetsHttpResponse> {
-    let user = authenticated_user_context(state)?;
+    let user = scope.user_context(state)?;
     reconcile_expired_budget_holds_at(state, now)?;
-    let budgets = budgets_for_user(&user, state)?;
+    let budgets = budgets_for_user(&user, scope, state)?;
     let budgets = budgets
         .into_iter()
         .map(|budget| budget.evaluate_at(now).map_err(anyhow::Error::from))
@@ -4320,7 +4375,12 @@ fn list_budgets_at(
     Ok(ListBudgetsHttpResponse { budgets })
 }
 
-fn budgets_for_user(user: &UserContext, state: &ServerState) -> Result<Vec<BudgetWithBalance>> {
+/// The user's budgets, or only one agent's for an agent's own credential.
+fn budgets_for_user(
+    user: &UserContext,
+    scope: &ReadScope,
+    state: &ServerState,
+) -> Result<Vec<BudgetWithBalance>> {
     let agent_ids = {
         let registration = state
             .registration
@@ -4330,6 +4390,7 @@ fn budgets_for_user(user: &UserContext, state: &ServerState) -> Result<Vec<Budge
             .agents_for_user(&user.user_id)?
             .into_iter()
             .map(|agent| agent.agent.id)
+            .filter(|agent_id| scope.admits_agent(agent_id))
             .collect::<Vec<_>>()
     };
     let manager = state
@@ -4346,18 +4407,20 @@ fn budgets_for_user(user: &UserContext, state: &ServerState) -> Result<Vec<Budge
 fn resolve_budget_id_for_user(
     budget_pub_id: &str,
     user: &UserContext,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<BudgetId> {
-    budget_id_for_user(budget_pub_id, user, state)?
+    budget_id_for_user(budget_pub_id, user, scope, state)?
         .ok_or_else(|| anyhow!("unknown budget id {budget_pub_id}"))
 }
 
 fn budget_id_for_user(
     budget_pub_id: &str,
     user: &UserContext,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<Option<BudgetId>> {
-    Ok(budgets_for_user(user, state)?
+    Ok(budgets_for_user(user, scope, state)?
         .into_iter()
         .find(|budget| public_budget_id(&budget.budget.id) == budget_pub_id)
         .map(|budget| budget.budget.id))
@@ -4383,7 +4446,8 @@ fn resolve_spending_target_id(
 fn revoke_budget(body: String, state: &ServerState) -> Result<RevokeBudgetHttpResponse> {
     let request: BudgetIdHttpRequest = serde_json::from_str(&body)?;
     let user = authenticated_user_context(state)?;
-    let budget_id = resolve_budget_id_for_user(&request.budget_id, &user, state)?;
+    let budget_id =
+        resolve_budget_id_for_user(&request.budget_id, &user, &ReadScope::Owner, state)?;
     let revoked = {
         let mut budgets = state
             .budgets
@@ -4423,7 +4487,7 @@ fn update_budget_limit_at(
     let user = UserContext::new(authenticated_user.id.clone());
     reconcile_expired_budget_holds_at(state, now)
         .map_err(BudgetVersionHttpError::UpdateInternal)?;
-    let budget_id = budget_id_for_user(budget_pub_id, &user, state)
+    let budget_id = budget_id_for_user(budget_pub_id, &user, &ReadScope::Owner, state)
         .map_err(BudgetVersionHttpError::UpdateInternal)?
         .ok_or(BudgetVersionHttpError::NotFound)?;
 
@@ -4476,7 +4540,7 @@ fn budget_version_history_at(
     }
     let user = authenticated_user_context(state).map_err(BudgetVersionHttpError::ReadInternal)?;
     reconcile_expired_budget_holds_at(state, now).map_err(BudgetVersionHttpError::ReadInternal)?;
-    let budget_id = budget_id_for_user(budget_pub_id, &user, state)
+    let budget_id = budget_id_for_user(budget_pub_id, &user, &ReadScope::Owner, state)
         .map_err(BudgetVersionHttpError::ReadInternal)?
         .ok_or(BudgetVersionHttpError::NotFound)?;
 
@@ -4546,13 +4610,14 @@ fn authorize_spend_at(
 
 fn get_spend_approval(
     approval_request_id: Option<&str>,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<SpendApprovalHttpResponse> {
     let approval_request_id: SpendDecisionId = approval_request_id
         .ok_or_else(|| anyhow!("approval_request_id is required"))?
         .parse()
         .with_context(|| "parse approval_request_id")?;
-    let user = authenticated_user_context(state)?;
+    let user = scope.user_context(state)?;
     let decision = state
         .spend
         .lock()
@@ -4561,6 +4626,7 @@ fn get_spend_approval(
         .ok_or_else(|| anyhow!("unknown spend approval request"))?;
     if decision.owner_user_id != user.user_id
         || decision.evaluation.decision != Effect::NeedsApproval
+        || !scope.admits_account(&decision.request.agent_account_id)
     {
         return Err(anyhow!("unknown spend approval request"));
     }
@@ -6664,7 +6730,7 @@ fn spending_target_warnings_for_periods(
             .map_err(|_| anyhow!("spending target manager lock poisoned"))?;
         manager.get_targets_by_user_id(&user.user_id)
     };
-    let budgets = budgets_for_user(user, state)?;
+    let budgets = budgets_for_user(user, &ReadScope::Owner, state)?;
     Ok(targets
         .into_iter()
         .filter(|target| {
@@ -6696,7 +6762,7 @@ fn spending_target_warnings_for_periods(
 }
 
 fn budgets_for_user_id(user_id: &UserId, state: &ServerState) -> Result<Vec<BudgetWithBalance>> {
-    budgets_for_user(&UserContext::new(user_id.clone()), state)
+    budgets_for_user(&UserContext::new(user_id.clone()), &ReadScope::Owner, state)
 }
 
 fn max_concurrent_allocated_amount(
@@ -6820,7 +6886,7 @@ fn resolve_agent_id_for_user(
         .map_err(|_| anyhow!("registration manager lock poisoned"))?;
     let agent_id = registration
         .agent_id_for_pub_id(agent_pub_id)?
-        .ok_or_else(|| anyhow!("unknown public agent id {agent_pub_id}"))?;
+        .ok_or_else(|| unknown_public_agent(agent_pub_id))?;
     let agent = registration
         .agent_for_id(&agent_id)?
         .ok_or_else(|| anyhow!("agent index is stale for {agent_pub_id}"))?;
@@ -6830,6 +6896,10 @@ fn resolve_agent_id_for_user(
         ));
     }
     Ok(agent_id)
+}
+
+fn unknown_public_agent(agent_pub_id: &str) -> anyhow::Error {
+    anyhow!("unknown public agent id {agent_pub_id}")
 }
 
 fn authenticated_user_context(state: &ServerState) -> Result<UserContext> {
@@ -6863,15 +6933,22 @@ fn owner_metadata_for_user_id(user_id: &UserId, state: &ServerState) -> Result<O
     })
 }
 
-fn list_ledger(state: &ServerState) -> Result<LedgerHttpResponse> {
-    let user = authenticated_user_context(state)?;
+fn list_ledger(state: &ServerState, scope: &ReadScope) -> Result<LedgerHttpResponse> {
+    let user = scope.user_context(state)?;
     let payments = state
         .payments
         .lock()
         .map_err(|_| anyhow!("payment manager lock poisoned"))?;
-    let transactions = payments
-        .ledger()
-        .list_transactions()?
+    let ledger = payments.ledger();
+    let transactions = match scope {
+        ReadScope::Owner => ledger.list_transactions()?,
+        ReadScope::Account {
+            agent_id,
+            account_id,
+            ..
+        } => ledger.wallet_transactions_for_account(&user.user_id, agent_id, account_id)?,
+    };
+    let transactions = transactions
         .into_iter()
         .filter(|transaction| transaction.owner_user_id == user.user_id)
         .map(|transaction| ledger_transaction_response(payments.ledger(), transaction, state))
@@ -7110,6 +7187,7 @@ mod tests {
     mod governance;
     mod history;
     mod owner_presence_routes;
+    mod read_scope;
     use super::*;
     use chrono::Duration;
 
@@ -7600,7 +7678,13 @@ lease_profiles:
             &state,
         )
         .expect("the same account and budget keep working after rename");
-        assert_eq!(list_ledger(&state).unwrap().transactions.len(), 2);
+        assert_eq!(
+            list_ledger(&state, &ReadScope::Owner)
+                .unwrap()
+                .transactions
+                .len(),
+            2
+        );
         std::fs::remove_file(path).ok();
     }
 
@@ -8316,8 +8400,15 @@ lease_profiles:
 
     #[test]
     fn agent_credential_reaches_only_declared_agent_routes() {
-        let path = std::env::temp_dir().join(format!("hubu-api-classes-{}.sqlite", UserId::new()));
-        let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
+        let (path, state) = credential_routes::temp_state("classes");
+        let tokens = [("design", 21), ("research", 23)].map(|(name, seed)| {
+            let (credential, agent) = credential_routes::pending_agent(&state, name, seed);
+            assert_eq!(
+                credential_routes::confirm(&state, agent["agent_id"].as_str().unwrap()).status,
+                200
+            );
+            credential.token
+        });
         for (method, sample, pattern) in ROUTE_SAMPLES {
             let access = declared_access(method, pattern)
                 .unwrap_or_else(|| panic!("{method} {pattern} has no declared credential class"));
@@ -8327,21 +8418,24 @@ lease_profiles:
                 "{method} {sample} must resolve to its declaration {pattern}"
             );
 
-            let agent = route(credential_request(method, sample, TEST_AGENT_TOKEN), &state);
-            match access {
-                RouteAccess::Agent => assert!(
-                    !is_owner_authority_rejection(&agent) && agent.status != 401,
-                    "agent credential must reach {method} {sample}: {:?}",
-                    agent.body
-                ),
-                RouteAccess::OwnerBearer | RouteAccess::OwnerAction | RouteAccess::Executor => {
-                    assert!(
-                        is_owner_authority_rejection(&agent),
-                        "agent credential must be rejected on {method} {sample}: {} {:?}",
-                        agent.status,
+            for token in [TEST_AGENT_TOKEN, &tokens[0], &tokens[1]] {
+                let agent = route(credential_request(method, sample, token), &state);
+                assert!(!agent.body.to_string().contains(token));
+                match access {
+                    RouteAccess::Agent => assert!(
+                        !is_owner_authority_rejection(&agent) && agent.status != 401,
+                        "agent credential must reach {method} {sample}: {:?}",
                         agent.body
-                    );
-                    assert_eq!(agent.body["retry_guidance"]["action"], "ask_owner");
+                    ),
+                    RouteAccess::OwnerBearer | RouteAccess::OwnerAction | RouteAccess::Executor => {
+                        assert!(
+                            is_owner_authority_rejection(&agent),
+                            "agent credential must be rejected on {method} {sample}: {} {:?}",
+                            agent.status,
+                            agent.body
+                        );
+                        assert_eq!(agent.body["retry_guidance"]["action"], "ask_owner");
+                    }
                 }
             }
 
@@ -8356,10 +8450,7 @@ lease_profiles:
                 !error.starts_with("no route for"),
                 "{method} {sample} is declared but not routed"
             );
-            for response in [&agent, &owner] {
-                let body = response.body.to_string();
-                assert!(!body.contains(TEST_AUTH_TOKEN) && !body.contains(TEST_AGENT_TOKEN));
-            }
+            assert!(!owner.body.to_string().contains(TEST_AUTH_TOKEN));
         }
         for (method, pattern, _) in ROUTE_ACCESS {
             assert!(
@@ -8461,6 +8552,7 @@ lease_profiles:
         assert_eq!(
             guarded,
             vec![
+                "GET _) if matches!(scope, ReadScope::Account { .. })".to_string(),
                 "GET _) if budget_versions_public_id.is_some()".to_string(),
                 "GET _) if governance::is_read_path(&request.path)".to_string(),
                 "POST _) if budget_versions_public_id.is_some()".to_string(),
@@ -8849,7 +8941,7 @@ lease_profiles:
         assert_eq!(budget_hold.frozen_amount.whole_cents(), 0);
         assert_eq!(budget_hold.remaining_amount.whole_cents(), 7_500);
 
-        let ledger = list_ledger(&state).expect("ledger should list");
+        let ledger = list_ledger(&state, &ReadScope::Owner).expect("ledger should list");
         assert_eq!(ledger.transactions.len(), 1);
         let transaction = &ledger.transactions[0];
         assert_eq!(transaction.owner_user_id, user.user_id);
@@ -9869,7 +9961,7 @@ lease_profiles:
         )
         .unwrap();
 
-        let default = list_budgets_at(&state, false, now).unwrap();
+        let default = list_budgets_at(&state, &ReadScope::Owner, false, now).unwrap();
         let mut default_states = default
             .budgets
             .iter()
@@ -9878,7 +9970,7 @@ lease_profiles:
         default_states.sort_unstable();
         assert_eq!(default_states, ["active", "exhausted", "scheduled"]);
 
-        let all = list_budgets_at(&state, true, now).unwrap();
+        let all = list_budgets_at(&state, &ReadScope::Owner, true, now).unwrap();
         let mut all_states = all
             .budgets
             .iter()
@@ -10200,7 +10292,7 @@ lease_profiles:
             2_500
         );
         assert_eq!(
-            list_ledger(&state)
+            list_ledger(&state, &ReadScope::Owner)
                 .expect("ledger should list")
                 .transactions
                 .len(),
@@ -10295,7 +10387,7 @@ lease_profiles:
         assert_eq!(budget_hold.frozen_amount.whole_cents(), 500);
         assert_eq!(budget_hold.remaining_amount.whole_cents(), 0);
 
-        let ledger = list_ledger(&state).expect("ledger should list");
+        let ledger = list_ledger(&state, &ReadScope::Owner).expect("ledger should list");
         assert!(ledger.transactions.is_empty());
         std::fs::remove_file(path).ok();
     }
@@ -12479,7 +12571,8 @@ rules:
         )
         .expect("agent should register");
 
-        let agents = list_agents(&state).expect("agents should list");
+        let agents =
+            list_agents_for_scope(&state, &ReadScope::Owner, false).expect("agents should list");
         assert_eq!(agents.agents.len(), 1);
         assert_eq!(agents.agents[0].agent_id, agent.agent_id);
         assert_eq!(agents.agents[0].display_name, "yaml-policy-agent");
@@ -12995,7 +13088,7 @@ rules: []
         assert_eq!(budget_hold.frozen_amount.whole_cents(), 0);
         assert_eq!(budget_hold.remaining_amount.whole_cents(), 10_000);
 
-        let ledger = list_ledger(&state).expect("ledger should list");
+        let ledger = list_ledger(&state, &ReadScope::Owner).expect("ledger should list");
         assert!(ledger.transactions.is_empty());
         std::fs::remove_file(path).ok();
     }
@@ -13504,7 +13597,7 @@ rules: []
         assert_eq!(pending.body["decision"], "needs_approval");
         assert_eq!(pending.body["approval"]["status"], "pending");
         assert!(pending.body["payment"].is_null());
-        assert!(list_ledger(&state)
+        assert!(list_ledger(&state, &ReadScope::Owner)
             .expect("pending spend should leave the ledger readable")
             .transactions
             .is_empty());
@@ -13554,7 +13647,8 @@ rules: []
         assert_eq!(replay.body["payment"]["payment_id"], payment_id);
         assert_eq!(replay.body["idempotent_replay"], true);
 
-        let ledger = list_ledger(&state).expect("settled spend should list its ledger entry");
+        let ledger = list_ledger(&state, &ReadScope::Owner)
+            .expect("settled spend should list its ledger entry");
         assert_eq!(ledger.transactions.len(), 1);
         let payment_attempts = state
             .payment_attempts
@@ -13632,7 +13726,7 @@ rules: []
         assert_eq!(replay.body["budget_hold"]["status"], "released");
         assert_eq!(replay.body["idempotent_replay"], true);
 
-        assert!(list_ledger(&state)
+        assert!(list_ledger(&state, &ReadScope::Owner)
             .expect("failed payment should leave the ledger readable")
             .transactions
             .is_empty());
@@ -14242,7 +14336,7 @@ rules: []
         assert_eq!(budgets.budgets[0].consumed_amount.whole_cents(), 2_500);
         assert_eq!(budgets.budgets[0].remaining_amount.whole_cents(), 7_500);
 
-        let ledger = list_ledger(&restarted).expect("ledger should reload");
+        let ledger = list_ledger(&restarted, &ReadScope::Owner).expect("ledger should reload");
         assert_eq!(ledger.transactions.len(), 1);
         assert_eq!(ledger.transactions[0].owner_user_id, user_id);
 

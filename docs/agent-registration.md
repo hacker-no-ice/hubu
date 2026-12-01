@@ -345,6 +345,15 @@ Rules:
   the migration retires it.
 - `GET /agents` and the registration response report `credential_status`:
   `pending`, `active`, `revoked` or `expired`.
+- Reads with an agent's own credential return only its own account (HUB-360,
+  spec section 8): `GET /budgets`, `/ledger`, `/ledger/transactions`,
+  `/ledger/summary`, `/spend/authorizations`, `/spend/authorizations/show`,
+  `/spend/approval` and `/watch`. `GET /agents`, with or without `all=true`,
+  returns only its own record, and `GET /policies` and `/policies/show` return
+  only the policy that applies to it: its override, else the default. An id
+  from another account gets exactly the response of an id that does not exist,
+  and `POST /spend/approval/prompt` accepts only its own requests. The owner
+  and the shared v0.3.0 agent credential keep the owner's whole view.
 
 Hubu stores the verification hash in `agent_credentials` and
 `registration_credentials`, never a credential value.

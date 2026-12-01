@@ -1,8 +1,10 @@
 //! Explicit public history projections. Never serialize persisted evidence,
 //! capabilities, operation keys, or provider-controlled strings wholesale.
 use super::*;
+use hubu_common::ids::AgentAccountId;
 use hubu_core::{ledger::TransactionRecord, persistence::HistorySnapshot};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 const VERSION: &str = "hubu-history-v1";
 
@@ -50,17 +52,20 @@ fn query(request: &HttpRequest, allowed: &[&str]) -> Result<BTreeMap<String, Str
 }
 struct Selection {
     agent: Option<AgentId>,
-    account: Option<hubu_common::ids::AgentAccountId>,
+    account: Option<AgentAccountId>,
     budget: Option<BudgetId>,
 }
+/// Resolves the filters. An agent, account or budget outside the scope is
+/// unknown, with the same error as an id that does not exist.
 fn selection(
     query: &BTreeMap<String, String>,
     user: &UserContext,
+    scope: &ReadScope,
     state: &ServerState,
 ) -> Result<Selection> {
     let mut agent = query
         .get("agent_id")
-        .map(|id| resolve_agent_id_for_user(id, user, state))
+        .map(|id| scope.resolve_agent(id, user, state))
         .transpose()?;
     let account = if let Some(id) = query.get("account_id") {
         let registration = state
@@ -69,7 +74,7 @@ fn selection(
             .map_err(|_| anyhow!("registration lock poisoned"))?;
         let account = registration
             .account_for_pub_id(id)?
-            .filter(|a| a.owner_user_id == user.user_id)
+            .filter(|a| a.owner_user_id == user.user_id && scope.admits_account(&a.id))
             .ok_or_else(|| anyhow!("unknown owned account"))?;
         if agent.as_ref().is_some_and(|a| a != &account.agent_id) {
             return Err(anyhow!("account does not belong to selected agent"));
@@ -81,7 +86,7 @@ fn selection(
     };
     let budget = query
         .get("budget_id")
-        .map(|id| resolve_budget_id_for_user(id, user, state))
+        .map(|id| resolve_budget_id_for_user(id, user, scope, state))
         .transpose()?;
     if budget.is_some() && !query.contains_key("agent_id") {
         return Err(anyhow!("budget history requires agent_id"));
@@ -92,13 +97,57 @@ fn selection(
         budget,
     })
 }
-fn snapshot(state: &ServerState, owner: &UserId) -> Result<HistorySnapshot> {
-    Ok(state
+/// The owner's history, narrowed once to one account for an agent's own
+/// credential. Every history read goes through here.
+fn snapshot(state: &ServerState, scope: &ReadScope, user: &UserContext) -> Result<HistorySnapshot> {
+    let mut data = state
         .governance
         .lock()
         .map_err(|_| anyhow!("governance lock poisoned"))?
-        .history_snapshot(owner)?)
+        .history_snapshot(&user.user_id)?;
+    if let ReadScope::Account {
+        agent_id,
+        account_id,
+        ..
+    } = scope
+    {
+        narrow_to_account(&mut data, agent_id, account_id);
+    }
+    Ok(data)
 }
+
+/// Keeps only the records that belong to one agent account. A posting
+/// belongs to it when its metadata names the account; one without that
+/// metadata cannot be attributed and is dropped.
+fn narrow_to_account(data: &mut HistorySnapshot, agent: &AgentId, account: &AgentAccountId) {
+    data.owned_agent_accounts
+        .retain(|owned_agent, owned_account| owned_agent == agent && owned_account == account);
+    data.transactions.retain(|t| {
+        t.metadata.as_ref().is_some_and(|m| {
+            m.agent_id.as_ref() == Some(agent) && m.agent_account_id.as_ref() == Some(account)
+        })
+    });
+    data.decisions
+        .retain(|d| &d.request.agent_id == agent && &d.request.agent_account_id == account);
+    let decisions: HashSet<_> = data.decisions.iter().map(|d| d.id.clone()).collect();
+    data.authorization_outcomes
+        .retain(|id, _| decisions.contains(id));
+    data.void_reasons.retain(|id, _| decisions.contains(id));
+    data.tokens
+        .retain(|t| decisions.contains(&t.spend_decision_id));
+    let tokens: HashSet<_> = data.tokens.iter().map(|t| t.id.clone()).collect();
+    data.claims
+        .retain(|c| tokens.contains(&c.spend_auth_token_id));
+    let claims: HashSet<_> = data.claims.iter().map(|c| c.id.clone()).collect();
+    data.receipts.retain(|r| claims.contains(&r.claim_id));
+    data.budgets.retain(|b| &b.agent_id == agent);
+    let budgets: HashSet<_> = data.budgets.iter().map(|b| b.id.clone()).collect();
+    data.balances.retain(|b| budgets.contains(&b.budget_id));
+    data.current_budget_versions
+        .retain(|v| budgets.contains(&v.budget_id));
+    data.holds.retain(|h| budgets.contains(&h.budget_id));
+}
+
 fn validate_budget(selection: &Selection, data: &HistorySnapshot) -> Result<()> {
     if let Some(id) = &selection.budget {
         if !data
@@ -138,6 +187,7 @@ fn page(
     mut records: Vec<Value>,
     query: &BTreeMap<String, String>,
     owner: &UserId,
+    scope: &ReadScope,
     kind: &str,
 ) -> Result<(Vec<Value>, Option<String>)> {
     let limit = query
@@ -152,7 +202,14 @@ fn page(
         .iter()
         .filter(|(k, _)| k.as_str() != "cursor" && k.as_str() != "limit")
         .collect();
-    let binding = digest(&serde_json::to_string(&(owner, kind, filters))?);
+    // Preserve existing owner cursors. Account cursors also bind the
+    // credential's account when the request has no explicit account filter.
+    let binding = digest(&match scope {
+        ReadScope::Owner => serde_json::to_string(&(owner, kind, filters))?,
+        ReadScope::Account { account_id, .. } => {
+            serde_json::to_string(&(owner, account_id, kind, filters))?
+        }
+    });
     let key = |r: &Value| {
         (
             DateTime::parse_from_rfc3339(r["created_at"].as_str().unwrap())
@@ -344,14 +401,18 @@ fn transaction(
         "entries":entries}))
 }
 
-pub(super) fn ledger(request: &HttpRequest, state: &ServerState) -> Result<Value> {
+pub(super) fn ledger(
+    request: &HttpRequest,
+    scope: &ReadScope,
+    state: &ServerState,
+) -> Result<Value> {
     let query = query(
         request,
         &["agent_id", "account_id", "budget_id", "limit", "cursor"],
     )?;
-    let user = authenticated_user_context(state)?;
-    let selected = selection(&query, &user, state)?;
-    let data = snapshot(state, &user.user_id)?;
+    let user = scope.user_context(state)?;
+    let selected = selection(&query, &user, scope, state)?;
+    let data = snapshot(state, scope, &user)?;
     validate_budget(&selected, &data)?;
     validate_charge_chains(&data)?;
     let now = Utc::now();
@@ -422,7 +483,7 @@ pub(super) fn ledger(request: &HttpRequest, state: &ServerState) -> Result<Value
         .into_iter()
         .map(|t| transaction(t, &data, state))
         .collect::<Result<Vec<_>>>()?;
-    let (transactions, next_cursor) = page(records, &query, &user.user_id, "ledger")?;
+    let (transactions, next_cursor) = page(records, &query, &user.user_id, scope, "ledger")?;
     Ok(json!({"schema_version":VERSION,
         "transactions":transactions,
         "coverage":coverage,
@@ -480,7 +541,11 @@ impl SpendTotal {
 /// Read-only spend totals over the owner's ledger. Each correction chain counts
 /// once, at its latest corrected total, and is attributed (agent, billing
 /// merchant, day) by its original posting. Sums stay exact and per currency.
-pub(super) fn spend_summary(request: &HttpRequest, state: &ServerState) -> Result<Value> {
+pub(super) fn spend_summary(
+    request: &HttpRequest,
+    scope: &ReadScope,
+    state: &ServerState,
+) -> Result<Value> {
     let query = query(request, &["agent_id", "account_id", "days"])?;
     let days = query
         .get("days")
@@ -490,9 +555,9 @@ pub(super) fn spend_summary(request: &HttpRequest, state: &ServerState) -> Resul
     if !(1..=366).contains(&days) {
         return Err(anyhow!("spend summary days must be between 1 and 366"));
     }
-    let user = authenticated_user_context(state)?;
-    let selected = selection(&query, &user, state)?;
-    let data = snapshot(state, &user.user_id)?;
+    let user = scope.user_context(state)?;
+    let selected = selection(&query, &user, scope, state)?;
+    let data = snapshot(state, scope, &user)?;
     let by_id: HashMap<_, _> = data.transactions.iter().map(|t| (&t.id, t)).collect();
     let superseded: std::collections::HashSet<_> = data
         .transactions
@@ -819,6 +884,7 @@ fn money(amount: Amount, currency: Currency) -> Value {
 
 pub(super) fn authorization_records(
     request: &HttpRequest,
+    scope: &ReadScope,
     state: &ServerState,
     show: bool,
 ) -> Result<Value> {
@@ -854,9 +920,9 @@ pub(super) fn authorization_records(
             return Err(anyhow!("unknown authorization record status"));
         }
     }
-    let user = authenticated_user_context(state)?;
-    let selected = selection(&query, &user, state)?;
-    let data = snapshot(state, &user.user_id)?;
+    let user = scope.user_context(state)?;
+    let selected = selection(&query, &user, scope, state)?;
+    let data = snapshot(state, scope, &user)?;
     let now = Utc::now();
     // An operation's latest authorization is its discovery row. Explicit public
     // decision IDs can still inspect an earlier non-denied revision.
@@ -919,8 +985,13 @@ pub(super) fn authorization_records(
                 .is_none_or(|s| r["status"].as_str() == Some(s))
         })
         .collect();
-    let (authorization_records, next_cursor) =
-        page(records, &query, &user.user_id, "authorization_records")?;
+    let (authorization_records, next_cursor) = page(
+        records,
+        &query,
+        &user.user_id,
+        scope,
+        "authorization_records",
+    )?;
     Ok(json!({"schema_version":VERSION,
         "authorization_records":authorization_records,
         "next_cursor":next_cursor}))
@@ -928,7 +999,11 @@ pub(super) fn authorization_records(
 
 /// Demo-sized read-only projection. Unlike authorization discovery, denials
 /// are intentional here; raw request content and capabilities remain private.
-pub(super) fn watch(request: &HttpRequest, state: &ServerState) -> Result<Value> {
+pub(super) fn watch(
+    request: &HttpRequest,
+    scope: &ReadScope,
+    state: &ServerState,
+) -> Result<Value> {
     let query = query(request, &["currency"])?;
     let currency = query
         .get("currency")
@@ -936,9 +1011,9 @@ pub(super) fn watch(request: &HttpRequest, state: &ServerState) -> Result<Value>
         .unwrap_or("usd")
         .to_ascii_lowercase();
     let _: Currency = currency.parse()?;
-    let user = authenticated_user_context(state)?;
-    let mut data = snapshot(state, &user.user_id)?;
-    let agents = list_agents_for_scope(state, false)?.agents;
+    let user = scope.user_context(state)?;
+    let mut data = snapshot(state, scope, &user)?;
+    let agents = list_agents_for_scope(state, scope, false)?.agents;
     let now = Utc::now();
     // Project automatic expiry without housekeeping writes. Claimed holds stay
     // frozen, even after expiry: provider billing uncertainty needs resolution.
@@ -1118,21 +1193,36 @@ mod tests {
             ("limit".into(), "1".into()),
             ("agent_id".into(), "agent".into()),
         ]);
-        let (first, cursor) = page(rows.clone(), &query, &owner, "ledger").unwrap();
+        let (first, cursor) =
+            page(rows.clone(), &query, &owner, &ReadScope::Owner, "ledger").unwrap();
         assert_eq!(first[0]["id"], "b");
         query.insert("cursor".into(), cursor.unwrap());
         let mut newer = rows.clone();
         newer.push(json!({"id":"new",
         "created_at":"2026-09-23T00:00:00Z"}));
-        let (second, cursor) = page(newer, &query, &owner, "ledger").unwrap();
+        let (second, cursor) = page(newer, &query, &owner, &ReadScope::Owner, "ledger").unwrap();
         assert_eq!(second[0]["id"], "a");
-        assert!(page(rows.clone(), &query, &UserId::new(), "ledger").is_err());
-        assert!(page(rows.clone(), &query, &owner, "authorization_records").is_err());
+        assert!(page(
+            rows.clone(),
+            &query,
+            &UserId::new(),
+            &ReadScope::Owner,
+            "ledger"
+        )
+        .is_err());
+        assert!(page(
+            rows.clone(),
+            &query,
+            &owner,
+            &ReadScope::Owner,
+            "authorization_records"
+        )
+        .is_err());
         let mut changed = query.clone();
         changed.insert("agent_id".into(), "other".into());
-        assert!(page(rows.clone(), &changed, &owner, "ledger").is_err());
+        assert!(page(rows.clone(), &changed, &owner, &ReadScope::Owner, "ledger").is_err());
         query.insert("cursor".into(), cursor.unwrap());
-        let (last, cursor) = page(rows, &query, &owner, "ledger").unwrap();
+        let (last, cursor) = page(rows, &query, &owner, &ReadScope::Owner, "ledger").unwrap();
         assert_eq!(last[0]["id"], "c");
         assert!(cursor.is_none());
         assert!(unhex("☃").is_err());
@@ -1147,13 +1237,15 @@ mod tests {
         ];
         let owner = UserId::new();
         let mut query = BTreeMap::from([("limit".into(), "1".into())]);
-        let (first, cursor) = page(rows.clone(), &query, &owner, "ledger").unwrap();
+        let (first, cursor) =
+            page(rows.clone(), &query, &owner, &ReadScope::Owner, "ledger").unwrap();
         assert_eq!(first[0]["id"], "half");
         query.insert("cursor".into(), cursor.unwrap());
-        let (second, cursor) = page(rows.clone(), &query, &owner, "ledger").unwrap();
+        let (second, cursor) =
+            page(rows.clone(), &query, &owner, &ReadScope::Owner, "ledger").unwrap();
         assert_eq!(second[0]["id"], "quarter");
         query.insert("cursor".into(), cursor.unwrap());
-        let (last, cursor) = page(rows, &query, &owner, "ledger").unwrap();
+        let (last, cursor) = page(rows, &query, &owner, &ReadScope::Owner, "ledger").unwrap();
         assert_eq!(last[0]["id"], "zero");
         assert!(cursor.is_none());
     }
