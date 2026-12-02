@@ -106,6 +106,9 @@ pub(super) fn rotate(client: &CliContext, mut args: Vec<String>) -> Result<()> {
         Some(path) => absolute_path(&path)?,
         None => default_credential_file(client, &agent_id)?,
     };
+    // Held until the new secret is in place, so a second rotation of the same
+    // file cannot replace this one's staged secret while it waits.
+    let _rotation = lock_credential_file(&credential_file)?;
     let staged = staged_path(&credential_file);
     let token = mint_staged(&staged)?;
     let parsed = parse_credential(&token).expect("minted agent credential parses");
@@ -173,7 +176,9 @@ fn default_credential_file(client: &CliContext, agent_id: &str) -> Result<PathBu
         .find(|agent| agent["agent_id"].as_str() == Some(agent_id))
         .ok_or_else(|| anyhow!("no agent {agent_id} for this owner"))?;
     let harness = agent["harness"].as_str().unwrap_or("codex");
-    let role = agent["role"].as_str();
+    // `role` falls back to the display name for an agent registered without
+    // one; only `configured_role` says a role was registered.
+    let role = agent["configured_role"].as_str();
     if harness != "codex" && role.is_none() {
         bail!("{agent_id} has no role; pass --credential-file PATH");
     }
@@ -195,11 +200,8 @@ fn staged_path(credential_file: &Path) -> PathBuf {
     credential_file.with_file_name(name)
 }
 
-fn mint_staged(staged: &Path) -> Result<String> {
-    let mut entropy = [0_u8; 48];
-    getrandom::fill(&mut entropy).map_err(|e| anyhow!("generate agent credential: {e}"))?;
-    let token = format_credential(CredentialKind::Agent, &entropy);
-    if let Some(parent) = staged.parent() {
+fn create_credential_folder(file: &Path) -> Result<()> {
+    if let Some(parent) = file.parent() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -208,6 +210,43 @@ fn mint_staged(staged: &Path) -> Result<String> {
             .create(parent)
             .context("create the agent credential folder")?;
     }
+    Ok(())
+}
+
+/// Takes `<credential file>.lock`, the lock the MCP server's first start also
+/// takes, and refuses rather than waits when another process holds it.
+fn lock_credential_file(credential_file: &Path) -> Result<fs::File> {
+    create_credential_folder(credential_file)?;
+    let mut name = credential_file
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".lock");
+    let path = credential_file.with_file_name(name);
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => bail!(
+            "another rotation or MCP first start is changing {}; run this again once it finishes",
+            credential_file.display()
+        ),
+        Err(fs::TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("lock {}", path.display()))
+        }
+    }
+}
+
+fn mint_staged(staged: &Path) -> Result<String> {
+    let mut entropy = [0_u8; 48];
+    getrandom::fill(&mut entropy).map_err(|e| anyhow!("generate agent credential: {e}"))?;
+    let token = format_credential(CredentialKind::Agent, &entropy);
+    create_credential_folder(staged)?;
     // A leftover from an interrupted rotation is replaced: its hash was
     // either never activated or is reported by the error that kept it.
     let _ = fs::remove_file(staged);
@@ -431,22 +470,69 @@ mod tests {
 
     #[test]
     fn rotate_defaults_to_the_file_hubu_init_set_up() {
-        let (client, server) = scripted_server(vec![(
-            200,
-            json!({"agents": [{
-                "agent_id": "agt_aaa1",
-                "harness": "claude",
-                "role": "design",
-                "owner_user_id": "usr_owner1",
-            }]}),
-        )]);
-        let path = default_credential_file(&client, "agt_aaa1").unwrap();
+        // `role` is the display name when no role was registered; only
+        // `configured_role` decides the path.
+        let (client, server) = scripted_server(vec![
+            (
+                200,
+                json!({"agents": [{
+                    "agent_id": "agt_aaa1",
+                    "harness": "claude",
+                    "role": "design",
+                    "configured_role": "design",
+                    "owner_user_id": "usr_owner1",
+                }]}),
+            ),
+            (
+                200,
+                json!({"agents": [{
+                    "agent_id": "agt_bbb2",
+                    "harness": "codex",
+                    "role": "codex-workspace",
+                    "owner_user_id": "usr_owner1",
+                }]}),
+            ),
+            (
+                200,
+                json!({"agents": [{
+                    "agent_id": "agt_ccc3",
+                    "harness": "claude",
+                    "role": "claude-workspace",
+                    "owner_user_id": "usr_owner1",
+                }]}),
+            ),
+        ]);
+        let design = default_credential_file(&client, "agt_aaa1").unwrap();
+        let roleless_codex = default_credential_file(&client, "agt_bbb2").unwrap();
+        let roleless_claude = default_credential_file(&client, "agt_ccc3").unwrap_err();
         server.join().unwrap();
         assert!(
-            path.ends_with("hubu/usr_owner1/hubu-design/agent.token"),
+            design.ends_with("hubu/usr_owner1/hubu-design/agent.token"),
             "{}",
-            path.display()
+            design.display()
         );
-        assert!(path.is_absolute());
+        assert!(design.is_absolute());
+        assert!(
+            roleless_codex.ends_with("hubu/usr_owner1/hubu/agent.token"),
+            "{}",
+            roleless_codex.display()
+        );
+        assert!(
+            roleless_claude.to_string().contains("--credential-file"),
+            "{roleless_claude}"
+        );
+    }
+
+    #[test]
+    fn a_second_rotation_of_the_same_file_is_refused_while_the_first_runs() {
+        let dir =
+            std::env::temp_dir().join(format!("hubu-cli-rotation-lock-{}", std::process::id()));
+        let file = dir.join("agent.token");
+        let first = lock_credential_file(&file).unwrap();
+        let second = lock_credential_file(&file).unwrap_err();
+        assert!(second.to_string().contains("another rotation"), "{second}");
+        drop(first);
+        lock_credential_file(&file).unwrap();
+        fs::remove_dir_all(dir).ok();
     }
 }

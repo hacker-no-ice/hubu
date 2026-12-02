@@ -354,6 +354,8 @@ Rules:
   the migration retires it.
 - `GET /agents` and the registration response report `credential_status`:
   `pending`, `active`, `revoked` or `expired`.
+  `GET /agents` also reports `configured_role` when the agent registered with
+  a role; `role` falls back to the display name when it did not.
 - Reads with an agent's own credential return only its own account (HUB-360,
   spec section 8): `GET /budgets`, `/ledger`, `/ledger/transactions`,
   `/ledger/summary`, `/spend/authorizations`, `/spend/authorizations/show`,

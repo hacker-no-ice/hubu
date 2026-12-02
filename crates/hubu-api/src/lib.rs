@@ -1032,7 +1032,13 @@ struct AgentListHttpResponse {
 #[derive(Debug, Serialize)]
 struct AgentHttpResponse {
     harness: String,
+    /// The registered role, or the display name for an agent registered
+    /// without one (`hubu init codex` with no `--agent`).
     role: String,
+    /// The role the agent registered with; absent when it registered without
+    /// one, so clients can tell a real role from the display-name fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configured_role: Option<String>,
     agent_id: String,
     display_name: String,
     description: Option<String>,
@@ -4156,7 +4162,9 @@ fn agent_http_response(agent: AgentWithAccount, owner: &OwnerHttpMetadata) -> Ag
         harness: agent.harness.unwrap_or_else(|| "codex".into()),
         role: agent
             .role
+            .clone()
             .unwrap_or_else(|| agent.agent.display_name.clone()),
+        configured_role: agent.role,
         agent_id: agent.agent.pub_id,
         display_name: agent.agent.display_name,
         description: agent.agent.description,
@@ -7685,6 +7693,30 @@ lease_profiles:
                 .len(),
             2
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn agents_list_tells_a_registered_role_from_the_display_name_fallback() {
+        let (path, state, user) = rename_test_state("configured-role");
+        register_named(&state, &user, "codex-workspace").unwrap();
+        let design = registration_envelope("design", "dev", &user.user_id, Some("claude"));
+        register_agent(serde_json::to_string(&design).unwrap(), &state).unwrap();
+
+        let agents = route(authenticated_get_request("/agents"), &state).body;
+        let listed = agents["agents"].as_array().unwrap();
+        let named = |name: &str| {
+            listed
+                .iter()
+                .find(|agent| agent["display_name"] == name)
+                .unwrap_or_else(|| panic!("{name} listed in {agents}"))
+        };
+        let roleless = named("codex-workspace");
+        assert_eq!(roleless["role"], "codex-workspace");
+        assert!(roleless.get("configured_role").is_none(), "{roleless}");
+        let design = named("claude/design");
+        assert_eq!(design["role"], "design");
+        assert_eq!(design["configured_role"], "design");
         std::fs::remove_file(path).ok();
     }
 
