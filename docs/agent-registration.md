@@ -343,7 +343,8 @@ Rules:
   existing ids. A different credential while one is pending or active is
   refused with `agent_already_registered`; the owner rotates or revokes
   instead. After a revoke the agent can register a new credential, which waits
-  for confirmation again. An agent's own credential can re-register only its
+  for confirmation again: delete its credential file and restart its MCP
+  server. Rotate refuses a revoked credential with `agent_credential_not_active`. An agent's own credential can re-register only its
   own agent.
 - A revoked credential is refused on its next request with
   `agent_credential_revoked`. Budget, ledger and ids stay.

@@ -84,9 +84,12 @@ pub(super) fn revoke(client: &CliContext, mut args: Vec<String>) -> Result<()> {
         "  credential: {}",
         string_at(&response, "credential_status")?
     );
-    println!(
-        "  Budget, ledger and ids stay. `hubu agent rotate` gives the agent a new credential."
-    );
+    // Rotate needs an active credential; a revoked agent comes back by
+    // registering again (spec 5.7).
+    println!("  Budget, ledger and ids stay. To bring the agent back, delete its credential");
+    println!("  file and restart its MCP server; it registers again and waits for");
+    println!("  `hubu agent confirm`. If that registration is refused, run");
+    println!("  `hubu init <harness> --agent <role>` first.");
     Ok(())
 }
 

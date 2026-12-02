@@ -1049,7 +1049,7 @@ function revokeAgentCredential(agent, done) {
   const revoke = h("button", { type: "button", class: "danger" }, "Revoke credential");
   const { close } = openDialog(`Revoke ${agent.display_name}'s credential`, [
     kv([["Agent ID", h("span", { class: "mono" }, agent.agent_id)], ["Harness", agent.harness || "—"], ["Role", agent.role || "—"]]),
-    h("p", { class: "hint" }, "The agent is refused on its next request. Its budget, ledger and ids stay. To give it a new credential, run `hubu agent rotate --agent-id " + agent.agent_id + "` on this Mac; the portal cannot write the agent's credential file."),
+    h("p", { class: "hint" }, "The agent is refused on its next request. Its budget, ledger and ids stay. To bring it back, delete the agent's credential file on this Mac and restart its MCP server; it registers again and waits here for you to confirm it."),
     status,
   ], (closeFn) => [h("button", { type: "button", class: "ghost", onclick: closeFn }, "Cancel"), revoke]);
   revoke.addEventListener("click", async () => {

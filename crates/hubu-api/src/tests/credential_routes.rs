@@ -234,6 +234,29 @@ fn a_revoked_credential_is_refused_on_the_next_request() {
         registered["account_id"].as_str().unwrap(),
     );
     assert_eq!(error_code(&shared), "agent_account_mismatch");
+
+    // Rotate needs an active credential, so a revoked agent comes back by
+    // registering again: a pending credential on the same agent, confirmed
+    // by the owner.
+    let replacement = mint(CredentialKind::Agent, 33);
+    let rotated = post(
+        &state,
+        "/agents/credential/rotate",
+        TEST_AUTH_TOKEN,
+        json!({
+            "agent_id": agent_id,
+            "credential_id": replacement.credential_id,
+            "verification_hash": replacement.verification_hash,
+        }),
+    );
+    assert_eq!(error_code(&rotated), "agent_credential_not_active");
+    let registration = record_registration_credential(&state, 31);
+    let again = register_with(&state, &registration.token, "design", &replacement);
+    assert_eq!(again.status, 200, "{:?}", again.body);
+    assert_eq!(again.body["agent_id"], agent_id);
+    assert_eq!(again.body["credential_status"], "pending");
+    confirm(&state, agent_id);
+    assert_eq!(get(&state, "/budgets", &replacement.token).status, 200);
     std::fs::remove_file(path).ok();
 }
 

@@ -105,7 +105,10 @@ hubu agent rotate --agent-id agt_EXACT_AGENT_ID  # [--credential-file PATH]
 ```
 
 Revoke refuses the credential on its next request; budget, ledger and ids
-stay. Rotate mints a new credential, has Hubu activate it and revoke the old
+stay. To bring a revoked agent back, delete its credential file and restart
+its MCP server: it registers again under the same agent and waits for
+`hubu agent confirm` (run `hubu init <harness> --agent <role>` first if that
+registration is refused). Rotate needs an active credential. Rotate mints a new credential, has Hubu activate it and revoke the old
 one, and only then writes it into the agent's credential file, by default the
 file `hubu init` set up for that harness and role (for a Codex agent set up
 without `--agent`, the shared `hubu` entry's file). One rotation of a file runs
