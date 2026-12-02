@@ -217,8 +217,17 @@ fn create_credential_folder(file: &Path) -> Result<()> {
 }
 
 /// Takes `<credential file>.lock`, the lock the MCP server's first start also
-/// takes, and refuses rather than waits when another process holds it.
+/// takes. A holder that lets go within a couple of seconds is waited for: a
+/// child process forked elsewhere can hold the lock until it execs. A real
+/// rotation or first start holds it far longer, and is refused.
 fn lock_credential_file(credential_file: &Path) -> Result<fs::File> {
+    lock_credential_file_within(credential_file, std::time::Duration::from_secs(2))
+}
+
+fn lock_credential_file_within(
+    credential_file: &Path,
+    patience: std::time::Duration,
+) -> Result<fs::File> {
     create_credential_folder(credential_file)?;
     let mut name = credential_file
         .file_name()
@@ -233,14 +242,20 @@ fn lock_credential_file(credential_file: &Path) -> Result<fs::File> {
     let lock = options
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(fs::TryLockError::WouldBlock) => bail!(
-            "another rotation or MCP first start is changing {}; run this again once it finishes",
-            credential_file.display()
-        ),
-        Err(fs::TryLockError::Error(error)) => {
-            Err(error).with_context(|| format!("lock {}", path.display()))
+    let deadline = std::time::Instant::now() + patience;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::WouldBlock) => bail!(
+                "another rotation or MCP first start is changing {}; run this again once it finishes",
+                credential_file.display()
+            ),
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("lock {}", path.display()))
+            }
         }
     }
 }
@@ -532,7 +547,8 @@ mod tests {
             std::env::temp_dir().join(format!("hubu-cli-rotation-lock-{}", std::process::id()));
         let file = dir.join("agent.token");
         let first = lock_credential_file(&file).unwrap();
-        let second = lock_credential_file(&file).unwrap_err();
+        let second =
+            lock_credential_file_within(&file, std::time::Duration::from_millis(100)).unwrap_err();
         assert!(second.to_string().contains("another rotation"), "{second}");
         drop(first);
         lock_credential_file(&file).unwrap();
