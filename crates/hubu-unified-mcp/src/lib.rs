@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use thiserror::Error;
 
+mod agent_credential;
 mod capability;
 mod credential;
 mod diagnostics;
@@ -248,6 +249,29 @@ impl Config {
         )?;
         Self::from_lookup(|name| match name {
             HUBU_TOKEN_ENV => hubu_token.clone(),
+            GONGBU_TOKEN_ENV => gongbu_token.clone(),
+            _ => env::var(name).ok(),
+        })
+    }
+
+    /// Like [`Config::from_env`], but the Hubu backend presents this agent's
+    /// own credential. The ambient `HUBU_UNIFIED_HUBU_BEARER_TOKEN` and
+    /// `_FILE` are never read: with no agent credential the Hubu backend is
+    /// unconfigured, so a failed registration cannot fall back to a shared
+    /// credential.
+    pub fn from_env_with_agent_credential(
+        agent_token: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        if env::var_os(TRUST_CLIENT_APPROVAL_ENV).is_some() {
+            eprintln!("{TRUST_CLIENT_APPROVAL_ENV} is retired and ignored. Owner actions are done on the Hubu admin portal.");
+        }
+        let gongbu_token = credential::from_env(
+            BackendOwner::Gongbu,
+            GONGBU_TOKEN_ENV,
+            GONGBU_TOKEN_FILE_ENV,
+        )?;
+        Self::from_lookup(|name| match name {
+            HUBU_TOKEN_ENV => agent_token.clone(),
             GONGBU_TOKEN_ENV => gongbu_token.clone(),
             _ => env::var(name).ok(),
         })
@@ -1976,6 +2000,40 @@ pub fn run_stdio_from_env(
     output: impl Write,
 ) -> Result<(), StartupError> {
     let config = Config::from_env()?;
+    Server::new(config)?.run(input, output)?;
+    Ok(())
+}
+
+pub use agent_credential::CREDENTIAL_FILE_FLAG;
+
+/// Starts the server for one agent whose credential lives in
+/// `credential_file` (`--credential-file`), registering it on first start.
+/// A credential that cannot be loaded or registered leaves the Hubu backend
+/// unconfigured for this run and is reported on stderr; Gongbu is unaffected.
+pub fn run_stdio_with_credential_file(
+    credential_file: &Path,
+    input: impl BufRead + Send,
+    output: impl Write,
+) -> Result<(), StartupError> {
+    let endpoint = env::var(HUBU_ENDPOINT_ENV).ok();
+    let agent_token =
+        match agent_credential::load_or_register(credential_file, endpoint.as_deref(), |name| {
+            env::var(name).ok()
+        }) {
+            Ok(credential) => {
+                if let Some(notice) = credential.startup_notice() {
+                    eprintln!("hubu-unified-mcp: {notice}");
+                }
+                Some(credential.into_token())
+            }
+            Err(error) => {
+                eprintln!(
+                    "hubu-unified-mcp: {error}. Hubu tools are unavailable until the next start."
+                );
+                None
+            }
+        };
+    let config = Config::from_env_with_agent_credential(agent_token)?;
     Server::new(config)?.run(input, output)?;
     Ok(())
 }

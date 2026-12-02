@@ -150,10 +150,25 @@ Manual MCP clients configure these inputs for the router:
   the configured launch target, and `HUBU_REGISTRATION_ROLE`, the role slug
 - the corresponding Gongbu endpoint and installation-scoped caller token
 
-First-start credential creation and registration require the HUB-357 MCP
-implementation. The v0.3.0 client uses a shared agent bearer and does not
-support these per-role launch arguments. Keep an existing v0.3.0 connection
-until the matching per-agent runtime is installed.
+On first start, when the credential file does not exist yet, the router mints
+the agent credential, writes it to `<credential file>.pending` (mode 0600, in a
+0700 folder), and registers with `POST /agents/register` using the registration
+credential and only the verification hash. Once Hubu has recorded the hash, the
+pending file becomes the credential file. If Hubu cannot be reached, the
+pending file stays and the next start retries with the same secret, which Hubu
+treats as the same registration. The new agent is pending until the owner
+confirms it on the portal or with `hubu agent confirm`; until then Hubu refuses
+its spend with `agent_pending_owner_confirmation`. Later starts use the
+credential file and do not register again.
+
+With `--credential-file`, the router never reads
+`HUBU_UNIFIED_HUBU_BEARER_TOKEN` or `HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE`. A
+credential file that does not hold an agent credential, a missing registration
+setting, or a refused registration leaves the Hubu backend unconfigured for that
+run, with the reason on the router's stderr; Gongbu is unaffected. The file is
+never overwritten; the owner replaces it with `hubu agent rotate`. A role-less
+Codex entry registers with the v0.3.0 identity (`codex-<workspace>`). Any other
+startup argument is refused.
 
 Endpoint and credential values are never returned by capability discovery.
 The Gongbu caller token carries no execution identity claim. One configured

@@ -1,4 +1,7 @@
-use std::io::{self, BufReader};
+use std::{
+    io::{self, BufReader},
+    path::Path,
+};
 
 fn main() {
     if std::env::args()
@@ -40,16 +43,32 @@ fn main() {
         return;
     }
 
-    // Never silently start with an ambient bearer when a caller requested
-    // a credential-file launch that this binary does not implement.
-    if std::env::args_os().nth(1).is_some() {
-        eprintln!("hubu-unified-mcp: unsupported startup argument; per-agent setup requires an MCP build with --credential-file support");
-        std::process::exit(2);
-    }
-
-    if let Err(error) =
-        hubu_unified_mcp::run_stdio_from_env(BufReader::new(io::stdin()), io::stdout().lock())
-    {
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let result = match arguments.as_slice() {
+        [] => {
+            hubu_unified_mcp::run_stdio_from_env(BufReader::new(io::stdin()), io::stdout().lock())
+        }
+        [flag, path]
+            if flag.to_str() == Some(hubu_unified_mcp::CREDENTIAL_FILE_FLAG)
+                && !path.is_empty() =>
+        {
+            hubu_unified_mcp::run_stdio_with_credential_file(
+                Path::new(path),
+                BufReader::new(io::stdin()),
+                io::stdout().lock(),
+            )
+        }
+        // Never start with an ambient bearer when the caller asked for
+        // something this binary does not understand.
+        _ => {
+            eprintln!(
+                "hubu-unified-mcp: unsupported startup arguments; expected none or `{} <path>`",
+                hubu_unified_mcp::CREDENTIAL_FILE_FLAG
+            );
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = result {
         eprintln!("hubu-unified-mcp: {error}");
         std::process::exit(1);
     }
