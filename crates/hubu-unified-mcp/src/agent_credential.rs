@@ -291,7 +291,10 @@ fn write_new_private(path: &Path, token: &str) -> io::Result<()> {
 }
 
 /// Moves the registered secret into the credential file without replacing a
-/// file another start finished first; that file then wins.
+/// file another start finished first; that file then wins. A concurrent start
+/// that registered the same pending secret may have promoted it and removed
+/// the pending file already, so a missing pending file with a completed
+/// credential file is success too.
 fn promote(
     pending: &Path,
     credential_file: &Path,
@@ -302,9 +305,21 @@ fn promote(
             let _ = fs::remove_file(pending);
             Ok(token)
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(pending);
-            read_agent_credential(credential_file)?.ok_or(AgentCredentialError::ReadCredentialFile)
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound
+            ) =>
+        {
+            match read_agent_credential(credential_file)? {
+                Some(existing) => {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        let _ = fs::remove_file(pending);
+                    }
+                    Ok(existing)
+                }
+                None => Err(AgentCredentialError::WriteCredentialFile(error.kind())),
+            }
         }
         Err(error) => Err(AgentCredentialError::WriteCredentialFile(error.kind())),
     }
@@ -653,6 +668,34 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         }
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_concurrent_start_that_already_promoted_the_secret_is_reused() {
+        let fixture = Fixture::new();
+        let file = fixture.credential_file();
+        let pending = pending_path(&file);
+        let token = agent_token(9);
+        write_new_private(&pending, &token).unwrap();
+        // The other start registered the same pending secret, linked it into
+        // place and removed the pending file before this start promotes.
+        fs::hard_link(&pending, &file).unwrap();
+        fs::remove_file(&pending).unwrap();
+        assert_eq!(promote(&pending, &file, token.clone()).unwrap(), token);
+
+        // The other start finished first with the pending file still there.
+        write_new_private(&pending, &token).unwrap();
+        assert_eq!(promote(&pending, &file, token.clone()).unwrap(), token);
+        assert!(!pending.exists());
+
+        // Neither file: a real failure.
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            promote(&pending, &file, token),
+            Err(AgentCredentialError::WriteCredentialFile(
+                io::ErrorKind::NotFound
+            ))
+        ));
     }
 
     #[test]
