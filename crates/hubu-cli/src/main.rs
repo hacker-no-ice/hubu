@@ -18,6 +18,7 @@ use hubu_core::policy::{Effect, Policy};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod agent_credentials;
 mod artifact;
 mod codex_mcp;
 mod feedback;
@@ -1531,8 +1532,17 @@ fn agent(base_url: &CliContext, args: Vec<String>) -> Result<()> {
         Some((command, rest)) if command == "list" => agent_list(base_url, rest.to_vec()),
         Some((command, rest)) if command == "rename" => agent_rename(base_url, rest.to_vec()),
         Some((command, rest)) if command == "history" => agent_history(base_url, rest.to_vec()),
+        Some((command, rest)) if command == "confirm" => {
+            agent_credentials::confirm(base_url, rest.to_vec())
+        }
+        Some((command, rest)) if command == "revoke" => {
+            agent_credentials::revoke(base_url, rest.to_vec())
+        }
+        Some((command, rest)) if command == "rotate" => {
+            agent_credentials::rotate(base_url, rest.to_vec())
+        }
         _ => bail!(
-            "usage: hubu agent list [--all] | hubu agent rename --agent-id ID --name NAME --reason TEXT | hubu agent history --agent-id ID"
+            "usage: hubu agent list [--all] | hubu agent rename --agent-id ID --name NAME --reason TEXT | hubu agent history --agent-id ID | hubu agent confirm --agent-id ID... | --pending | hubu agent revoke --agent-id ID | hubu agent rotate --agent-id ID [--credential-file PATH]"
         ),
     }
 }
@@ -1707,6 +1717,10 @@ fn agent_list(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
                     .to_string(),
                 string_at(agent, "account_id")?.to_string(),
                 string_at(agent, "status")?.to_string(),
+                agent["credential_status"]
+                    .as_str()
+                    .unwrap_or("-")
+                    .to_owned(),
                 local_timestamp(string_at(agent, "created_at")?),
             ])
         })
@@ -1721,6 +1735,7 @@ fn agent_list(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
             "OWNER USERNAME",
             "ACCOUNT ID",
             "STATUS",
+            "CREDENTIAL",
             "CREATED AT",
         ],
         &rows,
@@ -3834,20 +3849,32 @@ Examples:
 
 fn print_agent_help() {
     println!(
-        "Read and relabel registered agents
+        "Read, relabel and manage the credentials of registered agents
 
 Usage:
   hubu agent list [--all]
   hubu agent rename --agent-id ID --name NEW_NAME --reason TEXT
   hubu agent history --agent-id ID
+  hubu agent confirm --agent-id ID [--agent-id ID ...]
+  hubu agent confirm --pending
+  hubu agent revoke --agent-id ID
+  hubu agent rotate --agent-id ID [--credential-file PATH]
 
 Options:
-  --all       Show agents for all local users instead of only the current user
-  --agent-id  Public agent ID (agt_...); it never changes on rename
-  --name      New owner-facing agent name
-  --reason    Why the agent is being renamed (recorded in the revision audit)
+  --all              Show agents for all local users instead of only the current user
+  --agent-id         Public agent ID (agt_...); it never changes on rename
+  --name             New owner-facing agent name
+  --reason           Why the agent is being renamed (recorded in the revision audit)
+  --pending          Confirm every agent waiting for confirmation, behind one dialog
+  --credential-file  Agent credential file to rewrite; defaults to the file
+                     `hubu init <harness> --agent <role>` set up for the agent
 
-Rename requires the owner to confirm the action on the Mac. Budgets,
+A new agent registered by its MCP server waits until you confirm it. Revoke
+refuses the credential on its next request; budget, ledger and ids stay. Rotate
+writes a new credential into the agent's file and revokes the old one; it also
+recovers a lost file. Restart the agent's MCP server afterwards.
+
+Rename, confirm, revoke and rotate require the owner to confirm the action on the Mac. Budgets,
 policies, accounts, and ledger history stay
 attached to the same agent ID, and clients registered under the previous name
 keep resolving to it with a warning.
@@ -3856,7 +3883,9 @@ Examples:
   hubu agent list
   hubu agent list --all
   hubu agent rename --agent-id agt_0123456789ab --name research-agent --reason \"fix typo\"
-  hubu agent history --agent-id agt_0123456789ab"
+  hubu agent history --agent-id agt_0123456789ab
+  hubu agent confirm --pending
+  hubu agent rotate --agent-id agt_0123456789ab"
     );
 }
 

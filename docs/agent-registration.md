@@ -326,6 +326,10 @@ mints the credential, registers with the registration credential written by
 | Revoke an agent's credential | `POST /agents/credential/revoke` with `agent_id` | Owner action (`agent.credential.revoke`) |
 | Replace an agent's credential | `POST /agents/credential/rotate` with `agent_id`, `credential_id`, `verification_hash` | Owner action (`agent.credential.rotate`) |
 
+The owner does these with `hubu agent confirm`, `hubu agent revoke` and
+`hubu agent rotate` ([CLI](cli.md#confirm-revoke-or-rotate-an-agents-credential)),
+or confirms and revokes on the portal's Agents page.
+
 Rules:
 
 - A new credential is **pending**. Every request with it is refused with

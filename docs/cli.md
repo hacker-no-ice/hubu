@@ -90,6 +90,29 @@ warning naming the current name. A rename to a name another agent uses or
 previously used is rejected. See
 [Renaming an agent](agent-registration.md#renaming-an-agent).
 
+## Confirm, revoke, or rotate an agent's credential
+
+An agent started by `hubu init <harness> --agent <role>` registers itself on
+its MCP server's first start and waits for you. It cannot spend until you
+confirm it. Each command below is one owner action behind one dialog.
+
+```sh
+hubu agent list                                  # CREDENTIAL shows pending, active, revoked or expired
+hubu agent confirm --pending                     # every agent waiting, one dialog
+hubu agent confirm --agent-id agt_EXACT_AGENT_ID
+hubu agent revoke --agent-id agt_EXACT_AGENT_ID
+hubu agent rotate --agent-id agt_EXACT_AGENT_ID  # [--credential-file PATH]
+```
+
+Revoke refuses the credential on its next request; budget, ledger and ids
+stay. Rotate mints a new credential, has Hubu activate it and revoke the old
+one, and only then writes it into the agent's credential file, by default the
+file `hubu init` set up for that harness and role. It also recovers a lost
+file. Restart the agent's MCP server afterwards. The Agents page in the portal
+lists agents waiting for confirmation and can confirm and revoke, but not
+rotate, because it cannot write the agent's file. See
+[Per-agent credentials](agent-registration.md#per-agent-credentials).
+
 ## Draft, validate, and apply a policy
 
 Create or edit a YAML policy, validate it locally, and review its assignment
