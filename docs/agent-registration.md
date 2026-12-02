@@ -385,8 +385,10 @@ the shared v0.3.0 agent credential. To move it:
 
 `hubu stack doctor` warns about agents still waiting for confirmation
 (`agents_awaiting_confirmation`), agents with no credential of their own
-(`agents_without_own_credential`), and harness configs that still point an MCP
-server at the shared credential file (`shared_agent_credential_configured`).
+(`agents_without_own_credential`), agents whose credential is revoked or
+expired (`agent_credentials_not_active`), and harness configs that still point
+an MCP server at the shared credential file (`shared_agent_credential_configured`).
+It passes `agent_credentials_active` only when every agent's credential is active.
 Retiring the shared credential itself follows the session binding work.
 
 

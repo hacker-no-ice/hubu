@@ -1557,7 +1557,33 @@ fn report_agent_credentials(agents: &Value, checks: &mut Vec<DoctorCheck>) {
             ),
         ));
     }
-    if pending == 0 && missing == 0 {
+    let inactive = agents
+        .iter()
+        .filter(|agent| {
+            matches!(
+                agent.get("credential_status").and_then(Value::as_str),
+                Some("revoked" | "expired")
+            )
+        })
+        .count();
+    if inactive > 0 {
+        let who = match inactive {
+            1 => "1 agent's credential is".to_owned(),
+            n => format!("{n} agents' credentials are"),
+        };
+        checks.push(check(
+            CheckLayer::RuntimeReadiness,
+            CheckStatus::Warning,
+            "agent_credentials_not_active",
+            "hubu",
+            None,
+            format!(
+                "{who} revoked or expired, so Hubu refuses it; to bring an agent back, delete its credential file and restart its MCP server, then confirm it when it registers again"
+            ),
+        ));
+    }
+    let active = count(Some("active"));
+    if active == agents.len() {
         checks.push(runtime_pass(
             "agent_credentials_active",
             "hubu",
@@ -2312,6 +2338,23 @@ mod tests {
         );
         assert_eq!(checks[0].code, "agent_credentials_active");
         assert_eq!(checks[0].status, CheckStatus::Pass);
+
+        // A revoked or expired credential is not ready, and gets no pass.
+        let mut checks = Vec::new();
+        report_agent_credentials(
+            &json!({ "agents": [
+                { "agent_id": "agt_d", "credential_status": "active" },
+                { "agent_id": "agt_e", "credential_status": "expired" },
+                { "agent_id": "agt_f", "credential_status": "revoked" },
+            ]}),
+            &mut checks,
+        );
+        let codes: Vec<_> = checks.iter().map(|check| check.code).collect();
+        assert_eq!(codes, ["agent_credentials_not_active"]);
+        assert_eq!(checks[0].status, CheckStatus::Warning);
+        assert!(checks[0]
+            .message
+            .starts_with("2 agents' credentials are revoked or expired"));
     }
 
     #[test]
