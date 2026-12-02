@@ -203,6 +203,16 @@ pub fn load_or_register(
         .filter(|value| !value.trim().is_empty())
         .ok_or(AgentCredentialError::MissingEndpoint)?;
     let registration_token = read_registration_credential(&settings.token_file)?;
+    // One first start at a time per credential file: a start that waited for
+    // another uses the credential that one finished instead of registering.
+    let _first_start = first_start_lock(credential_file)?;
+    if let Some(token) = read_agent_credential(credential_file)? {
+        return Ok(AgentCredential {
+            token,
+            registered_status: None,
+            agent_id: None,
+        });
+    }
     let pending_file = pending_path(credential_file);
     let token = pending_or_minted(&pending_file)?;
     let response = register(endpoint, &registration_token, &settings, &token)?;
@@ -215,12 +225,42 @@ pub fn load_or_register(
 }
 
 fn pending_path(credential_file: &Path) -> PathBuf {
+    sibling(credential_file, ".pending")
+}
+
+fn sibling(credential_file: &Path, suffix: &str) -> PathBuf {
     let mut name = credential_file
         .file_name()
         .map(|name| name.to_os_string())
         .unwrap_or_default();
-    name.push(".pending");
+    name.push(suffix);
     credential_file.with_file_name(name)
+}
+
+/// Holds an exclusive lock on `<credential file>.lock` until dropped.
+fn first_start_lock(credential_file: &Path) -> Result<fs::File, AgentCredentialError> {
+    let failed = |error: io::Error| AgentCredentialError::WriteCredentialFile(error.kind());
+    create_private_parent(credential_file).map_err(failed)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options
+        .open(sibling(credential_file, ".lock"))
+        .map_err(failed)?;
+    lock.lock().map_err(failed)?;
+    Ok(lock)
+}
+
+fn create_private_parent(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent)?;
+    }
+    Ok(())
 }
 
 /// `Ok(None)` when the file does not exist. Anything else that is not an
@@ -272,13 +312,7 @@ fn pending_or_minted(pending: &Path) -> Result<String, AgentCredentialError> {
 /// hard-linked into place, so a concurrent start never reads a partial file
 /// and a start killed mid-write leaves no `path` behind.
 fn write_new_private(path: &Path, token: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(parent)?;
-    }
+    create_private_parent(path)?;
     let mut suffix = [0_u8; 8];
     getrandom::fill(&mut suffix).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
     let suffix: String = suffix.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -695,6 +729,30 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, [std::ffi::OsString::from("agent.token.pending")]);
+    }
+
+    #[test]
+    fn a_start_that_waited_for_another_uses_its_credential_without_registering() {
+        let fixture = Fixture::new();
+        let file = fixture.credential_file();
+        let held = first_start_lock(&file).unwrap();
+        let token = agent_token(7);
+        let credential = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                // Nothing listens here, so a registration attempt would fail.
+                load_or_register(
+                    &file,
+                    Some("http://127.0.0.1:9"),
+                    fixture.lookup(Some("design")),
+                )
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            write_new_private(&file, &token).unwrap();
+            drop(held);
+            waiting.join().unwrap().unwrap()
+        });
+        assert_eq!(credential.registered_status, None);
+        assert_eq!(credential.into_token(), token);
     }
 
     #[test]

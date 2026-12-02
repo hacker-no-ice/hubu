@@ -156,7 +156,9 @@ the agent credential, writes it to `<credential file>.pending` (mode 0600, in a
 credential and only the verification hash. Once Hubu has recorded the hash, the
 pending file becomes the credential file. If Hubu cannot be reached, the
 pending file stays and the next start retries with the same secret, which Hubu
-treats as the same registration. The new agent is pending until the owner
+treats as the same registration. Two first starts for the same file take turns
+through `<credential file>.lock`; the second uses the credential the first
+finished. The new agent is pending until the owner
 confirms it on the portal or with `hubu agent confirm`; until then Hubu refuses
 its spend with `agent_pending_owner_confirmation`. Later starts use the
 credential file and do not register again.
