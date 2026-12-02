@@ -611,6 +611,7 @@ pub(super) fn owner_action_spec(
             let now = Utc::now();
             let mut names = Vec::new();
             let mut harnesses = Vec::new();
+            let mut existing = 0;
             for agent in &agents {
                 let credential = credentials
                     .live_for_agent(&agent.id)?
@@ -619,7 +620,9 @@ pub(super) fn owner_action_spec(
                             && !credential.is_expired(now)
                     })
                     .ok_or_else(|| refusal_for(AgentCredentialError::NotPending))?;
-                names.push(format!("\"{}\"", label(agent)));
+                let migrating = credentials.is_migration(agent.created_at, &credential)?;
+                existing += usize::from(migrating);
+                names.push((format!("\"{}\"", label(agent)), migrating));
                 if let Some(harness) = credential.harness {
                     harnesses.push(owner_presence::prompt_label(&harness));
                 }
@@ -631,12 +634,27 @@ pub(super) fn owner_action_spec(
             } else {
                 format!(" on {} (reported by the agent)", harnesses.join(", "))
             };
+            let kind = |migrating: bool| if migrating { "existing" } else { "new" };
             let reason = match names.as_slice() {
-                [one] => format!("confirm new agent {one}{on}"),
-                many => format!("confirm {} agents{on}: {}", many.len(), many.join(", ")),
+                [(one, migrating)] => format!("confirm {} agent {one}{on}", kind(*migrating)),
+                many => format!(
+                    "confirm {} agents{on}: {}",
+                    many.len(),
+                    many.iter()
+                        .map(|(name, migrating)| format!("{name} ({})", kind(*migrating)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            // Existing agents moving off the shared v0.3.0 credential get
+            // their own record (spec 11.3 and 12).
+            let action = if existing == agents.len() {
+                "agent.migrate_confirm"
+            } else {
+                "agent.confirm"
             };
             Ok(Some((
-                "agent.confirm",
+                action,
                 reason,
                 request
                     .agent_ids

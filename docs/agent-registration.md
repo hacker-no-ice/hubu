@@ -322,7 +322,7 @@ mints the credential, registers with the registration credential written by
 |---|---|---|
 | Record a registration credential (`hubu_reg_...`) minted by `hubu init <harness>` | `POST /agents/registration-credentials` with `harness`, `credential_id`, `verification_hash` | Owner credential; no prompt, recorded as `registration_credential.create` |
 | Register an agent with its credential hash | `POST /agents/register` | Registration credential (must bring `agent_credential`), owner, or the agent's own credential |
-| Confirm one or more pending agents | `POST /agents/confirm` with `agent_ids` | Owner action (`agent.confirm`), one dialog for the whole list |
+| Confirm one or more pending agents | `POST /agents/confirm` with `agent_ids` | Owner action, one dialog for the whole list: `agent.migrate_confirm` when every listed agent is an existing one, otherwise `agent.confirm` |
 | Revoke an agent's credential | `POST /agents/credential/revoke` with `agent_id` | Owner action (`agent.credential.revoke`) |
 | Replace an agent's credential | `POST /agents/credential/rotate` with `agent_id`, `credential_id`, `verification_hash` | Owner action (`agent.credential.rotate`) |
 
@@ -369,6 +369,26 @@ Rules:
 
 Hubu stores the verification hash in `agent_credentials` and
 `registration_credentials`, never a credential value.
+
+### Moving existing agents off the shared credential
+
+An agent registered before v0.3.1 has no credential of its own and still uses
+the shared v0.3.0 agent credential. To move it:
+
+1. Rerun `hubu init <harness>` for it (`hubu init codex` for the role-less Codex
+   agent). Its next MCP start registers a credential under the same identity,
+   so it keeps its agent id, account, budget and ledger.
+2. Confirm the waiting agents with `hubu agent confirm --pending` or on the
+   portal. An agent counts as existing when it was registered more than a
+   minute before its first credential; the dialog names it "existing", and a
+   list of only existing agents is recorded as `agent.migrate_confirm`.
+
+`hubu stack doctor` warns about agents still waiting for confirmation
+(`agents_awaiting_confirmation`), agents with no credential of their own
+(`agents_without_own_credential`), and harness configs that still point an MCP
+server at the shared credential file (`shared_agent_credential_configured`).
+Retiring the shared credential itself follows the session binding work.
+
 
 ## Persistence flow
 

@@ -33,6 +33,9 @@ pub use hubu_common::agent_credential::{
 pub const MAX_PENDING_CREDENTIALS: usize = 10;
 /// A registration the owner has not confirmed expires after this many days.
 pub const PENDING_CREDENTIAL_TTL_DAYS: i64 = 7;
+/// How much older than its first credential an agent must be for that
+/// credential to count as a migration from the shared v0.3.0 credential.
+const MIGRATION_GAP_SECONDS: i64 = 60;
 /// `last_used_at` is refreshed at most this often, so a busy agent does not
 /// write on every request.
 const LAST_USED_REFRESH_SECONDS: i64 = 60;
@@ -357,6 +360,28 @@ impl AgentCredentialManager {
         agent_id: &AgentId,
     ) -> Result<Option<AgentCredential>, AgentCredentialError> {
         Ok(live_for_agent(&self.conn, agent_id)?)
+    }
+
+    /// Whether `credential` is how an agent that already existed without a
+    /// credential of its own moves to one (spec 11): the agent predates the
+    /// credential by more than [`MIGRATION_GAP_SECONDS`], and no earlier
+    /// credential was ever recorded for it. A first start that creates the
+    /// agent records both in one registration, so it is not a migration.
+    pub fn is_migration(
+        &self,
+        agent_created_at: DateTime<Utc>,
+        credential: &AgentCredential,
+    ) -> Result<bool, AgentCredentialError> {
+        if credential.created_at - agent_created_at <= Duration::seconds(MIGRATION_GAP_SECONDS) {
+            return Ok(false);
+        }
+        let earlier: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM agent_credentials
+             WHERE agent_id = ?1 AND credential_id != ?2",
+            params![credential.agent_id.to_string(), credential.credential_id],
+            |row| row.get(0),
+        )?;
+        Ok(earlier == 0)
     }
 
     /// The agent's newest credential in any status, for display.
@@ -765,6 +790,45 @@ mod tests {
         }
         let (token, _) = minted(CredentialKind::Agent, 3);
         assert!(parse_credential(&token.to_uppercase()).is_none());
+    }
+
+    #[test]
+    fn only_an_older_agent_first_credential_is_a_migration() {
+        let mut manager = AgentCredentialManager::in_memory().unwrap();
+        let owner = UserId::new();
+        let now = Utc::now();
+        let pending = |manager: &mut AgentCredentialManager, agent: &AgentId, seed: u8| {
+            let (_, parsed) = minted(CredentialKind::Agent, seed);
+            match manager
+                .record_pending(new_for(agent, &owner, &parsed), now)
+                .unwrap()
+            {
+                RecordedCredential::Created(credential)
+                | RecordedCredential::Existing(credential) => credential,
+            }
+        };
+
+        // Created by the same registration that brought the credential.
+        let fresh = AgentId::new();
+        let credential = pending(&mut manager, &fresh, 10);
+        assert!(!manager.is_migration(now, &credential).unwrap());
+
+        // A v0.3.0 agent registered days before its first credential.
+        let existing = AgentId::new();
+        let credential = pending(&mut manager, &existing, 11);
+        assert!(manager
+            .is_migration(now - Duration::days(3), &credential)
+            .unwrap());
+
+        // An older agent that already had a credential is not migrating.
+        manager
+            .confirm(&owner, std::slice::from_ref(&existing), now)
+            .unwrap();
+        manager.revoke(&owner, &existing, now).unwrap();
+        let credential = pending(&mut manager, &existing, 12);
+        assert!(!manager
+            .is_migration(now - Duration::days(3), &credential)
+            .unwrap());
     }
 
     #[test]
