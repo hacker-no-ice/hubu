@@ -455,6 +455,87 @@ fn confirm_names_the_agent_and_needs_the_owner() {
 }
 
 #[test]
+fn confirming_an_agent_from_before_v0_3_1_records_a_migration() {
+    let (path, state) = temp_state("cred-migrate");
+    // A v0.3.0 Codex agent, registered with the shared agent credential.
+    let legacy = post(
+        &state,
+        "/agents/register",
+        TEST_AGENT_TOKEN,
+        json!({ "name": "codex", "version": "v1" }),
+    );
+    assert_eq!(legacy.status, 200, "{:?}", legacy.body);
+    let agent_id = legacy.body["agent_id"].as_str().unwrap().to_string();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE agent_identities SET created_at = ?1 WHERE pub_id = ?2",
+            rusqlite::params![
+                (chrono::Utc::now() - chrono::Duration::days(20)).to_rfc3339(),
+                agent_id
+            ],
+        )
+        .unwrap();
+
+    // After the upgrade its MCP server registers its own credential.
+    let registration = mint(CredentialKind::Registration, 40);
+    let recorded = post(
+        &state,
+        "/agents/registration-credentials",
+        TEST_AUTH_TOKEN,
+        json!({
+            "harness": "codex",
+            "credential_id": registration.credential_id,
+            "verification_hash": registration.verification_hash,
+        }),
+    );
+    assert_eq!(recorded.status, 200, "{:?}", recorded.body);
+    let own = mint(CredentialKind::Agent, 41);
+    let registered = register_with(&state, &registration.token, "codex", &own);
+    assert_eq!(registered.status, 200, "{:?}", registered.body);
+    assert_eq!(registered.body["agent_id"], agent_id.as_str());
+    assert_eq!(registered.body["credential_status"], "pending");
+
+    // A new agent confirmed in the same dialog keeps the list mixed.
+    let (_, fresh) = pending_agent(&state, "design", 42);
+    let fresh_id = fresh["agent_id"].as_str().unwrap();
+    let reason_for = |ids: Value| {
+        let mut request = credential_request_with_body(
+            "POST",
+            "/agents/confirm",
+            TEST_AUTH_TOKEN,
+            json!({ "agent_ids": ids }),
+        );
+        request.headers.insert(
+            owner_presence::NO_PROMPT_HEADER.to_string(),
+            "1".to_string(),
+        );
+        route(request, &state).body["owner_action"].clone()
+    };
+    assert_eq!(reason_for(json!([agent_id, fresh_id])), "agent.confirm");
+    assert_eq!(reason_for(json!([agent_id])), "agent.migrate_confirm");
+
+    assert_eq!(confirm(&state, &agent_id).status, 200);
+    let records = get(
+        &state,
+        "/governance/owner-presence?limit=200",
+        TEST_AUTH_TOKEN,
+    );
+    let record = records.body["records"]
+        .as_array()
+        .expect("presence records")
+        .iter()
+        .find(|record| record["action"] == "agent.migrate_confirm")
+        .unwrap_or_else(|| panic!("no agent.migrate_confirm record: {:?}", records.body))
+        .clone();
+    assert_eq!(
+        record["reason"],
+        "confirm existing agent \"codex\" on codex (reported by the agent)"
+    );
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
 fn no_credential_value_reaches_storage_or_responses() {
     let (path, state) = temp_state("cred-hygiene");
     let registration = record_registration_credential(&state, 13);

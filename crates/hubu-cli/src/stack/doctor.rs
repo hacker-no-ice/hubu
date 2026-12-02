@@ -737,6 +737,12 @@ fn inspect_profile_with(
             "the default Codex configuration could not be checked",
         )),
     }
+    if let Some(shared) = handoff.agent_token_file.as_deref() {
+        report_shared_credential_configs(
+            &crate::harness_setup::configs_naming_shared_credential(shared),
+            &mut report.checks,
+        );
+    }
     report_operation_registry_path(&handoff.operation_state_path, &mut report.checks);
     report.checks.push(check(
         CheckLayer::Renderability,
@@ -1300,6 +1306,29 @@ fn report_retired_capabilities(
     }
 }
 
+/// Harness configs that still point an MCP server at the shared v0.3.0 agent
+/// credential, which v0.3.1 retires (spec 11.4).
+fn report_shared_credential_configs(holders: &[PathBuf], checks: &mut Vec<DoctorCheck>) {
+    if holders.is_empty() {
+        return;
+    }
+    let paths = holders
+        .iter()
+        .map(|path| format!("`{}`", path.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    checks.push(check(
+        CheckLayer::RuntimeReadiness,
+        CheckStatus::Warning,
+        "shared_agent_credential_configured",
+        "hubu-unified-mcp",
+        None,
+        format!(
+            "{paths} still point Hubu's MCP server at the shared v0.3.0 agent credential; rerun `hubu init <harness>` (with `--agent ROLE` for a named role) so each agent registers its own credential"
+        ),
+    ));
+}
+
 fn report_operation_registry_path(path: &Path, checks: &mut Vec<DoctorCheck>) {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
@@ -1457,7 +1486,7 @@ fn probe_hubu(
         ));
         return ServiceProbe::Failed;
     };
-    let Some((status, _)) = http_get(client, endpoint, "/agents", Some(&token)) else {
+    let Some((status, agents)) = http_get(client, endpoint, "/agents", Some(&token)) else {
         checks.push(runtime_fail(
             "hubu_protected_check_failed",
             "hubu",
@@ -1478,7 +1507,89 @@ fn probe_hubu(
         "hubu",
         "Hubu liveness, version, and protected access passed",
     ));
+    report_agent_credentials(&agents, checks);
     ServiceProbe::Ready
+}
+
+/// Where the owner's agents stand on their own credentials (v0.3.1 spec 11):
+/// waiting for confirmation, or still without one and so on the shared v0.3.0
+/// credential. Warnings only; neither stops the stack.
+fn report_agent_credentials(agents: &Value, checks: &mut Vec<DoctorCheck>) {
+    let Some(agents) = agents.get("agents").and_then(Value::as_array) else {
+        return;
+    };
+    let count = |status: Option<&str>| {
+        agents
+            .iter()
+            .filter(|agent| agent.get("credential_status").and_then(Value::as_str) == status)
+            .count()
+    };
+    let (pending, missing) = (count(Some("pending")), count(None));
+    if pending > 0 {
+        let who = match pending {
+            1 => "1 agent is".to_owned(),
+            n => format!("{n} agents are"),
+        };
+        checks.push(check(
+            CheckLayer::RuntimeReadiness,
+            CheckStatus::Warning,
+            "agents_awaiting_confirmation",
+            "hubu",
+            None,
+            format!(
+                "{who} waiting for your confirmation; run `hubu agent confirm --pending` or confirm on the portal's Agents page"
+            ),
+        ));
+    }
+    if missing > 0 {
+        let who = match missing {
+            1 => "1 agent has no credential of its own and still relies".to_owned(),
+            n => format!("{n} agents have no credential of their own and still rely"),
+        };
+        checks.push(check(
+            CheckLayer::RuntimeReadiness,
+            CheckStatus::Warning,
+            "agents_without_own_credential",
+            "hubu",
+            None,
+            format!(
+                "{who} on the shared v0.3.0 agent credential; rerun `hubu init <harness>` for each so its MCP server registers its own on the next start, then confirm it"
+            ),
+        ));
+    }
+    let inactive = agents
+        .iter()
+        .filter(|agent| {
+            matches!(
+                agent.get("credential_status").and_then(Value::as_str),
+                Some("revoked" | "expired")
+            )
+        })
+        .count();
+    if inactive > 0 {
+        let who = match inactive {
+            1 => "1 agent's credential is".to_owned(),
+            n => format!("{n} agents' credentials are"),
+        };
+        checks.push(check(
+            CheckLayer::RuntimeReadiness,
+            CheckStatus::Warning,
+            "agent_credentials_not_active",
+            "hubu",
+            None,
+            format!(
+                "{who} revoked or expired, so Hubu refuses it; to bring an agent back, delete its credential file and restart its MCP server, then confirm it when it registers again"
+            ),
+        ));
+    }
+    let active = count(Some("active"));
+    if active == agents.len() {
+        checks.push(runtime_pass(
+            "agent_credentials_active",
+            "hubu",
+            "every agent has its own confirmed credential",
+        ));
+    }
 }
 
 fn probe_gongbu(
@@ -2192,6 +2303,72 @@ mod tests {
                 ),
             ],
         }
+    }
+
+    #[test]
+    fn agent_credential_report_names_pending_and_shared_credential_agents() {
+        let mut checks = Vec::new();
+        report_agent_credentials(
+            &json!({ "agents": [
+                { "agent_id": "agt_a", "credential_status": "pending" },
+                { "agent_id": "agt_b" },
+                { "agent_id": "agt_c" },
+                { "agent_id": "agt_d", "credential_status": "active" },
+            ]}),
+            &mut checks,
+        );
+        let codes: Vec<_> = checks.iter().map(|check| check.code).collect();
+        assert_eq!(
+            codes,
+            [
+                "agents_awaiting_confirmation",
+                "agents_without_own_credential"
+            ]
+        );
+        assert!(checks
+            .iter()
+            .all(|check| check.status == CheckStatus::Warning));
+        assert!(checks[0].message.starts_with("1 agent is waiting"));
+        assert!(checks[1].message.starts_with("2 agents have no credential"));
+
+        let mut checks = Vec::new();
+        report_agent_credentials(
+            &json!({ "agents": [{ "agent_id": "agt_d", "credential_status": "active" }] }),
+            &mut checks,
+        );
+        assert_eq!(checks[0].code, "agent_credentials_active");
+        assert_eq!(checks[0].status, CheckStatus::Pass);
+
+        // A revoked or expired credential is not ready, and gets no pass.
+        let mut checks = Vec::new();
+        report_agent_credentials(
+            &json!({ "agents": [
+                { "agent_id": "agt_d", "credential_status": "active" },
+                { "agent_id": "agt_e", "credential_status": "expired" },
+                { "agent_id": "agt_f", "credential_status": "revoked" },
+            ]}),
+            &mut checks,
+        );
+        let codes: Vec<_> = checks.iter().map(|check| check.code).collect();
+        assert_eq!(codes, ["agent_credentials_not_active"]);
+        assert_eq!(checks[0].status, CheckStatus::Warning);
+        assert!(checks[0]
+            .message
+            .starts_with("2 agents' credentials are revoked or expired"));
+    }
+
+    #[test]
+    fn shared_credential_configs_warn_with_their_paths() {
+        let mut checks = Vec::new();
+        report_shared_credential_configs(&[], &mut checks);
+        assert!(checks.is_empty());
+        report_shared_credential_configs(
+            &[PathBuf::from("/home/me/.codex/config.toml")],
+            &mut checks,
+        );
+        assert_eq!(checks[0].code, "shared_agent_credential_configured");
+        assert_eq!(checks[0].status, CheckStatus::Warning);
+        assert!(checks[0].message.contains("`/home/me/.codex/config.toml`"));
     }
 
     #[test]

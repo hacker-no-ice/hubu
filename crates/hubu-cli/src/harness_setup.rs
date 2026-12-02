@@ -276,6 +276,48 @@ pub(super) fn configure(client: &CliContext, harness: &str, mut args: Vec<String
     Ok(())
 }
 
+/// Larger files are not harness MCP configs; skip them rather than read them.
+const MAX_SCANNED_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The harness MCP configurations `hubu init` manages that still name the
+/// shared v0.3.0 agent credential file (spec 11.4). Only paths are reported;
+/// nothing is read from the credential itself.
+pub(crate) fn configs_naming_shared_credential(shared: &Path) -> Vec<PathBuf> {
+    let mut needles = vec![shared.display().to_string()];
+    if let Ok(resolved) = fs::canonicalize(shared) {
+        needles.push(resolved.display().to_string());
+    }
+    let global_claude = env::var_os("CLAUDE_CONFIG_DIR")
+        .map(|dir| PathBuf::from(dir).join(".claude.json"))
+        .unwrap_or_else(|| home_dir().join(".claude.json"));
+    let mut candidates = vec![default_codex_config_path(), global_claude];
+    if let Ok(cwd) = env::current_dir() {
+        candidates.extend(cwd.ancestors().map(|dir| dir.join(".mcp.json")));
+    }
+    // Tunnel launchers: <tunnel home>/hubu/<owner>/<entry>/launch.
+    let tunnel = harness_home("tunnel").join("hubu");
+    for owner in fs::read_dir(&tunnel).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(owner.path()).into_iter().flatten().flatten() {
+            candidates.push(entry.path().join("launch"));
+        }
+    }
+    files_naming(candidates, &needles)
+}
+
+fn files_naming(mut candidates: Vec<PathBuf>, needles: &[String]) -> Vec<PathBuf> {
+    candidates.sort();
+    candidates.dedup();
+    candidates
+        .into_iter()
+        .filter(|path| {
+            fs::metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCANNED_CONFIG_BYTES)
+                && fs::read_to_string(path)
+                    .is_ok_and(|text| needles.iter().any(|needle| text.contains(needle.as_str())))
+        })
+        .collect()
+}
+
 fn claude_dir() -> PathBuf {
     env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -423,5 +465,37 @@ fn atomic_launcher(path: &Path, script: &str) -> Result<()> {
     {
         let _ = (path, script);
         bail!("tunnel launchers require a POSIX shell")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_only_configs_that_name_the_shared_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("hubu.agent-token");
+        let old = root.path().join("config.toml");
+        fs::write(
+            &old,
+            format!(
+                "[mcp_servers.hubu.env]\nHUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE = \"{}\"\n",
+                shared.display()
+            ),
+        )
+        .unwrap();
+        let migrated = root.path().join(".claude.json");
+        fs::write(
+            &migrated,
+            r#"{"mcpServers":{"hubu-design":{"args":["--credential-file","/x/agent.token"]}}}"#,
+        )
+        .unwrap();
+        let missing = root.path().join("absent.json");
+        let found = files_naming(
+            vec![migrated, old.clone(), missing, old.clone()],
+            &[shared.display().to_string()],
+        );
+        assert_eq!(found, vec![old]);
     }
 }

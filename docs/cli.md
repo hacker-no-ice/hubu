@@ -118,6 +118,13 @@ lists agents waiting for confirmation and can confirm and revoke, but not
 rotate, because it cannot write the agent's file. See
 [Per-agent credentials](agent-registration.md#per-agent-credentials).
 
+An agent from before v0.3.1 moves the same way: rerun `hubu init <harness>` for
+it, start the harness, then `hubu agent confirm --pending`. It keeps its id and
+budget, and the dialog calls it "existing". `hubu stack doctor` lists agents
+still waiting, agents without a credential of their own, and harness configs
+that still use the shared credential. See
+[Moving existing agents](agent-registration.md#moving-existing-agents-off-the-shared-credential).
+
 ## Draft, validate, and apply a policy
 
 Create or edit a YAML policy, validate it locally, and review its assignment
