@@ -313,6 +313,11 @@ verification hash, `sha256:` plus the hex SHA-256 of the secret:
 
 `agent_credential` sits beside either the envelope or the simple fields.
 
+`hubu-unified-mcp --credential-file <path>` does this on its first start: it
+mints the credential, registers with the registration credential written by
+`hubu init <harness>`, and keeps the secret only in that file. See
+[unified MCP](unified-mcp.md) for the launch settings and retry rules.
+
 | Step | Route | Who |
 |---|---|---|
 | Record a registration credential (`hubu_reg_...`) minted by `hubu init <harness>` | `POST /agents/registration-credentials` with `harness`, `credential_id`, `verification_hash` | Owner credential; no prompt, recorded as `registration_credential.create` |

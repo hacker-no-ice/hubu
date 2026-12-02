@@ -40,11 +40,13 @@
 //! ```
 
 mod error;
-mod harness;
 mod manager;
 mod model;
 
 pub use error::*;
-pub use harness::*;
+pub use hubu_common::registration::{
+    fingerprint_payload, identity_payload, role_display_name, valid_registration_slug,
+    FINGERPRINT_PREFIX, REGISTRATION_PROTOCOL_VERSION,
+};
 pub use manager::*;
 pub use model::*;

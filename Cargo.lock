@@ -993,6 +993,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "uuid",
 ]
@@ -1041,6 +1042,7 @@ dependencies = [
  "anyhow",
  "base64",
  "chrono",
+ "getrandom 0.4.3",
  "hubu-common",
  "hubu-feedback",
  "libc",

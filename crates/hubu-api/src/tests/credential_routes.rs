@@ -536,3 +536,72 @@ fn named_roles_get_distinct_accounts_and_budgets_across_harnesses() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+/// The body `hubu-unified-mcp --credential-file` sends on first start
+/// (crates/hubu-unified-mcp/src/agent_credential.rs) registers a pending agent,
+/// and the same role registered through the server's own envelope resolves to
+/// that agent rather than a new one.
+#[test]
+fn mcp_first_start_registration_is_accepted_and_matches_the_role_identity() {
+    use hubu_common::registration::{
+        fingerprint_payload as common_fingerprint, identity_payload, REGISTRATION_PROTOCOL_VERSION,
+    };
+    let (path, state) = temp_state("mcp-first-start");
+    let owner = authenticated_user(&state).unwrap();
+    let registration = record_registration_credential(&state, 70);
+    let agent = mint(CredentialKind::Agent, 71);
+
+    let identity = identity_payload(
+        REGISTRATION_PROTOCOL_VERSION,
+        &owner.pub_id,
+        "design",
+        Some("claude"),
+    );
+    let identity_fingerprint = common_fingerprint(&identity);
+    let version = json!({
+        "protocol_version": REGISTRATION_PROTOCOL_VERSION,
+        "identity_fingerprint": identity_fingerprint,
+        "version_label": "0.3.0",
+        "runtime": {"provider": "claude", "environment": "development"},
+        "hubu_client": {"name": "hubu-unified-mcp", "version": "0.3.0"},
+    });
+    let body = json!({
+        "protocol_version": REGISTRATION_PROTOCOL_VERSION,
+        "identity": {"payload": identity, "fingerprint": identity_fingerprint},
+        "version": {"payload": version, "fingerprint": common_fingerprint(&version)},
+        "review": {
+            "display_name": "claude/design",
+            "description": "Registered by the Hubu MCP server on first start",
+        },
+        "agent_credential": {
+            "credential_id": agent.credential_id,
+            "verification_hash": agent.verification_hash,
+            "harness": "claude",
+        },
+    });
+    let registered = post(&state, "/agents/register", &registration.token, body);
+    assert_eq!(registered.status, 200, "{:?}", registered.body);
+    assert_eq!(registered.body["credential_status"], "pending");
+    let agent_id = registered.body["agent_id"].as_str().unwrap();
+
+    // The fingerprint helper the MCP server uses is the server's.
+    assert_eq!(identity_fingerprint, fingerprint_payload(&identity));
+
+    assert_eq!(confirm(&state, agent_id).status, 200);
+    let again = post(
+        &state,
+        "/agents/register",
+        &agent.token,
+        serde_json::to_value(registration_envelope(
+            "design",
+            "v1",
+            &owner.pub_id,
+            Some("claude"),
+        ))
+        .unwrap(),
+    );
+    assert_eq!(again.status, 200, "{:?}", again.body);
+    assert_eq!(again.body["agent_id"], agent_id);
+    assert_eq!(again.body["account_id"], registered.body["account_id"]);
+    std::fs::remove_file(path).ok();
+}
