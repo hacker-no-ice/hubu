@@ -267,6 +267,10 @@ fn pending_or_minted(pending: &Path) -> Result<String, AgentCredentialError> {
     }
 }
 
+/// Creates `path` holding `token`, never replacing an existing file. The
+/// secret is written and synced to a private staging file first and then
+/// hard-linked into place, so a concurrent start never reads a partial file
+/// and a start killed mid-write leaves no `path` behind.
 fn write_new_private(path: &Path, token: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         let mut builder = fs::DirBuilder::new();
@@ -275,19 +279,23 @@ fn write_new_private(path: &Path, token: &str) -> io::Result<()> {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(parent)?;
     }
+    let mut suffix = [0_u8; 8];
+    getrandom::fill(&mut suffix).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+    let suffix: String = suffix.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(format!(".{suffix}.tmp"));
+    let staging = PathBuf::from(staging);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    let written = file
+    let mut file = options.open(&staging)?;
+    let published = file
         .write_all(format!("{token}\n").as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        let _ = fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::hard_link(&staging, path));
+    let _ = fs::remove_file(&staging);
+    published
 }
 
 /// Moves the registered secret into the credential file without replacing a
@@ -668,6 +676,25 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         }
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_pending_file_appears_complete_and_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("role/agent.token.pending");
+        let first = pending_or_minted(&pending).unwrap();
+        assert_eq!(fs::read_to_string(&pending).unwrap(), format!("{first}\n"));
+        // A second start reuses it, and a direct write cannot replace it.
+        assert_eq!(pending_or_minted(&pending).unwrap(), first);
+        let refused = write_new_private(&pending, "other").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&pending).unwrap(), format!("{first}\n"));
+        // No staging file is left beside it.
+        let names: Vec<_> = fs::read_dir(pending.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("agent.token.pending")]);
     }
 
     #[test]
