@@ -822,6 +822,8 @@ fn allowed_route(method: &str, path: &str) -> Option<RouteAccess> {
         "/user/spending-target",
         "/user/spending-target/revoke",
         "/agents/rename",
+        "/agents/confirm",
+        "/agents/credential/revoke",
         "/spend/approval/resolve",
     ];
 
@@ -1184,13 +1186,24 @@ mod tests {
     #[test]
     fn approval_and_rename_are_relayed_without_browser_confirmation_headers() {
         let (state, _) = state();
-        for path in ["/spend/approval/resolve", "/agents/rename"] {
+        let paths = [
+            "/spend/approval/resolve",
+            "/agents/rename",
+            "/agents/confirm",
+            "/agents/credential/revoke",
+        ];
+        for path in paths {
             let request = signed_in(&state, "POST", &format!("/api/hubu{path}"));
             assert_eq!(handle(&request, &state).status, 200);
         }
         let calls = state.backend.calls.lock().unwrap();
-        assert_eq!(calls[0].1, "/spend/approval/resolve");
-        assert_eq!(calls[1].1, "/agents/rename");
+        for (call, path) in calls.iter().zip(paths) {
+            assert_eq!(call.1, path);
+        }
+        // Rotate writes a harness file, so only the CLI can do it.
+        drop(calls);
+        let rotate = signed_in(&state, "POST", "/api/hubu/agents/credential/rotate");
+        assert_ne!(handle(&rotate, &state).status, 200);
     }
 
     #[test]

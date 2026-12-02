@@ -937,22 +937,52 @@ function reconciliationForm(claim, refresh = async () => {}) {
 async function renderAgents(view) {
   const showAll = h("input", { type: "checkbox", name: "all" });
   const listBody = h("div", {});
+  const pendingBody = h("div", {});
+  const pendingCard = card("Waiting for your confirmation", pendingBody, null, true);
   const draw = async () => {
     const data = await hubu("/agents", showAll.checked ? { all: "true" } : {});
     if (!showAll.checked) state.agents = data.agents || state.agents;
     const mine = (a) => !state.me || a.owner_user_id === state.me.user_id;
+    drawPending((data.agents || []).filter((a) => mine(a) && a.credential_status === "pending"));
     clear(listBody).append(table([
       { label: "Name", render: (a) => h("div", { class: "name-cell" },
         h("strong", {}, a.display_name),
         mine(a) ? h("button", { class: "icon-button", type: "button", title: `Rename ${a.display_name}`,
           "aria-label": `Rename ${a.display_name}`, onclick: () => renameAgent(a, draw) }, "✎ Rename") : null) },
       { label: "Agent ID", render: (a) => short(a.agent_id, 20) },
+      { label: "Harness", render: (a) => a.harness },
+      { label: "Role", render: (a) => a.role },
       { label: "Account", render: (a) => short(a.account_id, 20) },
       { label: "Owner", render: (a) => a.owner_username },
       { label: "Status", render: (a) => badge(a.status) },
+      { label: "Credential", render: (a) => badge(a.credential_status) },
       { label: "Registered", render: (a) => when(a.created_at) },
-      { label: "", render: (a) => h("button", { class: "ghost small", type: "button", onclick: () => showAgentHistory(a) }, "Name history") },
+      { label: "", render: (a) => h("div", { class: "row-actions" },
+        h("button", { class: "ghost small", type: "button", onclick: () => showAgentHistory(a) }, "Name history"),
+        mine(a) && a.credential_status === "active"
+          ? h("button", { class: "ghost small", type: "button", onclick: () => revokeAgentCredential(a, draw) }, "Revoke credential")
+          : null) },
     ], data.agents, "No agents registered yet."));
+  };
+  // Agents register themselves on their MCP server's first start and wait
+  // here. Confirming several at once takes one dialog on the Mac.
+  const drawPending = (pending) => {
+    pendingCard.hidden = pending.length === 0;
+    if (pending.length === 0) { clear(pendingBody); return; }
+    const confirmAll = h("button", { type: "button" }, pending.length === 1 ? "Confirm agent" : `Confirm all ${pending.length}`);
+    confirmAll.addEventListener("click", () => confirmAgents(pending, draw, confirmAll));
+    clear(pendingBody).append(
+      h("p", { class: "hint pad" }, "These agents registered themselves and cannot spend until you confirm them. Harness and role are reported by the agent."),
+      table([
+        { label: "Name", render: (a) => h("strong", {}, a.display_name) },
+        { label: "Harness", render: (a) => a.harness },
+        { label: "Role", render: (a) => a.role },
+        { label: "Agent ID", render: (a) => short(a.agent_id, 20) },
+        { label: "Registered", render: (a) => when(a.created_at) },
+        { label: "", render: (a) => h("button", { class: "ghost small", type: "button",
+          onclick: (event) => confirmAgents([a], draw, event.currentTarget) }, "Confirm") },
+      ], pending),
+      h("div", { class: "form-actions pad" }, confirmAll));
   };
   showAll.addEventListener("change", draw);
 
@@ -994,10 +1024,46 @@ async function renderAgents(view) {
   });
 
   append(view, [
+    pendingCard,
     card("Register an agent", [h("p", { class: "hint" }, "Agents usually register themselves through the Hubu MCP or CLI. Use this to pre-register an agent by name and version label."), h("br"), form]),
     card("Registered agents", listBody, [h("label", { class: "check" }, showAll, "Include other users' agents")], true),
   ]);
   await draw();
+}
+
+async function confirmAgents(agents, done, button) {
+  if (button) button.disabled = true;
+  try {
+    const result = await ownerPost("/agents/confirm", { agent_ids: agents.map((a) => a.agent_id) });
+    const count = (result.agents || []).length;
+    toast(count === 1 ? `Confirmed ${agents[0].display_name}.` : `Confirmed ${count} agents.`);
+    done();
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message, "bad");
+  }
+}
+
+function revokeAgentCredential(agent, done) {
+  const status = h("div", {});
+  const revoke = h("button", { type: "button", class: "danger" }, "Revoke credential");
+  const { close } = openDialog(`Revoke ${agent.display_name}'s credential`, [
+    kv([["Agent ID", h("span", { class: "mono" }, agent.agent_id)], ["Harness", agent.harness || "—"], ["Role", agent.role || "—"]]),
+    h("p", { class: "hint" }, "The agent is refused on its next request. Its budget, ledger and ids stay. To bring it back, delete the agent's credential file on this Mac and restart its MCP server; it registers again and waits here for you to confirm it."),
+    status,
+  ], (closeFn) => [h("button", { type: "button", class: "ghost", onclick: closeFn }, "Cancel"), revoke]);
+  revoke.addEventListener("click", async () => {
+    revoke.disabled = true;
+    try {
+      await ownerPost("/agents/credential/revoke", { agent_id: agent.agent_id });
+      toast(`Revoked ${agent.display_name}'s credential.`);
+      close();
+      done();
+    } catch (error) {
+      revoke.disabled = false;
+      clear(status).append(h("div", { class: "notice bad" }, error.message));
+    }
+  });
 }
 
 function showAgentHistory(agent) {

@@ -114,6 +114,8 @@ main { min-width: 0; }
 .card > header h2 { font-size: 15px; margin: 0; }
 .card > .body { padding: 16px; }
 .card > .body.flush { padding: 0; overflow-x: auto; }
+.card > .body.flush > .pad { padding: 12px 16px; }
+.card[hidden] { display: none; }
 .hint { color: var(--muted); font-size: 13px; margin: 0; }
 
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }

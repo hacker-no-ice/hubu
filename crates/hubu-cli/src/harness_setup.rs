@@ -24,6 +24,38 @@ const HELP: &str = "hubu init codex|claude|tunnel [--agent ROLE] [--stack-profil
   --gongbu-endpoint URL --gongbu-token-file FILE   Optional executor connection.
   --dry-run          Print the entry or launcher without changing the stack or files.";
 
+const AGENT_CREDENTIAL_FILE_NAME: &str = "agent.token";
+
+/// Where `hubu init <harness>` keeps that harness's Hubu files.
+fn harness_home(harness: &str) -> PathBuf {
+    match harness {
+        "codex" => codex_home(),
+        "claude" => claude_dir(),
+        _ => home_dir().join(".local/state/hubu-tunnel"),
+    }
+}
+
+/// The credential file `hubu init <harness> [--agent ROLE]` points the role's
+/// MCP entry at: `<harness home>/hubu/<owner>/<entry>/agent.token`, where the
+/// entry is `hubu-<role>`, or `hubu` for the role-less Codex identity.
+pub(super) fn agent_credential_file(
+    harness: &str,
+    owner_id: &str,
+    role: Option<&str>,
+) -> Result<PathBuf> {
+    if !valid_registration_slug(harness) || role.is_some_and(|r| !valid_registration_slug(r)) {
+        bail!("harness and role must be lowercase slugs beginning with a letter");
+    }
+    let entry = role
+        .map(|r| format!("hubu-{r}"))
+        .unwrap_or_else(|| "hubu".into());
+    Ok(absolute_path(&harness_home(harness))?
+        .join("hubu")
+        .join(owner_id)
+        .join(entry)
+        .join(AGENT_CREDENTIAL_FILE_NAME))
+}
+
 fn option(args: &mut Vec<String>, key: &str) -> Result<Option<String>> {
     args.iter()
         .position(|arg| arg == key)
@@ -120,11 +152,7 @@ pub(super) fn configure(client: &CliContext, harness: &str, mut args: Vec<String
     if gongbu.is_some() != gongbu_token.is_some() {
         bail!("--gongbu-endpoint and --gongbu-token-file must be provided together");
     }
-    let home = match harness {
-        "codex" => codex_home(),
-        "claude" => claude_dir(),
-        _ => home_dir().join(".local/state/hubu-tunnel"),
-    };
+    let home = harness_home(harness);
     let target = CliContext::new(Some(endpoint.clone()), client.hubu_home.clone());
     if let Some(auth) = owner.or_else(|| {
         let fallback = default_codex_token_file_path();
@@ -154,7 +182,7 @@ pub(super) fn configure(client: &CliContext, harness: &str, mut args: Vec<String
     let root = absolute_path(&home)?.join("hubu").join(&owner_id);
     let role_dir = root.join(&name);
     let registration_file = root.join("registration.token");
-    let agent_file = role_dir.join("agent.token");
+    let agent_file = role_dir.join(AGENT_CREDENTIAL_FILE_NAME);
     let state = absolute_path(
         &state_path
             .or(legacy_state)

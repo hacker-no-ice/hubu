@@ -326,6 +326,10 @@ mints the credential, registers with the registration credential written by
 | Revoke an agent's credential | `POST /agents/credential/revoke` with `agent_id` | Owner action (`agent.credential.revoke`) |
 | Replace an agent's credential | `POST /agents/credential/rotate` with `agent_id`, `credential_id`, `verification_hash` | Owner action (`agent.credential.rotate`) |
 
+The owner does these with `hubu agent confirm`, `hubu agent revoke` and
+`hubu agent rotate` ([CLI](cli.md#confirm-revoke-or-rotate-an-agents-credential)),
+or confirms and revokes on the portal's Agents page.
+
 Rules:
 
 - A new credential is **pending**. Every request with it is refused with
@@ -339,7 +343,8 @@ Rules:
   existing ids. A different credential while one is pending or active is
   refused with `agent_already_registered`; the owner rotates or revokes
   instead. After a revoke the agent can register a new credential, which waits
-  for confirmation again. An agent's own credential can re-register only its
+  for confirmation again: delete its credential file and restart its MCP
+  server. Rotate refuses a revoked credential with `agent_credential_not_active`. An agent's own credential can re-register only its
   own agent.
 - A revoked credential is refused on its next request with
   `agent_credential_revoked`. Budget, ledger and ids stay.
@@ -350,6 +355,8 @@ Rules:
   the migration retires it.
 - `GET /agents` and the registration response report `credential_status`:
   `pending`, `active`, `revoked` or `expired`.
+  `GET /agents` also reports `configured_role` when the agent registered with
+  a role; `role` falls back to the display name when it did not.
 - Reads with an agent's own credential return only its own account (HUB-360,
   spec section 8): `GET /budgets`, `/ledger`, `/ledger/transactions`,
   `/ledger/summary`, `/spend/authorizations`, `/spend/authorizations/show`,
