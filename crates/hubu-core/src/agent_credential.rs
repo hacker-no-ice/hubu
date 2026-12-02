@@ -1061,6 +1061,50 @@ mod tests {
     }
 
     #[test]
+    fn failed_rotation_preserves_the_active_credential_and_its_session() {
+        let mut manager = AgentCredentialManager::in_memory().unwrap();
+        let owner = UserId::new();
+        let agent = AgentId::new();
+        let (_, old) = minted(CredentialKind::Agent, 15);
+        let (_, new) = minted(CredentialKind::Agent, 16);
+        let now = Utc::now();
+        manager
+            .record_pending(new_for(&agent, &owner, &old), now)
+            .unwrap();
+        manager
+            .confirm(&owner, std::slice::from_ref(&agent), now)
+            .unwrap();
+        let session = manager
+            .open_session(&old.credential_id, &SessionMetadata::default(), now)
+            .unwrap();
+
+        manager
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_replacement BEFORE INSERT ON agent_credentials
+            BEGIN SELECT RAISE(ABORT, 'fixture replacement failure'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            manager.rotate(
+                &owner,
+                &agent,
+                &new.credential_id,
+                &new.verification_hash(),
+                now
+            ),
+            Err(AgentCredentialError::Storage(_))
+        ));
+        assert!(matches!(
+            manager.check_agent(&old, now).unwrap(),
+            AgentCredentialCheck::Active(_)
+        ));
+        assert!(manager
+            .touch_session(&old.credential_id, &session, now)
+            .unwrap());
+    }
+
+    #[test]
     fn another_owner_cannot_confirm_or_revoke() {
         let mut manager = AgentCredentialManager::in_memory().unwrap();
         let owner = UserId::new();
