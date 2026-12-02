@@ -921,7 +921,6 @@ struct RegisterAgentHttpResponse {
     agent_pub_id: String,
     version_id: String,
     account_id: String,
-    session_id: String,
     /// `created` for a new identity, `reused` for an existing identity
     /// fingerprint, or `alias` when it resolved through an owner rename.
     identity_resolution: &'static str,
@@ -2059,7 +2058,23 @@ fn dispatch_route_locked(
             resolve_executor_spend(request.body, state).map(to_json)
         }
         ("POST", "/spend/executor/claim") => claim_executor_spend(request.body, state).map(to_json),
-        ("POST", "/spend/void") => void_unclaimed_authorization(request.body, state),
+        ("POST", "/spend/void") => {
+            use hubu_core::persistence::AuthorizationVoidError::{
+                UnknownAuthorization, UnknownOperation,
+            };
+            void_unclaimed_authorization(request.body, state).map_err(|error| {
+                if matches!(scope, ReadScope::Account { .. })
+                    && matches!(
+                        error.downcast_ref(),
+                        Some(UnknownAuthorization | UnknownOperation)
+                    )
+                {
+                    AuthorizationNotFound.into()
+                } else {
+                    error
+                }
+            })
+        }
         ("GET", "/spend/executor/claim") => {
             get_executor_claim(request.query.get("claim_id").map(String::as_str), state)
                 .map(to_json)
@@ -2082,6 +2097,10 @@ fn dispatch_route_locked(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("authorization not found")]
+struct AuthorizationNotFound;
+
 /// The response for an error a route handler returned.
 fn handler_error_response(method: &str, path: &str, error: anyhow::Error) -> HttpResponse {
     log_event(
@@ -2093,6 +2112,12 @@ fn handler_error_response(method: &str, path: &str, error: anyhow::Error) -> Htt
             "error": error.to_string(),
         }),
     );
+    if error.is::<AuthorizationNotFound>() {
+        return HttpResponse {
+            status: 404,
+            body: json!({"error": error.to_string()}),
+        };
+    }
     if let Some(response) = budget_version_error_response(&error) {
         return response;
     }
@@ -2434,6 +2459,8 @@ const ROUTE_ACCESS: &[(&str, &str, RouteAccess)] = &[
     ("GET", "/policies/show", RouteAccess::Agent),
     // A registration that brings a credential stays pending until confirmation.
     ("POST", "/agents/register", RouteAccess::Agent),
+    ("POST", "/agents/sessions", RouteAccess::Agent),
+    ("POST", "/agents/sessions/end", RouteAccess::Agent),
     ("GET", "/owner/presence", RouteAccess::Agent),
     (
         "GET",
@@ -2998,7 +3025,7 @@ fn registration_guidance() -> Value {
         ],
         "identity_resolution": {
             "stable_agent_id": "agt_ IDs never change; budgets, holds, policy assignments, accounts, and ledger rows stay keyed by them",
-            "idempotent_registration": "matching identity and version content reuses the existing agt_, agv_, and aga_ records and creates a new session; identity_resolution is created, reused, or alias",
+            "idempotent_registration": "matching identity and version content reuses the existing agt_, agv_, and aga_ records; identity_resolution is created, reused, or alias",
             "conflicts": "an existing identity fingerprint with a different owner or agent type, or an existing version fingerprint with different version content, is rejected",
             "after_rename": {
                 "current_name": "resolves through the fingerprint alias table to the same agent; identical version payloads reuse the same agv_ and aga_ records; no warning",
@@ -3023,7 +3050,8 @@ fn registration_guidance() -> Value {
             "re_registration": "the same identity with the same credential returns the existing ids; a different credential while one is pending or active is refused with agent_already_registered",
             "revoke": "POST /agents/credential/revoke (owner action): the credential is refused on its next request with agent_credential_revoked; budget, ledger and ids stay",
             "rotate": "POST /agents/credential/rotate {agent_id, credential_id, verification_hash} (owner action): activates the new hash and revokes the old one",
-            "spend_binding": "an agent credential that names another account on POST /spend/authorize, /spend or /spend/void is refused with agent_account_mismatch before anything is reserved",
+            "spend_binding": "POST /spend/authorize, /spend and /spend/void take the account from the agent credential. A different account_id is refused with agent_account_mismatch",
+            "sessions": "Open with the active agent credential at POST /agents/sessions. Send the returned session_id in Hubu-Session on spend calls. End the connection with POST /agents/sessions/end and the same header. Sessions expire after 24 hours idle",
             "credential_status": "GET /agents and the registration response report credential_status: pending, active, revoked or expired"
         },
         "rename": {
@@ -3174,8 +3202,8 @@ fn register_agent_as(
             .lock()
             .map_err(|_| anyhow!("registration manager lock poisoned"))?;
         // Registration is idempotent: matching identity and version content
-        // reuses the existing records (directly or through a rename alias) and
-        // only opens a new session. Owner, agent-type, and version-content
+        // reuses the existing records directly or through a rename alias.
+        // Owner, agent-type, and version-content
         // conflicts are still rejected by the registration manager.
         let existing = registration.resolve_identity_fingerprint(
             &registration_request.owner_user_id,
@@ -3239,8 +3267,6 @@ fn register_agent_as(
             "version_pub_id": response.version.pub_id,
             "account_id": response.account.id.to_string(),
             "account_pub_id": response.account.pub_id,
-            "session_id": response.session.id.to_string(),
-            "session_pub_id": response.session.pub_id,
         }),
     );
     Ok(RegisterAgentHttpResponse {
@@ -3249,7 +3275,6 @@ fn register_agent_as(
         agent_pub_id: response.agent.pub_id,
         version_id: response.version.pub_id,
         account_id: response.account.pub_id,
-        session_id: response.session.pub_id,
         identity_resolution,
         credential_status,
         warnings,
@@ -6915,8 +6940,12 @@ fn resolve_agent_id_for_user(
     Ok(agent_id)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("unknown public agent id {0}")]
+struct UnknownPublicAgent(String);
+
 fn unknown_public_agent(agent_pub_id: &str) -> anyhow::Error {
-    anyhow!("unknown public agent id {agent_pub_id}")
+    UnknownPublicAgent(agent_pub_id.to_owned()).into()
 }
 
 fn authenticated_user_context(state: &ServerState) -> Result<UserContext> {
@@ -7870,7 +7899,7 @@ lease_profiles:
         assert_eq!(second["agent_id"], first["agent_id"]);
         assert_eq!(second["version_id"], first["version_id"]);
         assert_eq!(second["account_id"], first["account_id"]);
-        assert_ne!(second["session_id"], first["session_id"]);
+        assert!(second.get("session_id").is_none());
         assert!(second.get("warnings").is_none(), "{second}");
         assert_eq!(
             route(authenticated_get_request("/agents"), &state).body["agents"]
@@ -8352,6 +8381,8 @@ lease_profiles:
         ("GET", "/policies", "/policies"),
         ("GET", "/policies/show", "/policies/show"),
         ("POST", "/agents/register", "/agents/register"),
+        ("POST", "/agents/sessions", "/agents/sessions"),
+        ("POST", "/agents/sessions/end", "/agents/sessions/end"),
         ("GET", "/users", "/users"),
         ("POST", "/init", "/init"),
         ("POST", "/user/spending-target", "/user/spending-target"),
@@ -8868,7 +8899,6 @@ lease_profiles:
         assert_eq!(second.agent_id, first.agent_id);
         assert_eq!(second.version_id, first.version_id);
         assert_eq!(second.account_id, first.account_id);
-        assert_ne!(second.session_id, first.session_id);
         std::fs::remove_file(path).ok();
     }
 

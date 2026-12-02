@@ -1,8 +1,7 @@
 //! Agent registration flow.
 //!
 //! Registration connects the stable identity of an agent to the exact runnable
-//! version it is using, gives that identity an account, and records a session
-//! for the current MCP connection.
+//! version it is using and gives that identity an account.
 //!
 //! The flow is intentionally split into small, deterministic steps:
 //!
@@ -10,7 +9,6 @@
 //! 2. Resolve or create [`AgentIdentity`](hubu_common::models::identity::AgentIdentity) by identity fingerprint.
 //! 3. Resolve or create [`AgentVersion`](hubu_common::models::identity::AgentVersion) inside that agent's version lineage.
 //! 4. Resolve or create the agent's single [`AgentAccount`](hubu_common::models::account::AgentAccount).
-//! 5. Create a fresh [`AgentSession`](hubu_common::models::session::AgentSession) for this connection.
 //!
 //! Fingerprint scope matters:
 //!

@@ -97,7 +97,7 @@ pub(super) fn backend_availability(
         .map_err(|rejection| (BackendOwner::Gongbu, rejection))
 }
 
-pub(super) fn tool_definition() -> Value {
+pub(super) fn tool_definition(bound_account: bool) -> Value {
     json!({
         "name": TOOL_NAME,
         "description": "Submit one governed execution request. Hubu evaluates policy first. If allowed, Gongbu executes and returns the result. If human approval is required, no provider work starts; after approval, continue only with hubu_resume_operation and the returned public handle. A definitive denial is terminal; corrected work must be submitted as a new tool call.",
@@ -109,7 +109,7 @@ pub(super) fn tool_definition() -> Value {
                 "authorization": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["account_id", "amount", "reason"],
+                    "required": hubu::required_spend_fields(bound_account),
                     "properties": {
                         "account_id": {"type": "string"},
                         "amount": hubu::spend_amount_input_schema(),
@@ -1152,7 +1152,7 @@ mod tests {
 
     #[test]
     fn catalog_contract_is_bounded_and_has_no_continuation_token_input() {
-        let definition = tool_definition();
+        let definition = tool_definition(false);
         assert_eq!(definition["name"], TOOL_NAME);
         assert!(
             definition["inputSchema"]["properties"]["execution"]["properties"]
@@ -1184,7 +1184,7 @@ mod tests {
 
     #[test]
     fn governed_execution_schema_requires_only_target_id() {
-        let definition = tool_definition();
+        let definition = tool_definition(false);
         assert_eq!(
             definition["inputSchema"]["properties"]["execution"]["required"],
             json!([

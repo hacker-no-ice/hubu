@@ -11,6 +11,10 @@ pub struct AuthorizationVoidResult {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthorizationVoidError {
+    #[error("unknown owned authorization")]
+    UnknownAuthorization,
+    #[error("unknown owned authorization operation")]
+    UnknownOperation,
     #[error("authorization is claimed or used")]
     ClaimedOrUsed,
     #[error("authorization is revoked or no longer frozen")]
@@ -38,14 +42,14 @@ impl SqliteGovernanceRepository {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut token = load_spend_auth_token_by_id(&tx, token_id)?
-            .ok_or_else(|| invalid("unknown owned authorization"))?;
+            .ok_or(AuthorizationVoidError::UnknownAuthorization)?;
         let bound: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM spend_decisions d JOIN agent_accounts a ON a.agent_id=d.agent_id
              WHERE d.id=?1 AND d.owner_user_id=?2 AND a.owner_user_id=?2 AND a.id=?3 AND d.operation_key=?4)",
             params![token.spend_decision_id.to_string(), owner.to_string(), account.to_string(), operation_key],
             |row| row.get(0))?;
         if token.owner_user_id != *owner || !bound || operation_key.trim().is_empty() {
-            return Err(invalid("unknown owned authorization operation").into());
+            return Err(AuthorizationVoidError::UnknownOperation);
         }
         let mut hold = tx.query_row(
             "SELECT id,budget_id,budget_version_id,spend_decision_id,amount,currency,status,executor_claim_id,created_at,updated_at,expires_at

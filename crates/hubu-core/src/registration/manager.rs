@@ -194,8 +194,7 @@ impl RegistrationManager {
 
     /// Register an agent connection.
     ///
-    /// The happy path is idempotent for identity, version, and account, but
-    /// intentionally creates a fresh session for every successful call.
+    /// The happy path is idempotent for identity, version, and account, including repeat registrations.
     pub fn register_agent(
         &mut self,
         request: RegisterAgentRequest,
@@ -226,8 +225,6 @@ impl RegistrationManager {
                 "version_pub_id": response.version.pub_id,
                 "account_id": response.account.id.to_string(),
                 "account_pub_id": response.account.pub_id,
-                "session_id": response.session.id.to_string(),
-                "session_pub_id": response.session.pub_id,
             }),
         );
         Ok(response)
@@ -439,13 +436,11 @@ impl MemoryRegistrationStore {
         let (agent, resolved_via_alias) = self.resolve_or_create_agent(request)?;
         let version = self.resolve_or_create_agent_version(&agent, request)?;
         let account = self.resolve_or_create_account(&agent);
-        let session = self.create_session(&agent, request);
 
         Ok(RegisterAgentResponse {
             agent,
             version,
             account,
-            session,
             resolved_via_alias,
         })
     }
@@ -875,40 +870,6 @@ impl MemoryRegistrationStore {
         account
     }
 
-    fn create_session(
-        &mut self,
-        agent: &AgentIdentity,
-        request: &RegisterAgentRequest,
-    ) -> AgentSession {
-        let id = AgentSessionId::new();
-        let session = AgentSession {
-            id: id.clone(),
-            pub_id: format!("ags_{}", id.public_suffix()),
-            agent_id: agent.id.clone(),
-            owner_user_id: agent.owner_user_id.clone(),
-            mcp_client_name: request.mcp_client_name.clone(),
-            mcp_client_version: request.mcp_client_version.clone(),
-            created_at: Utc::now(),
-        };
-
-        self.sessions.insert(id, session.clone());
-
-        log_event(
-            "info",
-            "registration_session_created",
-            json!({
-                "store": "memory",
-                "agent_id": agent.id.to_string(),
-                "agent_pub_id": agent.pub_id,
-                "session_id": session.id.to_string(),
-                "session_pub_id": session.pub_id,
-                "mcp_client_name": session.mcp_client_name,
-                "mcp_client_version": session.mcp_client_version,
-            }),
-        );
-        session
-    }
-
     fn new_public_agent_id(&self) -> (AgentId, String) {
         loop {
             let id = AgentId::new();
@@ -947,7 +908,6 @@ impl SqliteRegistrationStore {
         let (agent, resolved_via_alias) = resolve_or_create_agent_sqlite(&sqlite_tx, request)?;
         let version = resolve_or_create_agent_version_sqlite(&sqlite_tx, &agent, request)?;
         let account = resolve_or_create_account_sqlite(&sqlite_tx, &agent)?;
-        let session = create_session_sqlite(&sqlite_tx, &agent, &version, request)?;
 
         sqlite_tx.commit()?;
 
@@ -955,7 +915,6 @@ impl SqliteRegistrationStore {
             agent,
             version,
             account,
-            session,
             resolved_via_alias,
         })
     }
@@ -1394,57 +1353,6 @@ fn resolve_or_create_account_sqlite(
         }),
     );
     Ok(account)
-}
-
-fn create_session_sqlite(
-    tx: &Transaction<'_>,
-    agent: &AgentIdentity,
-    version: &AgentVersion,
-    request: &RegisterAgentRequest,
-) -> Result<AgentSession, RegistrationError> {
-    let id = AgentSessionId::new();
-    let session = AgentSession {
-        pub_id: format!("ags_{}", id.public_suffix()),
-        id,
-        agent_id: agent.id.clone(),
-        owner_user_id: agent.owner_user_id.clone(),
-        mcp_client_name: request.mcp_client_name.clone(),
-        mcp_client_version: request.mcp_client_version.clone(),
-        created_at: Utc::now(),
-    };
-
-    tx.execute(
-        "INSERT INTO agent_sessions
-         (id, pub_id, agent_id, owner_user_id, agent_version_id, mcp_client_name, mcp_client_version, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            session.id.to_string(),
-            &session.pub_id,
-            session.agent_id.to_string(),
-            session.owner_user_id.to_string(),
-            version.id.to_string(),
-            &session.mcp_client_name,
-            &session.mcp_client_version,
-            session.created_at.to_rfc3339(),
-        ],
-    )?;
-
-    log_event(
-        "info",
-        "registration_session_created",
-        json!({
-            "store": "sqlite",
-            "agent_id": agent.id.to_string(),
-            "agent_pub_id": agent.pub_id,
-            "version_id": version.id.to_string(),
-            "version_pub_id": version.pub_id,
-            "session_id": session.id.to_string(),
-            "session_pub_id": session.pub_id,
-            "mcp_client_name": session.mcp_client_name,
-            "mcp_client_version": session.mcp_client_version,
-        }),
-    );
-    Ok(session)
 }
 
 fn resolve_identity_fingerprint_sqlite(
@@ -2005,7 +1913,7 @@ mod tests {
     }
 
     #[test]
-    fn registering_new_agent_creates_identity_version_account_and_session() {
+    fn registering_new_agent_creates_identity_version_account() {
         let mut manager = RegistrationManager::new();
         let response = manager
             .register_agent(test_request("sha256:agent-a", "sha256:version-a"))
@@ -2026,23 +1934,16 @@ mod tests {
             response.account.pub_id,
             format!("aga_{}", response.account.id.public_suffix())
         );
-        assert_eq!(
-            response.session.pub_id,
-            format!("ags_{}", response.session.id.public_suffix())
-        );
         assert_public_id(&response.agent.pub_id, "agt");
         assert_public_id(&response.version.pub_id, "agv");
         assert_public_id(&response.account.pub_id, "aga");
-        assert_public_id(&response.session.pub_id, "ags");
         assert_eq!(response.version.agent_id, response.agent.id);
         assert_eq!(response.account.agent_id, response.agent.id);
-        assert_eq!(response.session.agent_id, response.agent.id);
         assert_eq!(response.agent.owner_user_id, response.account.owner_user_id);
-        assert_eq!(response.agent.owner_user_id, response.session.owner_user_id);
     }
 
     #[test]
-    fn registering_same_identity_fingerprint_reuses_agent_and_account_but_create_new_session() {
+    fn registering_same_identity_fingerprint_reuses_agent_and_account() {
         let mut manager = RegistrationManager::new();
         let first = manager
             .register_agent(test_request("sha256:agent-a", "sha256:version-a"))
@@ -2054,7 +1955,6 @@ mod tests {
         assert_eq!(first.agent.id, second.agent.id);
         assert_eq!(first.account.id, second.account.id);
         assert_ne!(first.version.id, second.version.id);
-        assert_ne!(first.session.id, second.session.id);
     }
 
     #[test]
@@ -2115,7 +2015,6 @@ mod tests {
         assert_eq!(first.agent.id, second.agent.id);
         assert_eq!(first.account.id, second.account.id);
         assert_eq!(first.version.id, second.version.id);
-        assert_ne!(first.session.id, second.session.id);
     }
 
     #[test]
@@ -2175,10 +2074,6 @@ mod tests {
             manager.account_for_agent(&registered.agent.id).unwrap(),
             Some(registered.account.clone())
         );
-        assert_eq!(
-            manager.session_for_id(&registered.session.id).unwrap(),
-            Some(registered.session)
-        );
         std::fs::remove_file(path).ok();
     }
 
@@ -2199,11 +2094,10 @@ mod tests {
         assert_eq!(first.version.id, same.version.id);
         assert_ne!(first.version.id, new.version.id);
         assert_eq!(first.account.id, new.account.id);
-        assert_ne!(first.session.id, same.session.id);
     }
 
     #[test]
-    fn sqlite_registration_rolls_back_when_session_insert_fails() {
+    fn sqlite_registration_rolls_back_when_account_insert_fails() {
         let mut manager = RegistrationManager::in_memory_sqlite().unwrap();
         seed_sqlite_owner(&manager);
         if let RegistrationStore::Sqlite(store) = &manager.store {
@@ -2211,10 +2105,10 @@ mod tests {
                 .raw_connection()
                 .execute_batch(
                     "
-                    CREATE TRIGGER fail_agent_sessions
-                    BEFORE INSERT ON agent_sessions
+                    CREATE TRIGGER fail_agent_accounts
+                    BEFORE INSERT ON agent_accounts
                     BEGIN
-                        SELECT RAISE(ABORT, 'forced session failure');
+                        SELECT RAISE(ABORT, 'forced account failure');
                     END;
                     ",
                 )
@@ -2358,7 +2252,6 @@ mod tests {
                 assert_eq!(resumed.agent.id, first.agent.id);
                 assert_eq!(resumed.agent.display_name, "Fixed Agent");
                 assert_eq!(resumed.account.id, first.account.id);
-                assert_ne!(resumed.session.id, first.session.id);
             }
             assert_eq!(with_old.version.id, first.version.id);
             assert_ne!(with_new.version.id, first.version.id);

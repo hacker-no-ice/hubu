@@ -1,6 +1,14 @@
 use serde_json::{json, Value};
 
-pub(crate) fn tool_definitions() -> Vec<Value> {
+pub(crate) fn required_spend_fields(bound_account: bool) -> &'static [&'static str] {
+    if bound_account {
+        &["amount", "reason"]
+    } else {
+        &["account_id", "amount", "reason"]
+    }
+}
+
+pub(crate) fn tool_definitions(bound_account: bool) -> Vec<Value> {
     vec![
         read_tool(
             "hubu_registration_guidance",
@@ -46,7 +54,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "merchant": { "type": "string" },
                 "execution_scope": execution_scope_input_schema(),
                 "lease_profile": { "type": "string" }
-            }), &["account_id", "amount", "reason"]),
+            }), required_spend_fields(bound_account)),
         ),
         write_tool(
             "hubu_authorize_spend",
@@ -59,7 +67,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "merchant": { "type": "string" },
                 "execution_scope": execution_scope_input_schema(),
                 "lease_profile": { "type": "string" }
-            }), &["account_id", "amount", "reason"]),
+            }), required_spend_fields(bound_account)),
         ),
         read_tool(
             "hubu_get_spend_approval",

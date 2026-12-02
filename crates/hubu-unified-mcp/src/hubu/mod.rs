@@ -16,10 +16,11 @@ use routing::{
     public_spend_result, route_tool_call_v1, tool_error_result_v1, tool_result_v1,
     validate_model_spend_arguments,
 };
+pub(super) use transport::AgentConnection;
 
 pub(crate) use catalog::{
-    execution_scope_input_schema, spend_amount_input_schema, spend_currency_input_schema,
-    tool_definitions,
+    execution_scope_input_schema, required_spend_fields, spend_amount_input_schema,
+    spend_currency_input_schema, tool_definitions,
 };
 
 pub(crate) fn void_rejected_authorization(

@@ -801,7 +801,6 @@ fn register_agent(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
     print_registration_warnings(&response)?;
     println!("  version_id: {}", string_at(&response, "version_id")?);
     println!("  account_id: {}", string_at(&response, "account_id")?);
-    println!("  session_id: {}", string_at(&response, "session_id")?);
     Ok(())
 }
 
