@@ -337,13 +337,10 @@ fn legacy_environment_is_preserved_when_no_active_profile_exists() {
     assert!(!requests[0].contains("Authorization:"));
 }
 
-#[test]
-fn watch_once_uses_selected_profile_without_human_capabilities() {
-    let root = tempfile::tempdir().unwrap();
-    let hubu_home = root.path().join("watch-home");
+fn watch_response(status: &'static str, body: String) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let requests = std::thread::spawn(move || {
+    let request = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
         loop {
@@ -354,10 +351,18 @@ fn watch_once_uses_selected_profile_without_human_capabilities() {
                 break;
             }
         }
-        let body = serde_json::to_string(&json!({"schema_version":"hubu-watch-v1", "observed_at":"2026-10-08T03:12:07Z", "currency":"usd", "rows":[{"agent_id":"agt_watch", "name":"image-agent", "currency":"usd", "budget_count":1,"budget_id":"bgt_watch", "limit":{"units":"2000000","scale":6,"currency":"usd"},"available":{"units":"1920000","scale":6,"currency":"usd"},"frozen":{"units":"80000","scale":6,"currency":"usd"},"consumed":{"units":"0","scale":6,"currency":"usd"}}],"recent_events":[{"id":"decision", "created_at":"2026-10-08T03:12:05Z", "agent_id":"agt_watch", "agent_name":"image-agent", "provider":{"id":"provider:black-forest-labs:flux","display_name":"Black Forest Labs FLUX"},"rule_ids":["draft_images"],"status":"claimed", "reserved":{"units":"80000","scale":6,"currency":"usd"}}]})).unwrap();
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         String::from_utf8(request).unwrap()
     });
+    (endpoint, request)
+}
+
+#[test]
+fn watch_once_uses_selected_profile_without_human_capabilities() {
+    let root = tempfile::tempdir().unwrap();
+    let hubu_home = root.path().join("watch-home");
+    let body = serde_json::to_string(&json!({"schema_version":"hubu-watch-v1", "observed_at":"2026-10-08T03:12:07Z", "currency":"usd", "rows":[{"agent_id":"agt_watch", "name":"image-agent", "currency":"usd", "budget_count":1,"budget_id":"bgt_watch", "limit":{"units":"2000000","scale":6,"currency":"usd"},"available":{"units":"1920000","scale":6,"currency":"usd"},"frozen":{"units":"80000","scale":6,"currency":"usd"},"consumed":{"units":"0","scale":6,"currency":"usd"}}],"recent_events":[{"id":"decision", "created_at":"2026-10-08T03:12:05Z", "agent_id":"agt_watch", "agent_name":"image-agent", "provider":{"id":"provider:black-forest-labs:flux","display_name":"Black Forest Labs FLUX"},"rule_ids":["draft_images"],"status":"claimed", "reserved":{"units":"80000","scale":6,"currency":"usd"}}]})).unwrap();
+    let (endpoint, requests) = watch_response("200 OK", body);
     let (profile, _) = fixture_profile(&root, &endpoint);
     select_profile(&hubu_home, &profile);
     let token = hubu_core::agent_credential::format_credential(
@@ -384,6 +389,107 @@ fn watch_once_uses_selected_profile_without_human_capabilities() {
     assert!(!request.contains("approval"));
     assert!(!request.contains("reconciliation"));
     assert!(!request.contains("stale-"));
+}
+
+#[test]
+fn owner_watch_uses_the_profile_owner_with_or_without_an_agent_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let hubu_home = root.path().join("watch-home");
+    let agent_file = root.path().join("design.token");
+    let agent_token = hubu_core::agent_credential::format_credential(
+        hubu_core::agent_credential::CredentialKind::Agent,
+        &[14; 48],
+    );
+    fs::write(&agent_file, agent_token).unwrap();
+    let snapshot = json!({
+        "schema_version": "hubu-watch-v1",
+        "currency": "usd",
+        "rows": [
+            {"agent_id":"agt_design", "name":"design"},
+            {"agent_id":"agt_research", "name":"research"}
+        ],
+        "recent_events": [
+            {"agent_id":"agt_design", "agent_name":"design", "rule_ids":["design_rule"]},
+            {"agent_id":"agt_research", "agent_name":"research", "rule_ids":["research_rule"]}
+        ]
+    });
+    for filter in [None, Some("design")] {
+        let (endpoint, request) = watch_response("200 OK", snapshot.to_string());
+        let (profile, _) = fixture_profile(&root, &endpoint);
+        select_profile(&hubu_home, &profile);
+        let mut command = clean_command(&hubu_home);
+        stale_environment(&mut command).args(["watch", "--owner", "--once"]);
+        if let Some(name) = filter {
+            command
+                .env("HUBU_AGENT_CREDENTIAL_FILE", &agent_file)
+                .args(["--agent", name]);
+        }
+        let output = command.output().unwrap();
+        assert_success(&output);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("design_rule"), "{stdout}");
+        assert_eq!(
+            stdout.contains("research_rule"),
+            filter.is_none(),
+            "{stdout}"
+        );
+        assert_eq!(stdout.contains("2 agents"), filter.is_none(), "{stdout}");
+        let request = request.join().unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /watch?currency=usd http/1.1"));
+        assert!(request.contains("authorization: bearer profile-auth\r\n"));
+    }
+}
+
+#[test]
+fn missing_watch_credentials_fail_in_the_selected_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut command = clean_command(root.path());
+        command
+            .current_dir(root.path())
+            .args(["--url", "http://127.0.0.1:1", "watch", "--once"]);
+        command
+    };
+    let agent = command().env("HUBU_AUTH_TOKEN", "owner").output().unwrap();
+    assert!(!agent.status.success());
+    let error = String::from_utf8_lossy(&agent.stderr);
+    assert!(
+        error.contains("HUBU_AGENT_CREDENTIAL_FILE") && error.contains("watch --owner"),
+        "{error}"
+    );
+
+    let owner = command().arg("--owner").output().unwrap();
+    assert!(!owner.status.success());
+    assert!(String::from_utf8_lossy(&owner.stderr).contains("requires an owner credential"));
+}
+
+#[test]
+fn watch_returns_the_selected_credentials_rejection() {
+    let root = tempfile::tempdir().unwrap();
+    let agent_file = root.path().join("agent.token");
+    let agent = hubu_core::agent_credential::format_credential(
+        hubu_core::agent_credential::CredentialKind::Agent,
+        &[15; 48],
+    );
+    fs::write(&agent_file, &agent).unwrap();
+    for (flags, expected, status) in [
+        (&[][..], agent.as_str(), "403 Forbidden"),
+        (&["--owner"][..], "manual-owner", "401 Unauthorized"),
+    ] {
+        let (endpoint, request) = watch_response(status, "{}".into());
+        let output = clean_command(root.path())
+            .env("HUBU_AUTH_TOKEN", "manual-owner")
+            .env("HUBU_AGENT_CREDENTIAL_FILE", &agent_file)
+            .args(["--url", &endpoint, "watch", "--once"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(status));
+        assert!(output.stdout.is_empty());
+        let request = request.join().unwrap().to_ascii_lowercase();
+        assert!(request.contains(&format!("authorization: bearer {expected}\r\n")));
+    }
 }
 
 #[test]
