@@ -16,7 +16,7 @@
 //!   for an account that has its own credential.
 //!
 //! Reads are scoped to the agent's account in `read_scope` (HUB-360).
-//! Sessions on the spend path and an optional `account_id` follow in HUB-162.
+//! An active per-agent credential opens MCP sessions and binds every spend to its account.
 use super::*;
 use hubu_common::models::AgentIdentity;
 use hubu_core::agent_credential::{
@@ -254,68 +254,121 @@ pub(super) fn registration_scope_refusal(
         })
 }
 
-/// Binds the spend routes to the presented agent's account (spec 6.1, the
-/// part HUB-357 needs). Runs before the handler, so a refused request
-/// reserves and charges nothing.
-pub(super) fn spend_account_refusal(
+/// These checks and spend dispatch run under the same dispatch lock as credential changes.
+pub(super) fn bind_spend(
+    request: &mut HttpRequest,
+    principal: &Principal,
+    state: &ServerState,
+) -> Result<()> {
+    let Some(own) = &principal.agent else {
+        // HUB-413 retires the shared credential. Until then its callers must name
+        // a legacy account that has never been issued its own credential.
+        let body: Value = serde_json::from_str(&request.body)?;
+        if let Some(id) = body["account_id"].as_str() {
+            let account = state
+                .registration
+                .lock()
+                .map_err(|_| anyhow!("registration manager lock poisoned"))?
+                .account_for_pub_id(id)?;
+            if let Some(account) = account {
+                if let Some(credential) =
+                    lock_credentials(state)?.latest_for_agent(&account.agent_id)?
+                {
+                    return Err(match credential.status {
+                        AgentCredentialStatus::Pending => CredentialRefusal::pending(),
+                        _ => CredentialRefusal::account_mismatch("this account has its own agent credential; the shared agent credential cannot spend from it"),
+                    }.into());
+                }
+            }
+        }
+        return Ok(());
+    };
+    let account = bound_account(own, state)?;
+    let mut body: serde_json::Map<String, Value> = serde_json::from_str(&request.body)?;
+    if let Some(requested) = body.get("account_id") {
+        if requested.as_str() != Some(&account.pub_id) {
+            return Err(CredentialRefusal::account_mismatch(
+                "this agent credential can spend only from its own account",
+            )
+            .into());
+        }
+    } else {
+        body.insert("account_id".into(), json!(account.pub_id));
+        request.body = serde_json::to_string(&body)?;
+    }
+    let id = session_header(request)?;
+    if !lock_credentials(state)?.touch_session(&own.credential_id, id, Utc::now())? {
+        return Err(invalid_session().into());
+    }
+    Ok(())
+}
+
+fn bound_account(own: &AgentCredential, state: &ServerState) -> Result<AgentAccount> {
+    state
+        .registration
+        .lock()
+        .map_err(|_| anyhow!("registration manager lock poisoned"))?
+        .account_for_agent(&own.agent_id)?
+        .filter(|account| {
+            account.id == own.account_id && account.owner_user_id == own.owner_user_id
+        })
+        .ok_or_else(|| anyhow!("credential account missing"))
+}
+
+fn session_header(request: &HttpRequest) -> Result<&str> {
+    request
+        .headers
+        .get("hubu-session")
+        .map(String::as_str)
+        .ok_or_else(|| {
+            CredentialRefusal::new(
+                403,
+                "agent_session_required",
+                "fix_request",
+                "open a session with POST /agents/sessions and send its id in Hubu-Session",
+            )
+            .into()
+        })
+}
+
+fn invalid_session() -> CredentialRefusal {
+    CredentialRefusal::new(
+        403,
+        "agent_session_invalid",
+        "fix_request",
+        "open a new session with this agent credential",
+    )
+}
+
+pub(super) fn session_route(
     request: &HttpRequest,
     principal: &Principal,
     state: &ServerState,
-) -> Option<HttpResponse> {
-    if principal.class != CredentialClass::Agent
-        || request.method != "POST"
-        || !matches!(
-            request.path.as_str(),
-            "/spend/authorize" | "/spend" | "/spend/void"
+) -> Result<Value> {
+    let own = principal.agent.as_ref().ok_or_else(|| {
+        CredentialRefusal::new(
+            403,
+            "agent_credential_required",
+            "fix_request",
+            "use the active credential issued to this agent",
         )
-    {
-        return None;
-    }
-    let account_pub_id = serde_json::from_str::<Value>(&request.body)
-        .ok()?
-        .get("account_id")?
-        .as_str()?
-        .to_string();
-    let result = (|| -> Result<Option<CredentialRefusal>> {
-        let account = state
-            .registration
-            .lock()
-            .map_err(|_| anyhow!("registration manager lock poisoned"))?
-            .account_for_pub_id(&account_pub_id)?;
-        match &principal.agent {
-            Some(own) => {
-                let matches = account
-                    .as_ref()
-                    .is_some_and(|account| account.id == own.account_id);
-                Ok((!matches).then(|| {
-                    CredentialRefusal::account_mismatch(
-                        "this agent credential belongs to a different account; an agent can spend only from its own account",
-                    )
-                }))
-            }
-            // The shared v0.3.0 credential keeps working only for agents that
-            // have no credential of their own.
-            None => {
-                let Some(account) = account else {
-                    return Ok(None);
-                };
-                let credential = lock_credentials(state)?.latest_for_agent(&account.agent_id)?;
-                Ok(credential.map(|credential| match credential.status {
-                    AgentCredentialStatus::Pending => CredentialRefusal::pending(),
-                    _ => CredentialRefusal::account_mismatch(
-                        "this account has its own agent credential; the shared agent credential cannot spend from it",
-                    ),
-                }))
-            }
+    })?;
+    if request.path == "/agents/sessions/end" {
+        if !lock_credentials(state)?.end_session(
+            &own.credential_id,
+            session_header(request)?,
+            Utc::now(),
+        )? {
+            return Err(invalid_session().into());
         }
-    })();
-    match result {
-        Ok(refusal) => refusal.map(|refusal| refusal.response()),
-        Err(error) => Some(HttpResponse {
-            status: 500,
-            body: json!({ "error": format!("agent credential check failed: {error}") }),
-        }),
+        return Ok(json!({"ended": true}));
     }
+    let open: hubu_core::agent_credential::SessionMetadata = serde_json::from_str(&request.body)?;
+    let account = bound_account(own, state)?;
+    let id = lock_credentials(state)?
+        .open_session(&own.credential_id, &open, Utc::now())
+        .map_err(refusal_for)?;
+    Ok(json!({"session_id": id, "account_id": account.pub_id}))
 }
 
 /// The credential a registration brings: `agent_credential` beside the

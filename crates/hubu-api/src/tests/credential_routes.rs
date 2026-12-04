@@ -46,6 +46,31 @@ pub(super) fn post(state: &ServerState, path: &str, token: &str, body: Value) ->
     )
 }
 
+pub(super) fn open_session(state: &ServerState, token: &str) -> String {
+    let opened = post(
+        state,
+        "/agents/sessions",
+        token,
+        json!({"client_name":"fixture", "client_version":"1"}),
+    );
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    opened.body["session_id"].as_str().unwrap().into()
+}
+
+pub(super) fn session_post(
+    state: &ServerState,
+    path: &str,
+    token: &str,
+    session: &str,
+    body: Value,
+) -> HttpResponse {
+    let mut request = credential_request_with_body("POST", path, token, body);
+    request
+        .headers
+        .insert("hubu-session".into(), session.into());
+    route(request, state)
+}
+
 pub(super) fn get(state: &ServerState, path: &str, token: &str) -> HttpResponse {
     route(credential_request("GET", path, token), state)
 }
@@ -186,17 +211,8 @@ fn an_agent_spends_only_from_its_own_account() {
     );
     assert_eq!(error_code(&void), "agent_account_mismatch");
 
-    // Its own account passes the binding; whatever the handler answers, it is
-    // not a credential refusal.
     let own = authorize(&state, &agent.token, &own_account);
-    assert!(
-        !matches!(
-            error_code(&own),
-            "agent_account_mismatch" | "agent_pending_owner_confirmation"
-        ) && own.status != 401,
-        "{:?}",
-        own.body
-    );
+    assert_eq!(error_code(&own), "agent_session_required");
 
     // No other credential works for its account.
     let shared = authorize(&state, TEST_AGENT_TOKEN, &own_account);
@@ -761,5 +777,110 @@ fn mcp_first_start_registration_is_accepted_and_matches_the_role_identity() {
     assert_eq!(again.status, 200, "{:?}", again.body);
     assert_eq!(again.body["agent_id"], agent_id);
     assert_eq!(again.body["account_id"], registered.body["account_id"]);
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn only_open_sessions_of_the_bound_agent_can_change_its_budget() {
+    let (path, state) = temp_state("spend-session-binding");
+    let (a, alice) = pending_agent(&state, "design", 12);
+    let (b, bob) = pending_agent(&state, "research", 14);
+    assert_eq!(
+        error_code(&post(&state, "/agents/sessions", &a.token, json!({}))),
+        "agent_pending_owner_confirmation"
+    );
+    for agent in [&alice, &bob] {
+        assert!(agent.get("session_id").is_none());
+        let id = agent["agent_id"].as_str().unwrap();
+        assert_eq!(confirm(&state, id).status, 200);
+        create_test_agent_budget(&state, id, 500);
+    }
+    add_policy(json!({"daily_limit":"5.00"}).to_string(), &state).unwrap();
+    let first = open_session(&state, &a.token);
+    let second = open_session(&state, &a.token);
+    let other = open_session(&state, &b.token);
+    assert!(first.starts_with("ags_") && first != second);
+    let spend = json!({"operation_key":"fixture-a", "amount":"0.10", "reason":"fixture", "merchant":"fixture-shop"});
+    for endpoint in ["/spend", "/spend/authorize", "/spend/void"] {
+        let mut foreign = spend.clone();
+        foreign["account_id"] = bob["account_id"].clone();
+        assert_eq!(
+            error_code(&session_post(&state, endpoint, &a.token, &first, foreign)),
+            "agent_account_mismatch"
+        );
+        for invalid in [other.as_str(), "ags_unknown"] {
+            assert_eq!(
+                error_code(&session_post(
+                    &state,
+                    endpoint,
+                    &a.token,
+                    invalid,
+                    spend.clone()
+                )),
+                "agent_session_invalid"
+            );
+        }
+        assert_eq!(
+            error_code(&post(&state, endpoint, &a.token, spend.clone())),
+            "agent_session_required"
+        );
+    }
+    let watch = |token: &str| get(&state, "/watch", token).body["rows"][0].clone();
+    let untouched = |row: &Value| {
+        assert_eq!(test_amount_units(&row["consumed"]), 0);
+        assert_eq!(test_amount_units(&row["frozen"]), 0);
+        assert_eq!(test_amount_units(&row["available"]), 5_000_000);
+    };
+    untouched(&watch(&a.token));
+    for (i, session) in [&first, &second].into_iter().enumerate() {
+        let mut body = spend.clone();
+        body["operation_key"] = json!(format!("fixture-payment-{i}"));
+        let paid = session_post(&state, "/spend", &a.token, session, body);
+        assert_eq!(paid.status, 200, "{}", paid.body);
+        assert_eq!(paid.body["account_id"], alice["account_id"]);
+        assert_eq!(paid.body["payment"]["status"], "succeeded");
+    }
+    assert_eq!(test_amount_units(&watch(&a.token)["consumed"]), 200_000);
+    let auth = session_post(&state, "/spend/authorize", &a.token, &second, spend.clone());
+    assert_eq!(auth.status, 200, "{}", auth.body);
+    let void = json!({"operation_key": spend["operation_key"], "spend_auth_token_id": auth.body["auth_token_id"]});
+    let foreign = session_post(&state, "/spend/void", &b.token, &other, void.clone());
+    let missing = session_post(
+        &state,
+        "/spend/void",
+        &b.token,
+        &other,
+        json!({"operation_key": spend["operation_key"], "spend_auth_token_id": SpendAuthTokenId::new()}),
+    );
+    assert_eq!(foreign.status, 404);
+    assert_eq!(
+        (foreign.status, foreign.body),
+        (missing.status, missing.body)
+    );
+    assert_eq!(test_amount_units(&watch(&a.token)["frozen"]), 100_000);
+    assert_eq!(
+        session_post(&state, "/spend/void", &a.token, &first, void).status,
+        200
+    );
+    assert_eq!(test_amount_units(&watch(&a.token)["frozen"]), 0);
+    untouched(&watch(&b.token));
+    assert_eq!(
+        error_code(&session_post(
+            &state,
+            "/agents/sessions/end",
+            &b.token,
+            &second,
+            json!({})
+        )),
+        "agent_session_invalid"
+    );
+    assert_eq!(
+        session_post(&state, "/agents/sessions/end", &a.token, &second, json!({})).status,
+        200
+    );
+    assert_eq!(
+        error_code(&session_post(&state, "/spend", &a.token, &second, spend)),
+        "agent_session_invalid"
+    );
     std::fs::remove_file(path).ok();
 }

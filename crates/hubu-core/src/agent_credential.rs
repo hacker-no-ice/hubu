@@ -15,6 +15,9 @@
 //! credential cannot spend until the owner confirms it, and it expires after
 //! [`PENDING_CREDENTIAL_TTL_DAYS`]. Revocation takes effect on the next
 //! request because every request looks the credential up again.
+mod sessions;
+pub use sessions::SessionMetadata;
+
 use std::path::Path;
 
 use chrono::{DateTime, Duration, Utc};
@@ -253,6 +256,7 @@ impl AgentCredentialManager {
             WHERE status = 'active';
             ",
         )?;
+        conn.execute_batch(sessions::SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -446,10 +450,11 @@ impl AgentCredentialManager {
         let live = live_for_agent(&tx, agent_id)?
             .filter(|credential| &credential.owner_user_id == owner_user_id)
             .ok_or(AgentCredentialError::NoCredential)?;
-        revoke_row(&tx, &live.credential_id, now)?;
+        let ended = revoke_row(&tx, &live.credential_id, now)?;
         let revoked = credential_by_id(&tx, &live.credential_id)?
             .ok_or_else(|| StorageError::InvalidData("revoked credential missing".into()))?;
         tx.commit()?;
+        sessions::log_ended(&live.credential_id, ended, "revoked");
         Ok(revoked)
     }
 
@@ -473,7 +478,7 @@ impl AgentCredentialManager {
         if credential_id_taken(&tx, credential_id)? {
             return Err(AgentCredentialError::CredentialIdConflict);
         }
-        revoke_row(&tx, &live.credential_id, now)?;
+        let ended = revoke_row(&tx, &live.credential_id, now)?;
         tx.execute(
             "INSERT INTO agent_credentials
              (credential_id, owner_user_id, agent_id, account_id, status, harness, created_at, activated_at, verification_hash)
@@ -491,6 +496,7 @@ impl AgentCredentialManager {
         let rotated = credential_by_id(&tx, credential_id)?
             .ok_or_else(|| StorageError::InvalidData("rotated credential missing".into()))?;
         tx.commit()?;
+        sessions::log_ended(&live.credential_id, ended, "rotated");
         Ok(rotated)
     }
 
@@ -652,13 +658,21 @@ fn revoke_row(
     conn: &Connection,
     credential_id: &str,
     now: DateTime<Utc>,
-) -> Result<(), StorageError> {
+) -> Result<Vec<String>, StorageError> {
     conn.execute(
         "UPDATE agent_credentials SET status = 'revoked', revoked_at = ?2
          WHERE credential_id = ?1 AND status != 'revoked'",
         params![credential_id, now.to_rfc3339()],
     )?;
-    Ok(())
+    Ok(conn
+        .prepare(
+            "UPDATE agent_credential_sessions SET ended_at = ?2
+         WHERE credential_id = ?1 AND ended_at IS NULL RETURNING session_id",
+        )?
+        .query_map(params![credential_id, now.timestamp_millis()], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn live_for_agent(
@@ -998,6 +1012,13 @@ mod tests {
         manager
             .confirm(&owner, std::slice::from_ref(&agent), now)
             .unwrap();
+        let sessions = (0..2)
+            .map(|_| {
+                manager
+                    .open_session(&old.credential_id, &SessionMetadata::default(), now)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
         let rotated = manager
             .rotate(
                 &owner,
@@ -1007,6 +1028,22 @@ mod tests {
                 now,
             )
             .unwrap();
+        for id in sessions {
+            assert!(!manager.touch_session(&old.credential_id, &id, now).unwrap());
+            assert!(!manager.touch_session(&new.credential_id, &id, now).unwrap());
+        }
+        let fresh = manager
+            .open_session(&new.credential_id, &SessionMetadata::default(), now)
+            .unwrap();
+        assert!(manager
+            .touch_session(&new.credential_id, &fresh, now + Duration::hours(23))
+            .unwrap());
+        assert!(manager
+            .touch_session(&new.credential_id, &fresh, now + Duration::hours(46))
+            .unwrap());
+        assert!(!manager
+            .touch_session(&new.credential_id, &fresh, now + Duration::hours(70))
+            .unwrap());
         assert_eq!(rotated.status, AgentCredentialStatus::Active);
         assert_eq!(
             manager.check_agent(&old, now).unwrap(),
@@ -1016,6 +1053,55 @@ mod tests {
             manager.check_agent(&new, now).unwrap(),
             AgentCredentialCheck::Active(_)
         ));
+        let id = manager
+            .open_session(&new.credential_id, &SessionMetadata::default(), now)
+            .unwrap();
+        manager.revoke(&owner, &agent, now).unwrap();
+        assert!(!manager.touch_session(&new.credential_id, &id, now).unwrap());
+    }
+
+    #[test]
+    fn failed_rotation_preserves_the_active_credential_and_its_session() {
+        let mut manager = AgentCredentialManager::in_memory().unwrap();
+        let owner = UserId::new();
+        let agent = AgentId::new();
+        let (_, old) = minted(CredentialKind::Agent, 15);
+        let (_, new) = minted(CredentialKind::Agent, 16);
+        let now = Utc::now();
+        manager
+            .record_pending(new_for(&agent, &owner, &old), now)
+            .unwrap();
+        manager
+            .confirm(&owner, std::slice::from_ref(&agent), now)
+            .unwrap();
+        let session = manager
+            .open_session(&old.credential_id, &SessionMetadata::default(), now)
+            .unwrap();
+
+        manager
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_replacement BEFORE INSERT ON agent_credentials
+            BEGIN SELECT RAISE(ABORT, 'fixture replacement failure'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            manager.rotate(
+                &owner,
+                &agent,
+                &new.credential_id,
+                &new.verification_hash(),
+                now
+            ),
+            Err(AgentCredentialError::Storage(_))
+        ));
+        assert!(matches!(
+            manager.check_agent(&old, now).unwrap(),
+            AgentCredentialCheck::Active(_)
+        ));
+        assert!(manager
+            .touch_session(&old.credential_id, &session, now)
+            .unwrap());
     }
 
     #[test]

@@ -128,6 +128,9 @@ pub(super) fn run(
         };
         drop(monitor);
         drop(operation_worker);
+        if let Some(client) = &server.backends.hubu {
+            client.end_session();
+        }
         result
     })
 }

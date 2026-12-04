@@ -2,7 +2,9 @@
 //! 8). Two confirmed agents each have a budget, a wallet payment and a pending
 //! approval; the agent reads only its own, and the owner and the shared v0.3.0
 //! agent credential keep the whole view.
-use super::credential_routes::{confirm, get, pending_agent, post, temp_state};
+use super::credential_routes::{
+    confirm, get, open_session, pending_agent, post, session_post, temp_state,
+};
 use super::*;
 
 /// Agent read routes that return no account data.
@@ -55,11 +57,13 @@ fn scoped_agent(state: &ServerState, name: &str, seed: u8) -> Scoped {
     let account_id = registered["account_id"].as_str().unwrap().to_string();
     assert_eq!(confirm(state, &agent_id).status, 200);
     let budget = create_test_agent_budget(state, &agent_id, 1_000);
+    let session = open_session(state, &minted.token);
     let spend = |path: &str, amount: &str| {
-        let response = post(
+        let response = session_post(
             state,
             path,
             &minted.token,
+            &session,
             json!({
                 "operation_key": format!("{name}-{amount}"),
                 "account_id": account_id,
@@ -344,6 +348,9 @@ fn a_foreign_id_answers_like_a_missing_one() {
             as_foreign.0 >= 400,
             "{template} with B's id: {as_foreign:?}"
         );
+        if template.starts_with("GET /spend/authorizations/show?") {
+            assert_eq!(as_foreign.0, 404);
+        }
         assert_eq!(as_foreign, as_missing, "{template}");
     }
     // B's ids are real: the owner reads them.

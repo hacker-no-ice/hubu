@@ -107,6 +107,9 @@ fn strict_permissions() -> Vec<String> {
                 "View agents and owner confirmation availability"
             }
             ("GET", "/policies" | "/policies/show") => "View policies",
+            ("POST", "/agents/sessions" | "/agents/sessions/end") => {
+                "Open and end own spend sessions"
+            }
             ("POST", "/agents/register") => "Register agents",
             _ => {
                 permissions.push(format!("{method} {path}"));

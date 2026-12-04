@@ -921,7 +921,14 @@ pub(super) fn authorization_records(
         }
     }
     let user = scope.user_context(state)?;
-    let selected = selection(&query, &user, scope, state)?;
+    let scoped_show = show && matches!(scope, ReadScope::Account { .. });
+    let selected = selection(&query, &user, scope, state).map_err(|error| {
+        if scoped_show && error.is::<UnknownPublicAgent>() {
+            AuthorizationNotFound.into()
+        } else {
+            error
+        }
+    })?;
     let data = snapshot(state, scope, &user)?;
     let now = Utc::now();
     // An operation's latest authorization is its discovery row. Explicit public
@@ -974,6 +981,7 @@ pub(super) fn authorization_records(
         return match records.as_slice() {
             [record] => Ok(json!({"schema_version":VERSION,
         "authorization_record":record})),
+            _ if scoped_show => Err(AuthorizationNotFound.into()),
             _ => Err(anyhow!("unknown owned authorization record")),
         };
     }

@@ -94,46 +94,55 @@ fn one_shot_http_server(
     status: u16,
     body: &'static str,
 ) -> (String, Receiver<String>, thread::JoinHandle<()>) {
+    scripted_http_server(vec![(status, body)])
+}
+
+fn scripted_http_server(
+    responses: Vec<(u16, &'static str)>,
+) -> (String, Receiver<String>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sender, receiver) = mpsc::channel();
     let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        loop {
-            let count = stream.read(&mut buffer).unwrap();
-            if count == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..count]);
-            if let Some(header_end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                let header_end = header_end + 4;
-                let headers = String::from_utf8_lossy(&bytes[..header_end]);
-                let content_length = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(str::trim)
-                            .and_then(|value| value.parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if bytes.len() >= header_end + content_length {
+        for (status, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let count = stream.read(&mut buffer).unwrap();
+                if count == 0 {
                     break;
                 }
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(header_end) = bytes.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let header_end = header_end + 4;
+                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(str::trim)
+                                .and_then(|value| value.parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= header_end + content_length {
+                        break;
+                    }
+                }
             }
-        }
-        sender.send(String::from_utf8(bytes).unwrap()).unwrap();
-        write!(
+            sender.send(String::from_utf8(bytes).unwrap()).unwrap();
+            write!(
             stream,
             "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
+        }
     });
     (endpoint, receiver, handle)
 }
@@ -165,7 +174,7 @@ fn configured_catalog_matches_the_owned_hubu_contract() {
     assert_eq!(actual[3], gongbu::operation_status_definition());
     assert_eq!(actual[4], crate::resume_operation::tool_definition());
 
-    let expected = super::catalog::tool_definitions();
+    let expected = super::catalog::tool_definitions(false);
     assert_eq!(&actual[5..], expected.as_slice());
     assert_eq!(expected.len(), 12);
     assert!(!actual
@@ -204,7 +213,7 @@ fn configured_catalog_matches_the_owned_hubu_contract() {
 
 #[test]
 fn spend_tools_accept_exact_amounts_and_currency() {
-    let tools = super::catalog::tool_definitions();
+    let tools = super::catalog::tool_definitions(false);
     let tool = |name: &str| {
         tools
             .iter()
@@ -239,7 +248,7 @@ fn combined_catalog_exposes_both_approved_sets_under_readiness_gates() {
     let tools = server.list_tools_for_snapshot();
     assert_eq!(tools.len(), 24);
     assert!(tools.contains(&gongbu::operation_status_definition()));
-    for definition in super::catalog::tool_definitions()
+    for definition in super::catalog::tool_definitions(false)
         .into_iter()
         .chain(gongbu::tool_definitions())
     {
@@ -1392,4 +1401,87 @@ fn save_artifact_tool_is_listed_only_for_human_allowlisted_folders() {
     );
     assert_eq!(response["error"]["code"], -32602);
     assert!(!root.path().join("brand").exists());
+}
+
+#[test]
+fn expired_session_reopens_and_retries_exactly_once_with_the_same_spend() {
+    use hubu_common::agent_credential::{format_credential, CredentialKind};
+    const INVALID: &str = r#"{"error_code":"agent_session_invalid","error":"closed"}"#;
+    for (retry_status, retry_body) in [(200, r#"{"decision":"allow"}"#), (403, INVALID)] {
+        let (endpoint, requests, worker) = scripted_http_server(vec![
+            (
+                200,
+                r#"{"session_id":"ags_first","account_id":"aga_fixture"}"#,
+            ),
+            (403, INVALID),
+            (
+                200,
+                r#"{"session_id":"ags_second","account_id":"aga_fixture"}"#,
+            ),
+            (retry_status, retry_body),
+            (200, r#"{"ended":true}"#),
+        ]);
+        let mut server = server_with_backends(&endpoint, None);
+        let credential = format_credential(CredentialKind::Agent, &[7; 48]);
+        server.backends.hubu = Some(
+            BackendClient::new(
+                BackendConfig::new(BackendOwner::Hubu, &endpoint, credential).unwrap(),
+            )
+            .unwrap(),
+        );
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"clientInfo":{"name":"fixture-client","version":"1"}}});
+        assert!(server.handle_line(&initialize.to_string()).unwrap()["result"].is_object());
+        let client = server.backends.hubu.as_ref().unwrap();
+        let mut spend = super::routing::HubuHttpRequestV1 {
+            method: "POST",
+            path: "/spend".into(),
+            body: Some(
+                json!({"account_id":"aga_other","operation_key":"fixed","amount":"0.10","reason":"fixture"}),
+            ),
+        };
+        assert!(client
+            .execute_hubu(spend.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("agent_account_mismatch"));
+        spend.body.as_mut().unwrap()["account_id"] = json!("aga_fixture");
+        let result = client.execute_hubu(spend);
+        assert_eq!(result.is_ok(), retry_status == 200);
+        client.end_session();
+        worker.join().unwrap();
+        let requests: Vec<_> = requests.iter().collect();
+        let body = |i: usize| -> Value {
+            serde_json::from_str(requests[i].split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        for i in [0, 2] {
+            assert!(requests[i].starts_with("POST /agents/sessions HTTP"));
+            assert_eq!(body(i)["client_name"], "fixture-client");
+            assert_eq!(body(i)["client_version"], "1");
+        }
+        for (i, id) in [(1, "ags_first"), (3, "ags_second")] {
+            assert!(requests[i].starts_with("POST /spend HTTP"));
+            assert!(requests[i]
+                .to_ascii_lowercase()
+                .contains(&format!("hubu-session: {id}")));
+            assert!(body(i).get("account_id").is_none());
+            assert_eq!(body(i)["operation_key"], "fixed");
+        }
+        assert_eq!(body(1), body(3));
+        assert!(requests[4].starts_with("POST /agents/sessions/end HTTP"));
+        assert!(requests[4]
+            .to_ascii_lowercase()
+            .contains("hubu-session: ags_second"));
+    }
+}
+
+#[test]
+fn legacy_shared_agent_token_still_uses_explicit_accounts() {
+    // v0.3.0 generated tokens use the same prefix followed by a single UUID.
+    let legacy = "hubu_agent_00000000-0000-4000-8000-000000000001";
+    let config = BackendConfig::new(BackendOwner::Hubu, "http://127.0.0.1:1", legacy).unwrap();
+    assert!(BackendClient::new(config)
+        .unwrap()
+        .agent_connection
+        .is_none());
 }

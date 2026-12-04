@@ -6,7 +6,6 @@ use hubu_common::{
         identity::{
             AgentIdentity, AgentType, AgentVersion, CodeReference, ModelIdentity, RuntimeIdentity,
         },
-        session::AgentSession,
     },
 };
 
@@ -37,15 +36,13 @@ pub struct RegisterAgentRequest {
 
 /// Fully resolved registration output.
 ///
-/// A successful registration always returns an identity, version, account, and
-/// newly created session. Existing identity/version/account records may be
+/// A successful registration always returns an identity, version, and account. Existing identity/version/account records may be
 /// reused when their fingerprints and key fields match the request.
 #[derive(Debug)]
 pub struct RegisterAgentResponse {
     pub agent: AgentIdentity,
     pub version: AgentVersion,
     pub account: AgentAccount,
-    pub session: AgentSession,
     /// True when the submitted identity fingerprint resolved through the
     /// fingerprint alias table recorded by an owner rename.
     pub resolved_via_alias: bool,

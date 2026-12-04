@@ -45,7 +45,7 @@ by the individual agent IDs shown by `hubu agent list`. The
 
 ## Records and identifiers
 
-One successful registration resolves four records:
+One successful registration resolves three records:
 
 - `AgentIdentity` is the logical agent lineage, keyed by its identity
   fingerprint.
@@ -53,15 +53,21 @@ One successful registration resolves four records:
   lineage.
 - `AgentAccount` is the spending account used by policy, budgets, and spend
   requests.
-- `AgentSession` represents the current client connection or invocation
-  context.
 
-Every record has an internal UUID-backed ID and a public ID. APIs and CLI output
+Each registration record has an internal UUID-backed ID and a public ID. APIs and CLI output
 use public IDs such as `agt_...`, `agv_...`, `aga_...`, and `ags_...`; public
 IDs do not encode names, fingerprints, ownership, or model metadata.
 
-Registration is idempotent for identity, version, and account. Each successful
-registration creates a new session. The response's `identity_resolution` is
+Registration is idempotent for identity, version, and account. An active agent
+credential opens a spend session at MCP initialize with `POST /agents/sessions`. Direct HTTP clients
+can send `{}` or include `client_name` and `client_version`. The response
+includes `account_id` and `session_id`. Send the latter in the `Hubu-Session`
+header on `POST /spend`, `POST /spend/authorize`, and `POST /spend/void`.
+The credential supplies the account. To close a session, send
+`POST /agents/sessions/end` with its header. Sessions also expire after 24
+hours idle or when the owner revokes or rotates the credential.
+
+The registration response's `identity_resolution` is
 `created` for a new identity, `reused` when the identity fingerprint already
 belongs to the owner's agent, or `alias` when it resolved through an owner
 rename (see [Renaming an agent](#renaming-an-agent)).
@@ -224,8 +230,7 @@ duplicate names, the server refuses to start and names the conflicting
 fresh `HUBU_DB_PATH`.
 
 Matching identity and version content is reused: registering the same agent
-again returns the existing `agt_...`, `agv_...`, and `aga_...` records and a new
-`ags_...` session. Before HUB-250 the HTTP API rejected such a repeat with
+again returns the existing `agt_...`, `agv_...`, and `aga_...` records. Before HUB-250 the HTTP API rejected such a repeat with
 `agent is already registered for this owner`; it now reuses the records.
 Conflicting content is never silently merged or overwritten.
 
@@ -282,7 +287,7 @@ table before creating anything:
 | --- | --- |
 | Current name of a renamed agent | Same agent and account; identical version payloads reuse the same `agv_...`. `identity_resolution: "alias"`, no warning. |
 | A previous name of a renamed agent | Same agent and account, `identity_resolution: "alias"`, plus a `stale_agent_identity` warning naming the current name. No identity, name change, or revision is created. |
-| Fingerprint of a never-renamed agent | Same agent, version, and account (`identity_resolution: "reused"`), new session, no warning. |
+| Fingerprint of a never-renamed agent | Same agent, version, and account (`identity_resolution: "reused"`), no warning. |
 
 Clients should show the warning to the human and update their configured agent
 name. The registration guidance exposes these rules under
@@ -409,7 +414,6 @@ validate envelope
   -> resolve or create AgentIdentity
   -> resolve or create AgentVersion
   -> resolve or create AgentAccount
-  -> create AgentSession
   -> return public identifiers
 ```
 

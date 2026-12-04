@@ -36,7 +36,7 @@ struct OwnerActionSpec {
     kind: ActionKind,
 }
 
-pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
+pub(super) fn route(mut request: HttpRequest, state: &ServerState) -> HttpResponse {
     if is_public_route(&request) {
         // Public routes read no account data.
         return dispatch_route(request, state, &ReadScope::Owner);
@@ -126,8 +126,24 @@ pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
         );
         return owner_authority_required_response(&request);
     }
-    if let Some(response) = agent_credentials::spend_account_refusal(&request, &principal, state) {
-        return response;
+    if request.method == "POST" {
+        match request.path.as_str() {
+            "/agents/sessions" | "/agents/sessions/end" => {
+                let _dispatch = lock_dispatch(state);
+                return match agent_credentials::session_route(&request, &principal, state) {
+                    Ok(body) => HttpResponse { status: 200, body },
+                    Err(error) => handler_error_response(&request.method, &request.path, error),
+                };
+            }
+            "/spend" | "/spend/authorize" | "/spend/void" if class == CredentialClass::Agent => {
+                let _dispatch = lock_dispatch(state);
+                if let Err(error) = agent_credentials::bind_spend(&mut request, &principal, state) {
+                    return handler_error_response(&request.method, &request.path, error);
+                }
+                return dispatch_route_locked(request, state, &scope, None);
+            }
+            _ => {}
+        }
     }
     let client = match class {
         CredentialClass::Agent | CredentialClass::Registration => OwnerClient::Agent,

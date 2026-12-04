@@ -447,6 +447,8 @@ pub struct BackendClient {
     endpoint: Url,
     bearer_token: Secret,
     http: Client,
+    /// Present only for a Hubu backend configured with a per-agent credential.
+    agent_connection: Option<Arc<Mutex<hubu::AgentConnection>>>,
 }
 
 impl fmt::Debug for BackendClient {
@@ -475,9 +477,14 @@ impl BackendClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| ConfigError::InvalidEndpoint(config.owner))?;
+        use hubu_common::agent_credential::{parse_credential, CredentialKind};
+        let bound_account = config.owner == BackendOwner::Hubu
+            && parse_credential(config.bearer_token.expose())
+                .is_some_and(|credential| credential.kind == CredentialKind::Agent);
         Ok(Self {
             owner: config.owner,
             endpoint: config.endpoint,
+            agent_connection: bound_account.then(Default::default),
             bearer_token: config.bearer_token,
             http,
         })
@@ -723,7 +730,12 @@ impl Server {
             return Some(error_response(id, -32600, "Invalid Request"));
         }
         let response = match request.method.as_str() {
-            "initialize" => success_response(id, self.initialize_result()),
+            "initialize" => {
+                if let Some(client) = &self.backends.hubu {
+                    client.initialize_session(&request.params);
+                }
+                success_response(id, self.initialize_result())
+            }
             "ping" => success_response(id, json!({})),
             "tools/list" => success_response(id, json!({ "tools": self.list_tools() })),
             "tools/call" => self.call_tool(id, request.params),
@@ -1037,6 +1049,11 @@ impl Server {
 
     fn list_tools_for_snapshot(&self) -> Vec<Value> {
         let snapshot = self.snapshot();
+        let bound_account = self
+            .backends
+            .hubu
+            .as_ref()
+            .is_some_and(|c| c.agent_connection.is_some());
         let mut tools = vec![capability_tool()];
         tools.extend(hubu_feedback::tool_definitions());
         if self.operation_registry_available() {
@@ -1045,7 +1062,7 @@ impl Server {
                 tools.push(resume_operation::tool_definition());
             }
             if governed_execution::backend_availability(&snapshot).is_ok() {
-                tools.push(governed_execution::tool_definition());
+                tools.push(governed_execution::tool_definition(bound_account));
             }
             if let Ok(folders) = self.save_folders() {
                 if !folders.is_empty() && artifact_save::backend_availability(&snapshot).is_ok() {
@@ -1054,13 +1071,17 @@ impl Server {
             }
         }
         if tool_availability("hubu_show_policy", BackendOwner::Hubu, &snapshot).is_ok() {
-            tools.extend(hubu::tool_definitions().into_iter().filter(|tool| {
-                self.operation_registry_available()
-                    || !matches!(
-                        tool["name"].as_str(),
-                        Some("hubu_authorize_spend" | "hubu_submit_spend")
-                    )
-            }));
+            tools.extend(
+                hubu::tool_definitions(bound_account)
+                    .into_iter()
+                    .filter(|tool| {
+                        self.operation_registry_available()
+                            || !matches!(
+                                tool["name"].as_str(),
+                                Some("hubu_authorize_spend" | "hubu_submit_spend")
+                            )
+                    }),
+            );
         }
         tools.extend(gongbu::tool_definitions().into_iter().filter(|tool| {
             let name = tool["name"]
