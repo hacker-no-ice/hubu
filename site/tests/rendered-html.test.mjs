@@ -59,9 +59,9 @@ test("release notes lead from the landing page to one concise stable release and
   const hero = home.match(/<section class="hero[^"]*">[\s\S]*?<\/section>/)?.[0];
   assert.ok(header);
   assert.ok(hero);
-  assert.match(header, /class="header-version" href="\/releases\/v0\.3\.0" aria-label="Read Hubu v0\.3\.0 release notes and system card"/);
-  assert.match(header, /v0\.3\.0 <span aria-hidden="true">↗<\/span>/);
-  assert.match(header, /<a class="nl nrow" href="\/releases\/v0\.3\.0"><span class="nmeta"><em class="ntag latest">v0\.3\.0<\/em><time dateTime="2026-11-25">Nov 25, 2026<\/time>/i);
+  assert.match(header, /class="header-version" href="\/releases\/v0\.3\.1" aria-label="Read Hubu v0\.3\.1 release notes and system card"/);
+  assert.match(header, /v0\.3\.1 <span aria-hidden="true">↗<\/span>/);
+  assert.match(header, /<a class="nl nrow" href="\/releases\/v0\.3\.1"><span class="nmeta"><em class="ntag latest">v0\.3\.1<\/em><time dateTime="2026-12-04">Dec 4, 2026<\/time>/i);
   assert.doesNotMatch(header, /v0\.3\.0-rc\.1/);
   assert.doesNotMatch(header, /\/ docs/);
   assert.doesNotMatch(hero, /v0\.2\.[45]|v0\.3\.0|hero-version/);
