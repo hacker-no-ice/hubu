@@ -1,6 +1,6 @@
 [package]
 name = "hubu-feedback"
-version = "0.3.0"
+version = "0.3.1"
 description = "Offline, reviewable feedback preparation for Hubu clients"
 edition.workspace = true
 homepage.workspace = true
