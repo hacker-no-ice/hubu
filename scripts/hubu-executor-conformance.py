@@ -48,6 +48,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import fixture_agent
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CORPUS = ROOT / "fixtures" / "hubu-executor-conformance-v4.5.json"
 CORPUS_SCHEMA = "hubu-executor-conformance-v1"
@@ -258,12 +260,10 @@ class ManagedServer(Target):
             os.environ,
             HUBU_DB_PATH=str(self.directory / "hubu.sqlite3"),
             HUBU_AUTH_TOKEN=auth,
-            HUBU_AGENT_TOKEN_FILE=str(self.directory / "hubu.agent-token"),
-            HUBU_AGENT_TOKEN_FILE_GENERATED="1",
             HUBU_RECONCILIATION_TOKEN=reconciliation,
             HUBU_LEASE_CONFIG=str(lease),
         )
-        for name in ("HUBU_AUTH_TOKEN_FILE", "HUBU_AGENT_TOKEN", "HUBU_RECONCILIATION_TOKEN_FILE"):
+        for name in ("HUBU_AUTH_TOKEN_FILE", "HUBU_AGENT_TOKEN", "HUBU_AGENT_TOKEN_FILE", "HUBU_RECONCILIATION_TOKEN_FILE"):
             self.env.pop(name, None)
         self.process: subprocess.Popen | None = None
         self.starts = 0
@@ -575,15 +575,15 @@ class Runner:
 
     def provision_agent(self, scenario: dict[str, Any], context: Context) -> None:
         name = f"conformance-{scenario['id'].lower()}-{self.run_id}"
-        status, agent = http_request(
-            self.target.base_url,
-            "POST",
-            "/agents/register",
-            bearer=self.auth,
-            body={"name": name, "version": self.corpus["protocol_version"]},
+        self.agent_bearer = fixture_agent.mint()
+        agent = fixture_agent.provision(
+            self.target.base_url, self.auth,
+            {"name": name, "version": self.corpus["protocol_version"]}, self.agent_bearer,
         )
-        if status != 200:
-            raise ConformanceFailure(f"agent registration failed: {status} {agent}")
+        self.session_id = fixture_agent.post(
+            self.target.base_url, self.agent_bearer, "/agents/sessions",
+            {"client_name": "conformance", "client_version": "1"},
+        )["session_id"]
         status, budget = http_request(
             self.target.base_url,
             "POST",
@@ -676,15 +676,19 @@ class Runner:
         if actor == "executor":
             return self.executor.invoke(message)
         headers = {}
-        if actor == "human":
+        bearer = self.auth
+        if actor in ("agent", "router"):
+            bearer = self.agent_bearer
+            headers["Hubu-Session"] = self.session_id
+        elif actor == "human":
             headers[RECONCILIATION_HEADER] = self.reconciliation
-        elif actor not in ("agent", "observer", "router"):
+        elif actor != "observer":
             raise ConformanceFailure(f"unknown actor {actor!r}")
         return http_request(
             base_url,
             message["method"],
             message["path"],
-            bearer=self.auth,
+            bearer=bearer,
             body=message["body"],
             query=message["query"],
             headers=headers,

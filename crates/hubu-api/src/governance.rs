@@ -27,6 +27,9 @@ impl std::fmt::Debug for InvalidQueryRequest {
 }
 
 pub(super) fn reject_parsed_query(request: &HttpRequest, state: &ServerState) -> HttpResponse {
+    if let Some(response) = retired_shared_response(request, state) {
+        return response;
+    }
     if let Err(error) = authenticate_request(request, state) {
         return HttpResponse {
             status: 401,

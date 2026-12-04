@@ -1,7 +1,6 @@
 //! Per-agent credentials at the route layer (HUB-357, v0.3.1 spec section 5).
 //!
-//! A presented bearer resolves to a [`Principal`]: the owner, the shared
-//! v0.3.0 agent credential, one agent's own credential, or a registration
+//! A presented bearer resolves to a [`Principal`]: the owner, one agent's own credential, or a registration
 //! credential. The secret never reaches Hubu: a registration brings only a
 //! credential id and the SHA-256 verification hash of a secret the client
 //! minted, and the owner's confirmation activates it.
@@ -12,8 +11,7 @@
 //!   `agent_credential_revoked` on its next request.
 //! - A registration credential can read its registration context and submit a registration.
 //! - On the spend routes, an agent credential cannot name another account
-//!   (`agent_account_mismatch`), and the shared credential no longer works
-//!   for an account that has its own credential.
+//!   (`agent_account_mismatch`).
 //!
 //! Reads are scoped to the agent's account in `read_scope` (HUB-360).
 //! An active per-agent credential opens MCP sessions and binds every spend to its account.
@@ -36,23 +34,18 @@ const MAX_HARNESS_CHARS: usize = 64;
 #[derive(Clone, Debug)]
 pub(super) struct Principal {
     pub(super) class: CredentialClass,
-    /// Set when an agent presented its own credential. `None` with
-    /// [`CredentialClass::Agent`] means the shared v0.3.0 agent credential.
+    /// Set for every authenticated agent.
     pub(super) agent: Option<AgentCredential>,
     pub(super) registration: Option<RegistrationCredential>,
 }
 
 impl Principal {
-    pub(super) fn shared(class: CredentialClass) -> Self {
+    pub(super) fn owner() -> Self {
         Self {
-            class,
+            class: CredentialClass::Owner,
             agent: None,
             registration: None,
         }
-    }
-
-    pub(super) fn owner() -> Self {
-        Self::shared(CredentialClass::Owner)
     }
 }
 
@@ -91,6 +84,11 @@ impl CredentialRefusal {
                 "retry_guidance": { "action": self.action, "message": guidance(self.action) },
             }),
         }
+    }
+
+    pub(super) fn retired_shared() -> Self {
+        Self::new(401, "agent_credential_revoked", "ask_owner",
+            "the shared v0.3.0 agent credential is retired; run `hubu init <harness>`, start the MCP server, then run `hubu agent confirm --pending`")
     }
 
     fn pending() -> Self {
@@ -260,29 +258,10 @@ pub(super) fn bind_spend(
     principal: &Principal,
     state: &ServerState,
 ) -> Result<Option<String>> {
-    let Some(own) = &principal.agent else {
-        // HUB-413 retires the shared credential. Until then its callers must name
-        // a legacy account that has never been issued its own credential.
-        let body: Value = serde_json::from_str(&request.body)?;
-        if let Some(id) = body["account_id"].as_str() {
-            let account = state
-                .registration
-                .lock()
-                .map_err(|_| anyhow!("registration manager lock poisoned"))?
-                .account_for_pub_id(id)?;
-            if let Some(account) = account {
-                if let Some(credential) =
-                    lock_credentials(state)?.latest_for_agent(&account.agent_id)?
-                {
-                    return Err(match credential.status {
-                        AgentCredentialStatus::Pending => CredentialRefusal::pending(),
-                        _ => CredentialRefusal::account_mismatch("this account has its own agent credential; the shared agent credential cannot spend from it"),
-                    }.into());
-                }
-            }
-        }
-        return Ok(None);
-    };
+    let own = principal
+        .agent
+        .as_ref()
+        .ok_or_else(|| anyhow!("agent credential required"))?;
     let account = bound_account(own, state)?;
     let mut body: serde_json::Map<String, Value> = serde_json::from_str(&request.body)?;
     if let Some(requested) = body.get("account_id") {

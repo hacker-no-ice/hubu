@@ -18,6 +18,10 @@ else
   DEMO_DB_IS_TEMP=1
 fi
 
+export HUBU_AGENT_CREDENTIAL_FILE="${DEMO_DB}.demo-agent.token"
+export HUBU_AUTH_TOKEN_FILE="${DEMO_DB}.owner-token"
+unset HUBU_AUTH_TOKEN HUBU_AGENT_TOKEN HUBU_AGENT_TOKEN_FILE
+
 if [[ ! -t 1 || "${NO_COLOR:-}" != "" ]]; then
   BOLD=""
   DIM=""
@@ -47,7 +51,7 @@ cleanup() {
   fi
   rm -f "${SERVER_LOG}" "${POLICY_FILE}"
   if [[ "${DEMO_DB_IS_TEMP}" == "1" ]]; then
-    rm -f "${DEMO_DB}" "${DEMO_DB}-shm" "${DEMO_DB}-wal"
+    rm -f "${DEMO_DB}" "${DEMO_DB}-shm" "${DEMO_DB}-wal" "${HUBU_AGENT_CREDENTIAL_FILE}" "${HUBU_AUTH_TOKEN_FILE}"
   fi
 }
 trap cleanup EXIT
@@ -193,6 +197,8 @@ if [[ -z "${ACCOUNT_ID}" ]]; then
   say "${RED}Could not parse account_id from registration output.${RESET}" >&2
   exit 1
 fi
+hubu register agent --name codex-agent --version 1.0 --dry-run | \
+  python3 "${ROOT_DIR}/scripts/fixture_agent.py" "${DEMO_URL}" "${HUBU_AUTH_TOKEN_FILE}" "${HUBU_AGENT_CREDENTIAL_FILE}"
 note "captured public agent_id=${AGENT_ID}"
 note "captured public account_id=${ACCOUNT_ID}"
 pause_for_reading

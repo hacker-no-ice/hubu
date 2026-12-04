@@ -26,14 +26,16 @@ error code. Budget updates still ask for owner confirmation when run with
 `--yes`.
 
 Denying a spend and revoking a budget or spending target require the owner
-credential and take effect without a dialog. Ordinary reads, agent registration,
-and spend use the selected profile's agent credential. Owner-only reads such
-as budget version history use the owner credential without a dialog.
+credential and take effect without a dialog. Agent reads, watch and spend use the agent's own credential file.
+For a selected profile, the CLI finds the default Codex MCP entry that matches
+both its endpoint and its operation registry. For another role or a manual
+connection, set `HUBU_AGENT_CREDENTIAL_FILE` to that agent's private file.
+Gallery and artifact reads use the same selection. The CLI opens a session for
+each agent spend command and closes it after the request.
 
-For a manual connection with `--url`, set `HUBU_AGENT_TOKEN_FILE` (or
-`HUBU_AGENT_TOKEN`) for agent commands and `HUBU_AUTH_TOKEN_FILE` (or
-`HUBU_AUTH_TOKEN`) for owner commands. Manual connections still accept the
-owner bearer for agent routes when an agent credential was omitted. The old
+Owner-only reads such as budget version history use the owner credential.
+For manual owner commands use `HUBU_AUTH_TOKEN_FILE` or `HUBU_AUTH_TOKEN`.
+The old
 approval and reconciliation token options and environment variables are
 ignored with a deprecation warning in v0.3.0.
 
@@ -244,7 +246,7 @@ display is monochrome: segments differ by texture, and changed amounts and new
 or changed decision statuses are bold for one refresh. Ctrl-C exits. `--once` prints one snapshot;
 failed polls keep the last snapshot with `STALE · retrying` in the header.
 
-The default layout shows all agents and five recent decisions, trimmed to the
+The default layout shows the authenticated agent and five recent decisions, trimmed to the
 terminal height. `--compact` shows bars only. `--events N` accepts 1–10;
 `--agent NAME|ID` selects exactly one agent and filters the feed locally. A
 single-agent view expands the bar and shows consumed, frozen, and free amounts.

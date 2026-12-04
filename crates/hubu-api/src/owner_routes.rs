@@ -37,6 +37,9 @@ struct OwnerActionSpec {
 }
 
 pub(super) fn route(mut request: HttpRequest, state: &ServerState) -> HttpResponse {
+    if let Some(response) = retired_shared_response(&request, state) {
+        return response;
+    }
     if is_public_route(&request) {
         // Public routes read no account data.
         return dispatch_route(request, state, &ReadScope::Owner);

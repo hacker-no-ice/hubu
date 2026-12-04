@@ -884,6 +884,8 @@ impl HubuActivities for FaultingProductionHubu {
 struct Provisioned {
     agent_id: String,
     account_id: String,
+    bearer: String,
+    session: String,
 }
 
 struct HubuAdmin {
@@ -903,8 +905,8 @@ impl HubuAdmin {
         );
         assert!(string_at(&user, "user_id").starts_with("usr_"));
         let provisioned = [
-            self.register_agent("hub-140-agent-a"),
-            self.register_agent("hub-140-agent-b"),
+            self.register_agent("hub-140-agent-a", "a"),
+            self.register_agent("hub-140-agent-b", "b"),
         ];
         self.post("/policies", json!({"policy_yaml":POLICY}));
         for agent in &provisioned {
@@ -920,11 +922,30 @@ impl HubuAdmin {
         provisioned
     }
 
-    fn register_agent(&self, name: &str) -> Provisioned {
-        let registration = self.post("/agents/register", json!({"name":name,"version":"HUB-140"}));
+    fn register_agent(&self, name: &str, seed: &str) -> Provisioned {
+        use sha2::{Digest, Sha256};
+        let credential_id = seed.repeat(26);
+        let secret = seed.repeat(52);
+        let bearer = format!("hubu_agent_{credential_id}_{secret}");
+        let registration = self.post("/agents/register", json!({"name":name,"version":"HUB-140",
+            "agent_credential":{"credential_id":credential_id,"verification_hash":format!("sha256:{:x}", Sha256::digest(secret.as_bytes()))}}));
+        self.post(
+            "/agents/confirm",
+            json!({"agent_ids":[registration["agent_id"]]}),
+        );
+        let session = self.response(
+            self.client
+                .post(format!("{}/agents/sessions", self.base_url))
+                .bearer_auth(&bearer)
+                .json(&json!({"client_name":"e2e","client_version":"1"}))
+                .send()
+                .unwrap(),
+        );
         Provisioned {
             agent_id: string_at(&registration, "agent_id"),
             account_id: string_at(&registration, "account_id"),
+            session: string_at(&session, "session_id"),
+            bearer,
         }
     }
 
@@ -940,23 +961,28 @@ impl HubuAdmin {
 
     fn authorize(&self, provisioned: &Provisioned, operation_key: &str) -> Value {
         let task_id = format!("e2e-task:{operation_key}");
-        let response = self.post(
-            "/spend/authorize",
-            json!({
-                "operation_key":operation_key,
-                "account_id":provisioned.account_id,
-                "amount":format!("{}.{:02}",AUTHORIZED_MINOR/100,AUTHORIZED_MINOR%100),
-                "task_id":task_id,
-                "reason":"Deterministic Gongbu executor test",
-                "lease_profile":"default",
-                "execution_scope": {
-                    "schema_version":1,
-                    "provider":"provider:local:fixture",
-                    "executor":"executor:gongbu:image",
-                    "capability":"capability:image:generate",
-                    "billing_merchant":"merchant:local"
-                }
-            }),
+        let response = self.response(
+            self.client
+                .post(format!("{}/spend/authorize", self.base_url))
+                .bearer_auth(&provisioned.bearer)
+                .header("Hubu-Session", &provisioned.session)
+                .json(&json!({
+                    "operation_key":operation_key,
+                    "account_id":provisioned.account_id,
+                    "amount":format!("{}.{:02}",AUTHORIZED_MINOR/100,AUTHORIZED_MINOR%100),
+                    "task_id":task_id,
+                    "reason":"Deterministic Gongbu executor test",
+                    "lease_profile":"default",
+                    "execution_scope": {
+                        "schema_version":1,
+                        "provider":"provider:local:fixture",
+                        "executor":"executor:gongbu:image",
+                        "capability":"capability:image:generate",
+                        "billing_merchant":"merchant:local"
+                    }
+                }))
+                .send()
+                .unwrap(),
         );
         assert_eq!(response["decision"], "allow");
         assert_eq!(response["task_id"], task_id);
@@ -1033,11 +1059,8 @@ impl TestWorkspace {
             .env("HUBU_DB_PATH", directory.path().join("hubu.sqlite3"))
             .env("HUBU_AUTH_TOKEN", AUTH_TOKEN)
             .env_remove("HUBU_AGENT_TOKEN")
-            .env(
-                "HUBU_AGENT_TOKEN_FILE",
-                directory.path().join("hubu.agent-token"),
-            )
-            .env("HUBU_AGENT_TOKEN_FILE_GENERATED", "1")
+            .env_remove("HUBU_AGENT_TOKEN_FILE")
+            .current_dir(directory.path())
             .env("HUBU_RECONCILIATION_TOKEN", RECONCILIATION_TOKEN)
             .env("HUBU_LEASE_CONFIG", &lease_config)
             // Owner actions need owner presence (v0.3.0); never raise the

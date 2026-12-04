@@ -30,8 +30,9 @@ trap 'exit 143' TERM
 unset HUBU_AUTH_TOKEN HUBU_AGENT_TOKEN HUBU_APPROVAL_TOKEN HUBU_RECONCILIATION_TOKEN
 unset HUBU_APPROVAL_TOKEN_FILE HUBU_RECONCILIATION_TOKEN_FILE
 export HUBU_AUTH_TOKEN_FILE="${WORK_DIR}/hubu.auth-token"
-export HUBU_AGENT_TOKEN_FILE="${WORK_DIR}/hubu.agent-token"
-export HUBU_AUTH_TOKEN_FILE_GENERATED=1 HUBU_AGENT_TOKEN_FILE_GENERATED=1
+unset HUBU_AGENT_TOKEN_FILE
+export HUBU_AGENT_CREDENTIAL_FILE="${WORK_DIR}/core-flow-agent.token"
+export HUBU_AUTH_TOKEN_FILE_GENERATED=1
 
 # Owner actions in this flow use the scripted test provider.
 export HUBU_OWNER_PRESENCE_PROVIDER=fixture
@@ -144,6 +145,8 @@ REPEAT_AGENT_OUTPUT="$(hubu register agent --name core-flow-agent --version ci)"
 assert_contains "repeat agent registration" "${REPEAT_AGENT_OUTPUT}" "Agent already registered; reused existing records"
 [[ "$(extract_field "${REPEAT_AGENT_OUTPUT}" "agent_id")" == "${AGENT_ID}" ]] || fail "repeat registration returned a different agent_id"
 [[ "$(extract_field "${REPEAT_AGENT_OUTPUT}" "account_id")" == "${ACCOUNT_ID}" ]] || fail "repeat registration returned a different account_id"
+
+python3 "${ROOT_DIR}/scripts/fixture_agent.py" "${FLOW_URL}" "${HUBU_AUTH_TOKEN_FILE}"   "${HUBU_AGENT_CREDENTIAL_FILE}" <<<"${DRY_RUN_OUTPUT}"
 
 hubu policy new-template --path "${POLICY_FILE}" >/dev/null
 POLICY_VALIDATE_OUTPUT="$(hubu policy validate --path "${POLICY_FILE}")"

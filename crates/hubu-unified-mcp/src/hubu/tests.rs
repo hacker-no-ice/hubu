@@ -1474,14 +1474,3 @@ fn expired_session_reopens_and_retries_exactly_once_with_the_same_spend() {
             .contains("hubu-session: ags_second"));
     }
 }
-
-#[test]
-fn legacy_shared_agent_token_still_uses_explicit_accounts() {
-    // v0.3.0 generated tokens use the same prefix followed by a single UUID.
-    let legacy = "hubu_agent_00000000-0000-4000-8000-000000000001";
-    let config = BackendConfig::new(BackendOwner::Hubu, "http://127.0.0.1:1", legacy).unwrap();
-    assert!(BackendClient::new(config)
-        .unwrap()
-        .agent_connection
-        .is_none());
-}

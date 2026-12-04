@@ -158,7 +158,11 @@ hubu init codex --stack-profile "$profile"
 ```
 
 Re-running setup replaces the managed config block with the current settings.
-The MCP uses the Hubu agent credential. Use the admin portal or CLI for owner
+On its next launch the MCP registers its own credential. Run
+`hubu agent confirm --pending` to activate it. On upgrade, `hubu stack start`
+points older Codex entries at this setup command. The stack preserves a retired
+v0.3.0 credential file and reports it in `hubu stack doctor`. See the
+[v0.3.1 upgrade guide](operations/upgrading-to-v0.3.1.md). Use the admin portal or CLI for owner
 actions.
 
 Codex starts `hubu-unified-mcp` itself; the stack does not own that process.

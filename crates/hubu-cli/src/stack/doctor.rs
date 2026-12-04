@@ -505,38 +505,33 @@ fn inspect_profile_with(
             return report;
         }
     };
+    let retired = &credential_paths.hubu_agent;
+    if retired.exists() {
+        report.checks.push(check(CheckLayer::RuntimeReadiness, CheckStatus::Warning,
+            "shared_agent_credential_retired", "hubu", Some(retired.display().to_string()),
+            "this v0.3.0 agent credential is revoked; run `hubu init <harness>` and `hubu agent confirm --pending`"));
+    }
+    report_shared_credential_configs(
+        &crate::harness_setup::configs_naming_shared_credential(retired),
+        &mut report.checks,
+    );
     report_retired_capabilities(profile, &credentials, &mut report.checks);
     let configured_files = credentials.files.as_ref();
     let hubu_managed =
         stack.hubu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed);
-    let mut credential_fields = vec![
-        (
-            "hubu_auth",
-            "hubu",
-            "credentials.toml:files.hubu_auth",
-            credential_paths.hubu_auth.clone(),
-            hubu_managed
-                && configured_files
-                    .and_then(|files| files.hubu_auth.as_ref())
-                    .is_none(),
-            configured_files
+    let mut credential_fields = vec![(
+        "hubu_auth",
+        "hubu",
+        "credentials.toml:files.hubu_auth",
+        credential_paths.hubu_auth.clone(),
+        hubu_managed
+            && configured_files
                 .and_then(|files| files.hubu_auth.as_ref())
-                .is_some(),
-        ),
-        (
-            "hubu_agent",
-            "hubu",
-            "credentials.toml:files.hubu_agent",
-            credential_paths.hubu_agent.clone(),
-            hubu_managed
-                && configured_files
-                    .and_then(|files| files.hubu_agent.as_ref())
-                    .is_none(),
-            configured_files
-                .and_then(|files| files.hubu_agent.as_ref())
-                .is_some(),
-        ),
-    ];
+                .is_none(),
+        configured_files
+            .and_then(|files| files.hubu_auth.as_ref())
+            .is_some(),
+    )];
     if let Some(gongbu_caller) = credential_paths.gongbu_caller.clone() {
         credential_fields.push((
             "gongbu_caller",
@@ -725,7 +720,7 @@ fn inspect_profile_with(
             "codex_config_stale",
             "hubu-unified-mcp",
             None,
-            "the Hubu-managed Codex config uses retired credentials or settings; restart the stack or rerun `hubu init codex --stack-profile`",
+            "the Hubu-managed Codex config uses retired credentials or settings; run `hubu init codex` for this profile",
         )),
         Ok(false) => {}
         Err(_) => report.checks.push(check(
@@ -736,12 +731,6 @@ fn inspect_profile_with(
             None,
             "the default Codex configuration could not be checked",
         )),
-    }
-    if let Some(shared) = handoff.agent_token_file.as_deref() {
-        report_shared_credential_configs(
-            &crate::harness_setup::configs_naming_shared_credential(shared),
-            &mut report.checks,
-        );
     }
     report_operation_registry_path(&handoff.operation_state_path, &mut report.checks);
     report.checks.push(check(
@@ -1187,7 +1176,6 @@ fn validate_handoff(
     handoff.schema_version == 2
         && Some(&handoff.mcp_server) == binaries.get("hubu-unified-mcp")
         && Some(&handoff.hubu_token_file) == credentials.get("hubu_auth")
-        && handoff.agent_token_file.as_ref() == credentials.get("hubu_agent")
         && handoff.gongbu_token_file.as_ref() == credentials.get("gongbu_caller")
         && handoff.operation_state_path.is_absolute()
         && generation.ancestors().nth(3).is_some_and(|profile| {
@@ -1512,8 +1500,7 @@ fn probe_hubu(
 }
 
 /// Where the owner's agents stand on their own credentials (v0.3.1 spec 11):
-/// waiting for confirmation, or still without one and so on the shared v0.3.0
-/// credential. Warnings only; neither stops the stack.
+/// Pending and missing credentials are warnings so the owner can finish migration.
 fn report_agent_credentials(agents: &Value, checks: &mut Vec<DoctorCheck>) {
     let Some(agents) = agents.get("agents").and_then(Value::as_array) else {
         return;
@@ -1543,8 +1530,8 @@ fn report_agent_credentials(agents: &Value, checks: &mut Vec<DoctorCheck>) {
     }
     if missing > 0 {
         let who = match missing {
-            1 => "1 agent has no credential of its own and still relies".to_owned(),
-            n => format!("{n} agents have no credential of their own and still rely"),
+            1 => "1 agent has no credential of its own".to_owned(),
+            n => format!("{n} agents have no credential of their own"),
         };
         checks.push(check(
             CheckLayer::RuntimeReadiness,
@@ -1553,7 +1540,7 @@ fn report_agent_credentials(agents: &Value, checks: &mut Vec<DoctorCheck>) {
             "hubu",
             None,
             format!(
-                "{who} on the shared v0.3.0 agent credential; rerun `hubu init <harness>` for each so its MCP server registers its own on the next start, then confirm it"
+                "{who}; rerun `hubu init <harness>` for each so its MCP server registers its own on the next start, then confirm it"
             ),
         ));
     }
@@ -2832,7 +2819,7 @@ account = "gongbu-caller"
                 .iter()
                 .filter(|check| check.code == "managed_credential_pending")
                 .count(),
-            3
+            2
         );
         assert!(!managed_root.exists());
         assert!(report.checks.iter().all(|check| {
@@ -3403,14 +3390,18 @@ account = "gongbu-caller"
                 .count(),
             2
         );
+        assert!(report
+            .checks
+            .iter()
+            .any(|check| check.code == "shared_agent_credential_retired"));
         fs::remove_file(managed_hubu.join("approval")).unwrap();
         fs::remove_file(managed_hubu.join("agent")).unwrap();
         let degraded = inspect_profile_with(&profile, opaque_available, Some(&renderer));
-        assert_ne!(degraded.classification, ProfileClassification::RunningReady);
+        assert_eq!(degraded.classification, ProfileClassification::RunningReady);
         assert!(degraded
             .checks
             .iter()
-            .any(|check| check.code == "managed_credential_missing_while_running"));
+            .all(|check| check.code != "shared_agent_credential_retired"));
         hubu_server.join().unwrap();
         gongbu_server.join().unwrap();
     }

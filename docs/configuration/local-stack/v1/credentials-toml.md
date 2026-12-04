@@ -49,7 +49,6 @@ must supply a reference owned outside the managed bootstrap:
 ```toml
 [files]
 hubu_auth = "/absolute/path/to/hubu.auth-token"
-hubu_agent = "/absolute/path/to/hubu.agent-token"
 hubu_approval = "/absolute/path/to/hubu.approval-token"
 hubu_reconciliation = "/absolute/path/to/hubu.reconciliation-token"
 gongbu_caller = "/absolute/path/to/gongbu.caller-token"
@@ -76,12 +75,10 @@ out of profile resolution and uses manual environment/file credentials.
 
 ### `files.hubu_agent`
 
-Required when Hubu is external. This is the agent credential that
-`hubu init codex` hands to the unified MCP. It reaches only the agent
-allowlist (spend, status, and read routes); every other protected route
-answers HTTP 403 with `error_code: owner_authority_required`. It must be
-distinct from the owner credential. For a managed Hubu it is normally omitted
-and derived internally.
+Legacy v0.3.0 file reference. If the file exists, Hubu recognizes its value
+as revoked and stack doctor reports its path. A new profile omits this field.
+Each harness stores its own agent credential after `hubu init <harness>` and
+the first MCP start.
 
 ### `files.hubu_approval`
 

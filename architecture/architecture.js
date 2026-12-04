@@ -355,7 +355,7 @@ const components = {
       "The local server is a small TCP HTTP API. It authenticates protected local requests with a bearer token, owns the shared process state, exposes JSON routes, resolves public IDs, and leaves spend approval, payment, and claim state transitions to core app services.",
     responsibilities: [
       ["Bounded HTTP", "Strictly frames each request and caps header size, body size, and read time."],
-      ["Authentication", "Health and guidance are public. Other routes need an owner or agent bearer. ROUTE_ACCESS declares each route’s credential class. Strict gives agents the baseline allowlist. Owner actions such as approving spend and reconciliation require the server’s confirmation dialog."],
+      ["Authentication", "Health and guidance allow anonymous reads. Every route refuses the retired v0.3.0 agent bearer. Protected requests use an owner, per-agent or registration credential. ROUTE_ACCESS declares each route’s credential class. Strict gives agents the baseline allowlist. Owner actions such as approving spend and reconciliation require the server’s confirmation dialog."],
       ["Agent action permissions", "The console gear opens a dedicated Settings page showing the Strict allowlist and additional permissions for all agents. Adding budget lowering or appending a deny rule shows a warning. Each add or remove needs owner confirmation. The API checks the setting and revision, then records which setting authorized the write."],
       ["Executors are not humans", "Holding the bearer token never grants approval or reconciliation authority."],
       ["Thin transport", "Parses public IDs and checks ownership, then delegates to `SpendApprovalService`, `ExecutorClaimService`, and `BudgetManager`."],
@@ -728,7 +728,7 @@ const components = {
       ["Live-spend guardrails", "Live provider use requires an explicit spending maximum and acknowledgement."],
       ["Safe process control", "Only signals processes it started, after checking their recorded identity."],
       ["Credential handoff", "Starts Hubu first, hands credentials to Gongbu through a protected step, then starts Gongbu."],
-      ["Agent setup", "Writes the Codex MCP configuration with the Hubu agent credential and builds registration envelopes from server guidance."],
+      ["Agent setup", "Configures the harness with its registration credential and per-agent credential path. The first MCP start submits the verification hash for owner confirmation."],
       ["Acceptance canary", "One command verifies the full stack end to end without billable provider spend."],
       ["Admin web UI", "`hubu ui` serves a loopback-only browser UI behind a one-time login link. It relays allow-listed admin routes with the owner bearer. The UI waits while the Hubu server prompts for each owner action. Deny and revoke take effect without a prompt. In Decisions, the owner can review claim evidence and balances before confirming reconciliation. Provider revisions and secret reference names come from the active generation, and live targets come from Gongbu's catalog."],
       ["Read-only watch", "Polls owner-scoped GET /watch every second for current-version budget bars and the combined current decision feed with trusted providers, rules, reservations and exact settlement; no runtime telemetry or execution."],

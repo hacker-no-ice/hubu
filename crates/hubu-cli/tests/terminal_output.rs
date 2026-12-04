@@ -10,7 +10,17 @@ use std::{
 use tempfile::tempdir;
 
 fn run(hubu_home: &Path, args: &[&str]) -> Output {
+    let agent = hubu_home.join("terminal-agent.token");
+    fs::write(
+        &agent,
+        hubu_core::agent_credential::format_credential(
+            hubu_core::agent_credential::CredentialKind::Agent,
+            &[12; 48],
+        ),
+    )
+    .unwrap();
     Command::new(env!("CARGO_BIN_EXE_hubu"))
+        .env("HUBU_AGENT_CREDENTIAL_FILE", agent)
         .env("HUBU_HOME", hubu_home)
         .env_remove("NO_COLOR")
         .args(args)

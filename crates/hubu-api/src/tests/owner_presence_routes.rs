@@ -71,16 +71,17 @@ fn set_override(state: &ServerState, action: &str, enabled: bool) {
     assert_eq!(response.status, 200, "{}", response.body);
 }
 
-fn agent_post(state: &ServerState, path: &str, body: Value) -> HttpResponse {
+fn agent_post(state: &ServerState, token: &str, path: &str, body: Value) -> HttpResponse {
     route(
-        credential_request_with_body("POST", path, TEST_AGENT_TOKEN, body),
+        credential_request_with_body("POST", path, token, body),
         state,
     )
 }
 
 #[test]
 fn override_settings_are_strict_and_can_only_change_after_warned_owner_confirmation() {
-    let (path, state) = temp_state("override-settings");
+    let (path, state, agent) = state_with_agent("override-settings");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let initial = override_settings(&state);
     let strict = initial["strict_permissions"].as_array().unwrap();
     assert!(strict.contains(&json!("Register agents")));
@@ -94,6 +95,7 @@ fn override_settings_are_strict_and_can_only_change_after_warned_owner_confirmat
     let body = override_body("lower_budget", true);
     assert!(is_owner_authority_rejection(&agent_post(
         &state,
+        &token,
         OVERRIDES,
         body.clone()
     )));
@@ -163,6 +165,7 @@ fn override_settings_are_strict_and_can_only_change_after_warned_owner_confirmat
 #[test]
 fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
     let (path, state, agent) = state_with_agent("override-budget");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let budget_id = create_test_agent_budget(&state, &agent.agent_id, 1_000)
         .budget
         .budget_id;
@@ -171,6 +174,7 @@ fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
         |amount, revision| json!({ "amount_limit": amount, "expected_revision": revision });
     assert!(is_owner_authority_rejection(&agent_post(
         &state,
+        &token,
         &version_route,
         update("5.00", 1)
     )));
@@ -195,14 +199,14 @@ fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
         ),
         (OVERRIDES, override_body("add_deny_rule", false)),
     ] {
-        let rejected = agent_post(&state, route, body);
+        let rejected = agent_post(&state, &token, route, body);
         assert!(
             is_owner_authority_rejection(&rejected),
             "{route}: {}",
             rejected.body
         );
     }
-    let lowered = agent_post(&state, &version_route, update("5.00", 1));
+    let lowered = agent_post(&state, &token, &version_route, update("5.00", 1));
     assert_eq!(lowered.status, 200, "{}", lowered.body);
     assert_eq!(
         lowered.body["current_budget"]["amount_limit"]["display"],
@@ -211,6 +215,7 @@ fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
     for (amount, revision) in [("2.00", 1), ("7.00", 2)] {
         assert!(is_owner_authority_rejection(&agent_post(
             &state,
+            &token,
             &version_route,
             update(amount, revision)
         )));
@@ -226,6 +231,7 @@ fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
     set_override(&state, "lower_budget", false);
     assert!(is_owner_authority_rejection(&agent_post(
         &state,
+        &token,
         &version_route,
         update("4.00", 2)
     )));
@@ -237,6 +243,7 @@ fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
 #[test]
 fn deny_rule_override_preserves_the_current_policy_and_assignment() {
     let (path, state, agent) = state_with_agent("override-policy");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let original = "id: demo\nversion: v1\ndefault_effect: needs_approval\nrules: []";
     let with_deny = "id: demo\nversion: v1\ndefault_effect: needs_approval\nrules:
   - id: block_fixture
@@ -257,6 +264,7 @@ fn deny_rule_override_preserves_the_current_policy_and_assignment() {
     };
     assert!(is_owner_authority_rejection(&agent_post(
         &state,
+        &token,
         "/policies",
         revision(with_deny)
     )));
@@ -275,17 +283,19 @@ fn deny_rule_override_preserves_the_current_policy_and_assignment() {
     ] {
         assert!(is_owner_authority_rejection(&agent_post(
             &state,
+            &token,
             "/policies",
             rejected
         )));
     }
-    let tightened = agent_post(&state, "/policies", revision(with_deny));
+    let tightened = agent_post(&state, &token, "/policies", revision(with_deny));
     assert_eq!(tightened.status, 200, "{}", tightened.body);
     assert_eq!(tightened.body["revision"], 2);
     assert_eq!(tightened.body["policy_id"], applied.body["policy_id"]);
     assert_eq!(tightened.body["assignment_changed"], false);
     let rejected = agent_post(
         &state,
+        &token,
         "/policies",
         json!({
             "policy_yaml": original,
@@ -438,17 +448,15 @@ fn each_owner_action_prompts_once_and_confirmation_does_not_carry_over() {
 /// without prompting the owner.
 #[test]
 fn window_routes_are_gone_and_unknown_routes_never_prompt() {
-    let (path, state) = temp_state("presence-no-window-routes");
+    let (path, state, agent) = state_with_agent("presence-no-window-routes");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     fixture(&state, "confirm");
     for path_ in ["/owner/unlock", "/owner/lock", "/budgets/raise"] {
         let response = route(authenticated_json_request(path_, json!({})), &state);
         assert_eq!(response.status, 404, "{path_}: {}", response.body);
     }
     assert!(records(&state).is_empty());
-    let status = route(
-        credential_request("GET", "/owner/presence", TEST_AGENT_TOKEN),
-        &state,
-    );
+    let status = route(credential_request("GET", "/owner/presence", &token), &state);
     assert_eq!(status.status, 200);
     assert!(status.body.get("window").is_none());
     std::fs::remove_file(path).ok();
@@ -499,11 +507,11 @@ fn owner_deny_of_a_spend_is_tightening() {
     std::fs::remove_file(path).ok();
 }
 
-fn prompt_request(id: &str) -> HttpRequest {
+fn prompt_request(token: &str, id: &str) -> HttpRequest {
     credential_request_with_body(
         "POST",
         "/spend/approval/prompt",
-        TEST_AGENT_TOKEN,
+        token,
         json!({ "approval_request_id": id }),
     )
 }
@@ -513,7 +521,7 @@ fn approval_status(state: &ServerState, id: &str) -> String {
         credential_request(
             "GET",
             &format!("/spend/approval?approval_request_id={id}"),
-            TEST_AGENT_TOKEN,
+            TEST_AUTH_TOKEN,
         ),
         state,
     );
@@ -522,12 +530,13 @@ fn approval_status(state: &ServerState, id: &str) -> String {
 
 #[test]
 fn agent_raised_approval_confirm_approves() {
-    let (path, state, _agent, pending) = setup_pending_approval("presence-agent-confirm");
+    let (path, state, agent, pending) = setup_pending_approval("presence-agent-confirm");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let id = pending.body["approval"]["approval_request_id"]
         .as_str()
         .unwrap();
     fixture(&state, "confirm");
-    let approved = route(prompt_request(id), &state);
+    let approved = route(prompt_request(&token, id), &state);
     assert_eq!(approved.status, 200, "{}", approved.body);
     assert_eq!(approved.body["approval_status"], "approved");
     assert!(approved.body["auth_token_id"].is_string());
@@ -536,7 +545,7 @@ fn agent_raised_approval_confirm_approves() {
     assert_eq!(records[0]["client"], "agent");
     assert_eq!(records[0]["outcome"], "confirmed");
     // Prompting a resolved request is refused without a dialog.
-    let again = route(prompt_request(id), &state);
+    let again = route(prompt_request(&token, id), &state);
     assert_eq!(again.status, 409);
     assert_eq!(again.body["error_code"], APPROVAL_NOT_PENDING_ERROR_CODE);
     std::fs::remove_file(path).ok();
@@ -544,26 +553,27 @@ fn agent_raised_approval_confirm_approves() {
 
 #[test]
 fn agent_raised_approval_deny_closes_and_timeout_stays_pending() {
-    let (path, state, _agent, pending) = setup_pending_approval("presence-agent-deny");
+    let (path, state, agent, pending) = setup_pending_approval("presence-agent-deny");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let id = pending.body["approval"]["approval_request_id"]
         .as_str()
         .unwrap();
     fixture(&state, "timeout,unavailable,deny");
-    let timed_out = route(prompt_request(id), &state);
+    let timed_out = route(prompt_request(&token, id), &state);
     assert_eq!(timed_out.status, 403);
     assert_eq!(timed_out.body["error_code"], "owner_presence_timeout");
     assert_eq!(timed_out.body["approval_status"], "pending");
     assert_eq!(approval_status(&state, id), "pending");
 
-    let unavailable = route(prompt_request(id), &state);
+    let unavailable = route(prompt_request(&token, id), &state);
     assert_eq!(unavailable.body["error_code"], "owner_presence_unavailable");
     assert_eq!(approval_status(&state, id), "pending");
 
-    let denied = route(prompt_request(id), &state);
+    let denied = route(prompt_request(&token, id), &state);
     assert_eq!(denied.body["error_code"], "owner_presence_denied");
     assert_eq!(denied.body["approval_status"], "denied");
     assert_eq!(approval_status(&state, id), "denied");
-    let closed = route(prompt_request(id), &state);
+    let closed = route(prompt_request(&token, id), &state);
     assert_eq!(closed.body["error_code"], APPROVAL_NOT_PENDING_ERROR_CODE);
     std::fs::remove_file(path).ok();
 }
@@ -704,6 +714,7 @@ fn unknown_targets_are_rejected_without_a_prompt() {
 #[test]
 fn agent_raised_approval_reports_the_stored_status_when_resolution_fails() {
     let (path, state, agent, pending) = setup_pending_approval("presence-agent-fail");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let id = pending.body["approval"]["approval_request_id"]
         .as_str()
         .unwrap();
@@ -718,7 +729,7 @@ fn agent_raised_approval_reports_the_stored_status_when_resolution_fails() {
         }
     }
     fixture(&state, "confirm");
-    let response = route(prompt_request(id), &state);
+    let response = route(prompt_request(&token, id), &state);
     assert_eq!(response.status, 400, "{}", response.body);
     assert_eq!(response.body["approval_status"], "pending");
     assert_eq!(approval_status(&state, id), "pending");
@@ -867,13 +878,18 @@ fn tightening_does_not_run_when_its_record_cannot_be_written() {
 /// approval prompts too.
 #[test]
 fn agent_raised_approval_honours_no_prompt() {
-    let (path, state, _agent, pending) = setup_pending_approval("presence-agent-no-prompt");
+    let (path, state, agent, pending) = setup_pending_approval("presence-agent-no-prompt");
+    let token = credential_routes::active_token(&state, &agent.account_id);
     let id = pending.body["approval"]["approval_request_id"]
         .as_str()
         .unwrap();
     fixture(&state, "confirm");
     let response = route(
-        with_header(prompt_request(id), owner_presence::NO_PROMPT_HEADER, "1"),
+        with_header(
+            prompt_request(&token, id),
+            owner_presence::NO_PROMPT_HEADER,
+            "1",
+        ),
         &state,
     );
     assert_eq!(response.status, 403, "{}", response.body);

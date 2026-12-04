@@ -30,10 +30,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import fixture_agent
+
 NORMAL_BEARER = "hubu_standalone_normal_bearer"
 RECONCILIATION_TOKEN = "hubu_standalone_human_reconciliation"
 APPROVAL_TOKEN = "hubu_standalone_human_approval"
-AGENT_BEARER = "hubu_standalone_agent_bearer"
+AGENT_BEARER = fixture_agent.mint()
 LEASE_CONFIG = (
     "authorization_ttl_seconds: 3\n"
     "default_lease_profile: default\n"
@@ -140,7 +142,6 @@ class HubuServer:
             os.environ,
             HUBU_DB_PATH=str(root / "hubu.sqlite3"),
             HUBU_AUTH_TOKEN=NORMAL_BEARER,
-            HUBU_AGENT_TOKEN=AGENT_BEARER,
             HUBU_RECONCILIATION_TOKEN=RECONCILIATION_TOKEN,
             HUBU_APPROVAL_TOKEN=APPROVAL_TOKEN,
             HUBU_LEASE_CONFIG=str(lease),
@@ -301,8 +302,7 @@ class ExternalExecutor:
 def provision(hubu: HubuServer) -> dict:
     status, _ = http(hubu.base, "POST", "/init", {"username": "standalone", "display_name": "Standalone Qualification", "email": "standalone@example.invalid"})
     check(status == 200, "owner provisioning failed")
-    status, agent = http(hubu.base, "POST", "/agents/register", {"name": "standalone-agent", "version": "hub-206"})
-    check(status == 200, f"agent registration failed: {agent}")
+    agent = fixture_agent.provision(hubu.base, NORMAL_BEARER, {"name": "standalone-agent", "version": "hub-206"}, AGENT_BEARER)
     status, body = http(hubu.base, "POST", "/policies", {"policy_yaml": POLICY})
     check(status == 200, f"policy failed: {body}")
     status, budget = http(hubu.base, "POST", "/budgets", {"agent_id": agent["agent_id"], "amount": "50.00", "ending_before": "2999-01-01T00:00:00Z"})

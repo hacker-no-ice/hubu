@@ -28,6 +28,38 @@ fn mint(kind: CredentialKind, seed: u8) -> Minted {
     }
 }
 
+/// Seed an active credential without adding owner-presence records to a test's history.
+pub(super) fn active_token(state: &ServerState, account_id: &str) -> String {
+    use hubu_core::agent_credential::NewAgentCredential;
+    let account = state
+        .registration
+        .lock()
+        .unwrap()
+        .account_for_pub_id(account_id)
+        .unwrap()
+        .unwrap();
+    let agent = mint(CredentialKind::Agent, 91);
+    let now = Utc::now();
+    let mut manager = state.agent_credentials.lock().unwrap();
+    manager
+        .record_pending(
+            NewAgentCredential {
+                credential_id: agent.credential_id,
+                verification_hash: agent.verification_hash,
+                owner_user_id: account.owner_user_id.clone(),
+                agent_id: account.agent_id.clone(),
+                account_id: account.id,
+                harness: Some("codex".into()),
+            },
+            now,
+        )
+        .unwrap();
+    manager
+        .confirm(&account.owner_user_id, &[account.agent_id], now)
+        .unwrap();
+    agent.token
+}
+
 pub(super) fn temp_state(label: &str) -> (std::path::PathBuf, ServerState) {
     let path = std::env::temp_dir().join(format!("hubu-api-{label}-{}.sqlite", UserId::new()));
     let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
@@ -166,10 +198,6 @@ fn pending_agent_is_refused_until_the_owner_confirms() {
         assert_eq!(response.body["retry_guidance"]["action"], "wait_for_owner");
         assert!(response.body["error"].as_str().unwrap().contains("owner"));
     }
-    // The shared v0.3.0 credential cannot spend for it either.
-    let shared = authorize(&state, TEST_AGENT_TOKEN, account_id);
-    assert_eq!(error_code(&shared), "agent_pending_owner_confirmation");
-
     let agents = get(&state, "/agents", TEST_AUTH_TOKEN);
     assert_eq!(agents.body["agents"][0]["credential_status"], "pending");
 
@@ -214,12 +242,6 @@ fn an_agent_spends_only_from_its_own_account() {
     let own = authorize(&state, &agent.token, &own_account);
     assert_eq!(error_code(&own), "agent_session_required");
 
-    // No other credential works for its account.
-    let shared = authorize(&state, TEST_AGENT_TOKEN, &own_account);
-    assert_eq!(error_code(&shared), "agent_account_mismatch");
-    // An agent without its own credential keeps the shared credential.
-    let legacy = authorize(&state, TEST_AGENT_TOKEN, &other.account_id);
-    assert_ne!(error_code(&legacy), "agent_account_mismatch");
     std::fs::remove_file(path).ok();
 }
 
@@ -243,14 +265,6 @@ fn a_revoked_credential_is_refused_on_the_next_request() {
     let refused = get(&state, "/budgets", &agent.token);
     assert_eq!(refused.status, 401);
     assert_eq!(error_code(&refused), "agent_credential_revoked");
-    // The account still refuses the shared credential.
-    let shared = authorize(
-        &state,
-        TEST_AGENT_TOKEN,
-        registered["account_id"].as_str().unwrap(),
-    );
-    assert_eq!(error_code(&shared), "agent_account_mismatch");
-
     // Rotate needs an active credential, so a revoked agent comes back by
     // registering again: a pending credential on the same agent, confirmed
     // by the owner.
@@ -379,7 +393,8 @@ fn owner_profile_and_registration_context_have_separate_access() {
         );
     }
     for route_path in ["/user", "/registration/owner"] {
-        for token in [TEST_AGENT_TOKEN, &agent.token] {
+        {
+            let token = &agent.token;
             let refused = get(&state, route_path, token);
             assert!(
                 is_owner_authority_rejection(&refused),
@@ -471,13 +486,6 @@ fn confirm_names_the_agent_and_needs_the_owner() {
     let (agent, registered) = pending_agent(&state, "design", 12);
     let agent_id = registered["agent_id"].as_str().unwrap();
     // An agent credential cannot confirm anything.
-    let by_shared = post(
-        &state,
-        "/agents/confirm",
-        TEST_AGENT_TOKEN,
-        json!({ "agent_ids": [agent_id] }),
-    );
-    assert_eq!(error_code(&by_shared), OWNER_AUTHORITY_REQUIRED_ERROR_CODE);
     let by_pending = post(
         &state,
         "/agents/confirm",
@@ -527,11 +535,11 @@ fn confirm_names_the_agent_and_needs_the_owner() {
 #[test]
 fn confirming_an_agent_from_before_v0_3_1_records_a_migration() {
     let (path, state) = temp_state("cred-migrate");
-    // A v0.3.0 Codex agent, registered with the shared agent credential.
+    // A v0.3.0 Codex agent, created before it had a credential.
     let legacy = post(
         &state,
         "/agents/register",
-        TEST_AGENT_TOKEN,
+        TEST_AUTH_TOKEN,
         json!({ "name": "codex", "version": "v1" }),
     );
     assert_eq!(legacy.status, 200, "{:?}", legacy.body);

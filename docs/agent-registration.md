@@ -361,9 +361,8 @@ Rules:
   `agent_credential_revoked`. Budget, ledger and ids stay.
 - On `POST /spend/authorize`, `/spend` and `/spend/void`, an agent credential
   that names another account is refused with `agent_account_mismatch` before
-  anything is reserved. The shared v0.3.0 agent credential no longer works for
-  an account that has a credential of its own; agents without one keep it until
-  the migration retires it.
+  anything is reserved. Every agent spend requires the credential and an open
+  session for that account.
 - `GET /agents` and the registration response report `credential_status`:
   `pending`, `active`, `revoked` or `expired`.
   `GET /agents` also reports `configured_role` when the agent registered with
@@ -376,15 +375,15 @@ Rules:
   only the policy that applies to it: its override, else the default. An id
   from another account gets exactly the response of an id that does not exist,
   and `POST /spend/approval/prompt` accepts only its own requests. The owner
-  and the shared v0.3.0 agent credential keep the owner's whole view.
+  retains the whole view.
 
 Hubu stores the verification hash in `agent_credentials` and
 `registration_credentials`, never a credential value.
 
 ### Moving existing agents off the shared credential
 
-An agent registered before v0.3.1 has no credential of its own and still uses
-the shared v0.3.0 agent credential. To move it:
+At upgrade, every route refuses the old bearer with `agent_credential_revoked`.
+An existing agent needs its own credential before it can resume.
 
 1. Rerun `hubu init <harness>` for it (`hubu init codex` for the role-less Codex
    agent). Its next MCP start registers a credential under the same identity,
@@ -400,7 +399,8 @@ the shared v0.3.0 agent credential. To move it:
 expired (`agent_credentials_not_active`), and harness configs that still point
 an MCP server at the shared credential file (`shared_agent_credential_configured`).
 It passes `agent_credentials_active` only when every agent's credential is active.
-Retiring the shared credential itself follows the session binding work.
+An existing shared credential file is preserved and reported as
+`shared_agent_credential_retired`. See the [v0.3.1 upgrade guide](operations/upgrading-to-v0.3.1.md).
 
 
 ## Persistence flow

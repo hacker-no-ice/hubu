@@ -52,23 +52,19 @@ fn run() -> anyhow::Result<()> {
             }
             std::env::set_var("HUBU_DB_PATH", &config.database_path);
             std::env::set_var("HUBU_AUTH_TOKEN_FILE", &config.auth_token_file);
-            let (agent_token_file, agent_token_file_generated) = config.agent_token_destination();
+            let agent_token_file = config.retired_agent_token_path();
             std::env::set_var("HUBU_AGENT_TOKEN_FILE", &agent_token_file);
             if config.approval_token_file.is_some() || config.reconciliation_token_file.is_some() {
                 eprintln!("Approval and reconciliation capability paths in the launch configuration are obsolete and ignored.");
             }
-            for (generated, name) in [
-                (
-                    config.auth_token_file_generated,
-                    hubu_api::launch_config::AUTH_TOKEN_FILE_GENERATED_ENV,
-                ),
-                (
-                    agent_token_file_generated,
-                    hubu_api::launch_config::AGENT_TOKEN_FILE_GENERATED_ENV,
-                ),
-            ] {
-                std::env::set_var(name, if generated { "1" } else { "0" });
-            }
+            std::env::set_var(
+                hubu_api::launch_config::AUTH_TOKEN_FILE_GENERATED_ENV,
+                if config.auth_token_file_generated {
+                    "1"
+                } else {
+                    "0"
+                },
+            );
             if let Some(path) = &config.log_file {
                 std::env::set_var("HUBU_LOG_FILE", path);
                 std::env::set_var("HUBU_LOG_STDERR", "0");

@@ -1,7 +1,6 @@
 //! Scoped reads for an agent's own credential (HUB-360, v0.3.1 spec section
 //! 8). Two confirmed agents each have a budget, a wallet payment and a pending
-//! approval; the agent reads only its own, and the owner and the shared v0.3.0
-//! agent credential keep the whole view.
+//! approval. The owner sees both accounts.
 use super::credential_routes::{
     confirm, get, open_session, pending_agent, post, session_post, temp_state,
 };
@@ -220,33 +219,31 @@ fn an_agent_reads_only_its_own_account() {
         "history cursor does not match query"
     );
 
-    // The owner and the shared v0.3.0 agent credential keep the whole view.
-    for token in [TEST_AUTH_TOKEN, TEST_AGENT_TOKEN] {
-        for (path, own, other) in [
-            ("/budgets", &f.a.budget_id, &f.b.budget_id),
-            ("/ledger", &f.a.transaction_id, &f.b.transaction_id),
-            (
-                "/ledger/transactions",
-                &f.a.transaction_id,
-                &f.b.transaction_id,
-            ),
-            ("/ledger/summary", &f.a.agent_id, &f.b.agent_id),
-            (
-                "/spend/authorizations",
-                &f.a.authorization_id,
-                &f.b.authorization_id,
-            ),
-            ("/watch", &f.a.agent_id, &f.b.agent_id),
-            ("/agents", &f.a.agent_id, &f.b.agent_id),
-            ("/agents?all=true", &f.a.agent_id, &f.b.agent_id),
-            ("/policies", &f.default_policy_id, &f.b_policy_id),
-        ] {
-            let body = ok(&f.state, path, token).to_string();
-            assert!(
-                body.contains(own.as_str()) && body.contains(other.as_str()),
-                "GET {path} must show both agents to {token}: {body}"
-            );
-        }
+    // The owner keeps the whole view.
+    for (path, own, other) in [
+        ("/budgets", &f.a.budget_id, &f.b.budget_id),
+        ("/ledger", &f.a.transaction_id, &f.b.transaction_id),
+        (
+            "/ledger/transactions",
+            &f.a.transaction_id,
+            &f.b.transaction_id,
+        ),
+        ("/ledger/summary", &f.a.agent_id, &f.b.agent_id),
+        (
+            "/spend/authorizations",
+            &f.a.authorization_id,
+            &f.b.authorization_id,
+        ),
+        ("/watch", &f.a.agent_id, &f.b.agent_id),
+        ("/agents", &f.a.agent_id, &f.b.agent_id),
+        ("/agents?all=true", &f.a.agent_id, &f.b.agent_id),
+        ("/policies", &f.default_policy_id, &f.b_policy_id),
+    ] {
+        let body = ok(&f.state, path, TEST_AUTH_TOKEN).to_string();
+        assert!(
+            body.contains(own.as_str()) && body.contains(other.as_str()),
+            "GET {path} must show both agents to the owner: {body}"
+        );
     }
     std::fs::remove_file(&f.path).ok();
 }

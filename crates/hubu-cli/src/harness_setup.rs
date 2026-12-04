@@ -56,6 +56,17 @@ pub(super) fn agent_credential_file(
         .join(AGENT_CREDENTIAL_FILE_NAME))
 }
 
+/// Named roles configured by init keep their operation registry next to agent.token.
+pub(crate) fn named_role_registry(credential_file: &Path) -> Option<PathBuf> {
+    let dir = credential_file.parent()?;
+    let role = dir.file_name()?.to_str()?.strip_prefix("hubu-")?;
+    let harness_files = dir.parent()?.parent()?;
+    (credential_file.file_name()? == AGENT_CREDENTIAL_FILE_NAME
+        && harness_files.file_name()? == "hubu"
+        && valid_registration_slug(role))
+    .then(|| dir.join("operations.sqlite3"))
+}
+
 fn option(args: &mut Vec<String>, key: &str) -> Result<Option<String>> {
     args.iter()
         .position(|arg| arg == key)
@@ -162,7 +173,10 @@ pub(super) fn configure(client: &CliContext, harness: &str, mut args: Vec<String
             .target
             .set(ClientTarget {
                 base_url: endpoint.clone(),
-                credentials: CredentialSources::ActiveProfile { auth, agent: None },
+                credentials: CredentialSources::ActiveProfile {
+                    auth,
+                    operation_state: None,
+                },
             })
             .expect("fresh target");
     }
