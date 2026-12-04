@@ -26,14 +26,14 @@ error code. Budget updates still ask for owner confirmation when run with
 `--yes`.
 
 Denying a spend and revoking a budget or spending target require the owner
-credential and take effect without a dialog. Agent reads, watch and spend use the agent's own credential file.
+credential and take effect without a dialog. Agent reads, plain `hubu watch` and spend use the agent's own credential file.
 For a selected profile, the CLI finds the default Codex MCP entry that matches
 both its endpoint and its operation registry. For another role or a manual
 connection, set `HUBU_AGENT_CREDENTIAL_FILE` to that agent's private file.
 Gallery and artifact reads use the same selection. The CLI opens a session for
 each agent spend command and closes it after the request.
 
-Owner-only reads such as budget version history use the owner credential.
+Budget version history and `hubu watch --owner` use the owner credential.
 For manual owner commands use `HUBU_AUTH_TOKEN_FILE` or `HUBU_AUTH_TOKEN`.
 The old
 approval and reconciliation token options and environment variables are
@@ -236,17 +236,23 @@ page with `--limit` and `--cursor`. `hubu spend authorizations` lists authorizat
 hubu watch
 hubu watch --compact
 hubu watch --events 10
-hubu watch --agent image-agent
+hubu watch --owner
+hubu watch --owner --agent image-agent
 hubu watch --once --currency USD
 ```
 
-`watch` reads the selected profile's authenticated endpoint about once per
-second. Bars show consumed (`█`), frozen (`▓`), and free (`░`) capacity. The
+Plain `hubu watch` uses the agent credential and shows that agent's budgets and
+decisions. Use `hubu watch --owner` to see all of the owner's agents and their
+decisions. It uses the selected target's owner credential even when
+`HUBU_AGENT_CREDENTIAL_FILE` is set. A missing or rejected credential stops
+watch in the selected mode.
+
+The display refreshes about once per second. Bars show consumed (`█`), frozen (`▓`), and free (`░`) capacity. The
 display is monochrome: segments differ by texture, and changed amounts and new
 or changed decision statuses are bold for one refresh. Ctrl-C exits. `--once` prints one snapshot;
-failed polls keep the last snapshot with `STALE · retrying` in the header.
+transient poll failures keep the last snapshot with `STALE · retrying` in the header.
 
-The default layout shows the authenticated agent and five recent decisions, trimmed to the
+The default layout shows budget bars and five recent decisions, trimmed to the
 terminal height. `--compact` shows bars only. `--events N` accepts 1–10;
 `--agent NAME|ID` selects exactly one agent and filters the feed locally. A
 single-agent view expands the bar and shows consumed, frozen, and free amounts.
@@ -275,11 +281,11 @@ appears, or `budget` for capacity denials and `default` when no rule matched.
 No runtime telemetry, provider calls, approval actions, or process control are
 included.
 
-The authenticated `GET /watch?currency=usd` endpoint returns `hubu-watch-v1`, an
-owner-scoped consistent budget/version/decision/hold/receipt snapshot. Rows
+The authenticated `GET /watch?currency=usd` endpoint returns `hubu-watch-v1`, a
+credential-scoped consistent budget/version/decision/hold/receipt snapshot. Rows
 include the exact `limit` money object from the
 current selected budget version; `recent_events`
-is newest first and capped at ten across the owner's agents in that currency.
+is newest first and capped at ten across the accounts visible to the credential in that currency.
 Denied decisions are included while authorization-history discovery retains
 its existing behavior. Raw reasons, operation keys, authorization tokens,
 provider references, pricing evidence, and artifacts are excluded.

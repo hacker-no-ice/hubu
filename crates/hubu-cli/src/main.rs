@@ -3155,7 +3155,7 @@ fn request_json_status(
     let target = client.target()?;
     let token = match mode {
         RequestMode::Public => None,
-        RequestMode::Agent => target.agent_token()?,
+        RequestMode::Agent => Some(target.agent_token()?),
         RequestMode::RegistrationContext => target.registration_context_token()?,
         _ => target.owner_token()?,
     };
@@ -3447,12 +3447,12 @@ impl ClientTarget {
             return Ok(Some(token));
         }
         if env::var_os(AGENT_CREDENTIAL_FILE_ENV).is_some() {
-            return self.agent_token();
+            return self.agent_token().map(Some);
         }
         legacy_auth_token()
     }
 
-    fn agent_token(&self) -> Result<Option<String>> {
+    fn agent_token(&self) -> Result<String> {
         let operation_state = match &self.credentials {
             CredentialSources::ActiveProfile {
                 operation_state, ..
@@ -3460,7 +3460,7 @@ impl ClientTarget {
             CredentialSources::Legacy => None,
         };
         let path = agent_credential_path(&self.base_url, operation_state)?;
-        read_agent_credential(&path).map(Some)
+        read_agent_credential(&path)
     }
 }
 
@@ -3698,7 +3698,7 @@ Commands:
   budget     Create, review, update, and list agent budgets
   spend      Test spend and reconcile uncertain executor claims
   approvals  Review pending spend requests oldest first
-  watch      Watch live agent budgets and recent decisions
+  watch      Watch live budgets and decisions for this agent or all your agents (--owner)
   ledger     Read ledger transactions
   artifact   Save a governed artifact into an allowlisted folder
   folders    Allowlist folders agents may save artifacts into
