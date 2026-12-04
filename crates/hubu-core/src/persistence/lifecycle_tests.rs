@@ -131,6 +131,7 @@ impl Fixture {
         repo.save_policy_assignment(&owner, &PolicyAssignmentScope::UserDefault, &policy)
             .unwrap();
         repo.save_spend_decision(&SpendDecisionRecord {
+            session_id: None,
             id: decision.clone(),
             owner_user_id: owner.clone(),
             operation_key: key.clone(),

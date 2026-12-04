@@ -655,6 +655,7 @@ mod tests {
             let authorization = match SpendApprovalService
                 .authorize(
                     AuthorizeSpendRequest {
+                        session_id: None,
                         operation_key: "executor-operation".to_string(),
                         user: user.clone(),
                         agent_id: agent_id.clone(),

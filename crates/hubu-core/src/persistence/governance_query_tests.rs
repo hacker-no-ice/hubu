@@ -51,6 +51,7 @@ impl Harness {
             budgets,
             selected,
             request: AuthorizeSpendRequest {
+                session_id: None,
                 operation_key: "private-key".into(),
                 user: UserContext::new(owner),
                 agent_id: agent,
@@ -117,6 +118,7 @@ impl Harness {
             _ => panic!("source fixture must be new"),
         };
         let record = SpendDecisionRecord {
+            session_id: None,
             id: hubu_common::ids::SpendDecisionId::new(),
             owner_user_id: self.owner().clone(),
             operation_key: self.request.operation_key.clone(),

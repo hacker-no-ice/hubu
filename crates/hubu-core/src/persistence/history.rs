@@ -28,7 +28,7 @@ impl SqliteGovernanceRepository {
         let transactions = hubu_ledger::domain::owner_transactions(&tx, owner)
             .map_err(|e| StorageError::InvalidData(e.to_string()))?;
         let decisions = {
-            let mut stmt=tx.prepare("SELECT id, owner_user_id, agent_id, operation_key, revision, actor, request_json, evaluation_json, created_at FROM spend_decisions WHERE owner_user_id=?1")?;
+            let mut stmt=tx.prepare("SELECT id, owner_user_id, agent_id, operation_key, revision, actor, request_json, evaluation_json, created_at, session_id FROM spend_decisions WHERE owner_user_id=?1")?;
             let rows = stmt.query_map([owner.to_string()], |row| {
                 let mut request: SpendRequest = parse_json(&row.get::<_, String>(6)?)?;
                 request.normalize_legacy_reason();
@@ -37,6 +37,7 @@ impl SqliteGovernanceRepository {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
                 Ok(SpendDecisionRecord {
+                    session_id: row.get(9)?,
                     id: parse_id(&row.get::<_, String>(0)?)?,
                     owner_user_id: parse_id(&row.get::<_, String>(1)?)?,
                     operation_key: row.get(3)?,

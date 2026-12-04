@@ -55,6 +55,7 @@ impl Harness {
             budgets,
             selected,
             request: AuthorizeSpendRequest {
+                session_id: None,
                 operation_key: "private-human-operation".into(),
                 user: UserContext::new(owner),
                 agent_id: agent,
@@ -328,6 +329,7 @@ fn legacy_confirmed_resolution_does_not_backfill_missing_escalation() {
         )
         .unwrap();
     let record = SpendDecisionRecord {
+        session_id: None,
         id: hubu_common::ids::SpendDecisionId::new(),
         owner_user_id: request.owner_user_id.clone(),
         operation_key: h.request.operation_key.clone(),

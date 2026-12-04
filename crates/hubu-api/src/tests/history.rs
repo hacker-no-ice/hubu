@@ -1405,40 +1405,46 @@ fn quote_settlement_preserves_provenance_and_never_claims_provider_actual_cost()
 
 #[test]
 fn spend_summary_totals_latest_corrections_by_merchant_agent_and_day() {
-    let path = std::env::temp_dir().join(format!(
-        "hubu-history-spend-summary-{}.sqlite",
-        UserId::new()
-    ));
-    let state = ServerState::new_with_db_path(&path).unwrap();
-    init(
-        json!({"display_name":"Summary owner","email":"summary@example.com"}).to_string(),
-        &state,
-    )
-    .unwrap();
-    let agent = register_agent(
-        json!({"name":"summary-agent","version":"v1"}).to_string(),
-        &state,
-    )
-    .unwrap();
+    use super::credential_routes::{
+        confirm, open_session, pending_agent, session_post, temp_state,
+    };
+    let (path, state) = temp_state("session-summary");
+    let (credential, registered) = pending_agent(&state, "summary-agent", 71);
+    let agent_id = registered["agent_id"].as_str().unwrap();
+    assert_eq!(confirm(&state, agent_id).status, 200);
+    let sessions = [
+        open_session(&state, &credential.token),
+        open_session(&state, &credential.token),
+    ];
+    assert_ne!(sessions[0], sessions[1]);
     let idle = register_agent(
         json!({"name":"summary-idle-agent","version":"v1"}).to_string(),
         &state,
     )
     .unwrap();
     add_policy(
-        json!({"agent_id":agent.agent_id,"daily_limit": "5.00"}).to_string(),
+        json!({"agent_id":agent_id,"daily_limit": "5.00"}).to_string(),
         &state,
     )
     .unwrap();
-    create_test_agent_budget(&state, &agent.agent_id, 1000);
+    let budget_id = create_test_agent_budget(&state, agent_id, 1000)
+        .budget
+        .budget_id;
     let empty = read(&state, "/ledger/summary");
     assert_eq!(empty["totals"], json!([]));
     assert_eq!(empty["daily"]["days"], 30);
     let catalog = trusted_execution_scope_catalog();
     for (index, scope) in catalog.iter().take(2).enumerate() {
         let selector = scope_as_selector(scope);
-        let auth=authorize_spend(json!({"operation_key":format!("summary-{index}"),"account_id":agent.account_id,"amount": "1.00","execution_scope":selector,"reason":"summary"}).to_string(),&state).unwrap();
-        let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":100,"execution_scope":scope}).to_string(),&state).unwrap();
+        let auth = session_post(
+            &state,
+            "/spend/authorize",
+            &credential.token,
+            &sessions[index],
+            json!({"operation_key":format!("summary-{index}"), "amount":"1.00", "execution_scope":selector, "reason":"summary"}),
+        );
+        assert_eq!(auth.status, 200, "{}", auth.body);
+        let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.body["auth_token_id"],"account_id":registered["account_id"],"amount_cents":100,"execution_scope":scope}).to_string(),&state).unwrap();
         finalize_executor_spend(json!({"claim_id":claim.claim_id,"receipt":precise_settlement_receipt_json((index+1) as i64,3)}).to_string(),&state,true,).unwrap();
     }
     // Correct the first merchant's USD 0.001 twice; only the latest total counts.
@@ -1482,6 +1488,38 @@ fn spend_summary_totals_latest_corrections_by_merchant_agent_and_day() {
         summary["totals"],
         json!([{"amount":{"amount":"9","scale":3,"currency":"usd","display":"0.009"},"chain_count":2}])
     );
+    assert_eq!(summary["by_session"].as_array().unwrap().len(), 2);
+    for (index, session) in sessions.iter().enumerate() {
+        let ledger = read(&state, &format!("/ledger/transactions?agent_id={agent_id}&budget_id={budget_id}&session_id={session}"));
+        let rows = ledger["transactions"].as_array().unwrap();
+        assert_eq!(rows.len(), [3, 1][index]); // original and its corrections
+        for row in rows {
+            assert_eq!(row["session_id"], *session);
+            assert_eq!(row["budget_id"], budget_id);
+            let entries = row["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 2);
+            assert!(entries.iter().all(|entry| entry["session_id"] == *session));
+        }
+        assert_eq!(
+            test_amount_units(&ledger["coverage"]["consumed_amount"]),
+            9000
+        );
+        let auth = read(
+            &state,
+            &format!("/spend/authorizations?session_id={session}"),
+        );
+        let records = auth["authorization_records"].as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["session_id"], *session);
+        let filtered = read(&state, &format!("/ledger/summary?session_id={session}"));
+        assert_eq!(
+            filtered["totals"][0]["amount"]["display"],
+            ["0.007", "0.002"][index]
+        );
+        assert_eq!(filtered["by_session"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["by_session"][0]["session_id"], *session);
+        assert_eq!(filtered["by_session"][0]["chain_count"], 1);
+    }
     let merchants = summary["by_billing_merchant"].as_array().unwrap();
     assert_eq!(merchants.len(), 2);
     assert_eq!(merchants[0]["billing_merchant_id"], json!(first_merchant));
@@ -1492,7 +1530,7 @@ fn spend_summary_totals_latest_corrections_by_merchant_agent_and_day() {
     );
     assert_eq!(merchants[1]["amount"]["display"], "0.002");
     assert_eq!(summary["by_agent"].as_array().unwrap().len(), 1);
-    assert_eq!(summary["by_agent"][0]["agent_id"], json!(agent.agent_id));
+    assert_eq!(summary["by_agent"][0]["agent_id"], json!(agent_id));
     assert_eq!(summary["by_agent"][0]["chain_count"], 2);
     let buckets = summary["daily"]["buckets"].as_array().unwrap();
     assert_eq!(buckets.len(), 1);
@@ -1500,10 +1538,7 @@ fn spend_summary_totals_latest_corrections_by_merchant_agent_and_day() {
     assert_eq!(buckets[0]["amount"], summary["totals"][0]["amount"]);
     assert_eq!(summary["unpriced_chain_count"], 0);
     // Agent filters narrow every section; the idle agent has spent nothing.
-    let filtered = read(
-        &state,
-        &format!("/ledger/summary?agent_id={}", agent.agent_id),
-    );
+    let filtered = read(&state, &format!("/ledger/summary?agent_id={}", agent_id));
     assert_eq!(filtered["totals"], summary["totals"]);
     let idle_summary = read(
         &state,
@@ -1533,7 +1568,7 @@ fn spend_summary_totals_latest_corrections_by_merchant_agent_and_day() {
     assert_eq!(read(&state, "/ledger/summary")["totals"], json!([]));
     assert_ne!(
         route(
-            authenticated_get_request(&format!("/ledger/summary?agent_id={}", agent.agent_id)),
+            authenticated_get_request(&format!("/ledger/summary?agent_id={}", agent_id)),
             &state
         )
         .status,

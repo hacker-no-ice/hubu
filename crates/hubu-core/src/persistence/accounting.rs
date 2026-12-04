@@ -41,9 +41,9 @@ pub(super) fn post_settlement(
     receipt: &PersistedSpendExecutorSettlementReceipt,
     legacy_backfill: bool,
 ) -> Result<(), StorageError> {
-    let json: Option<String> = conn
+    let decision: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT d.request_json FROM spend_decisions d
+            "SELECT d.request_json, d.session_id FROM spend_decisions d
              JOIN spend_auth_tokens t ON t.spend_decision_id = d.id
              JOIN spend_executor_claims c ON c.spend_auth_token_id = t.id
              JOIN budget_holds h ON h.spend_decision_id = d.id AND h.executor_claim_id = c.id
@@ -58,10 +58,10 @@ pub(super) fn post_settlement(
                 hold.id.to_string(),
                 receipt.settlement_id.to_string()
             ],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let json = json
+    let (json, session_id) = decision
         .ok_or_else(|| invalid("missing or inconsistent provider accounting settlement linkage"))?;
     let request: SpendRequest = serde_json::from_str(&json)?;
     if request.owner_user_id != claim.owner_user_id
@@ -118,6 +118,7 @@ pub(super) fn post_settlement(
         agent_id: Some(request.agent_id.clone()),
         agent_account_id: Some(request.agent_account_id.clone()),
         context: Some(GovernedSpendContext {
+            session_id,
             agent_id: claim.agent_id.clone(),
             agent_account_id: request.agent_account_id,
             budget_id: hold.budget_id.clone(),
@@ -539,6 +540,7 @@ fn backfill_wallet_context(tx: &Connection) -> Result<(), StorageError> {
             agent_id: Some(request.agent_id.clone()),
             agent_account_id: Some(request.agent_account_id.clone()),
             context: Some(GovernedSpendContext {
+                session_id: None,
                 agent_id: request.agent_id,
                 agent_account_id: request.agent_account_id,
                 budget_id: budget.parse().map_err(|_| invalid("invalid budget"))?,

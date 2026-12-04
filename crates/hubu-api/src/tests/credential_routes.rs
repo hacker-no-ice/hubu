@@ -884,3 +884,39 @@ fn only_open_sessions_of_the_bound_agent_can_change_its_budget() {
     );
     std::fs::remove_file(path).ok();
 }
+
+#[test]
+fn wallet_replay_from_a_new_session_keeps_the_authorizing_session_after_restart() {
+    let (path, state) = temp_state("wallet-session-replay");
+    let (credential, registered) = pending_agent(&state, "wallet-session", 57);
+    let agent = registered["agent_id"].as_str().unwrap();
+    assert_eq!(confirm(&state, agent).status, 200);
+    add_policy(json!({"daily_limit":"5.00"}).to_string(), &state).unwrap();
+    create_test_agent_budget(&state, agent, 1000);
+    let origin = open_session(&state, &credential.token);
+    let second = open_session(&state, &credential.token);
+    let body = json!({"operation_key":"wallet-replay","amount":"1.00","merchant":"Acme Cafe","reason":"mock rail"});
+    let authorized = session_post(
+        &state,
+        "/spend/authorize",
+        &credential.token,
+        &origin,
+        body.clone(),
+    );
+    assert_eq!(authorized.status, 200, "{}", authorized.body);
+    drop(state);
+    let state = ServerState::new_with_db_path(&path).unwrap();
+    let paid = session_post(&state, "/spend", &credential.token, &second, body);
+    assert_eq!(paid.status, 200, "{}", paid.body);
+    assert_eq!(paid.body["decision_id"], authorized.body["decision_id"]);
+    assert_eq!(paid.body["payment"]["status"], "succeeded");
+    let ledger = get(&state, "/ledger/transactions", &credential.token);
+    assert_eq!(ledger.status, 200, "{}", ledger.body);
+    let rows = ledger.body["transactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["session_id"], origin);
+    let entries = rows[0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e["session_id"] == origin));
+    std::fs::remove_file(path).unwrap();
+}

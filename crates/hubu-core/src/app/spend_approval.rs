@@ -32,6 +32,7 @@ pub struct SpendApprovalService;
 
 #[derive(Debug, Clone)]
 pub struct AuthorizeSpendRequest {
+    pub session_id: Option<String>,
     pub operation_key: String,
     pub user: UserContext,
     pub agent_id: AgentId,
@@ -59,6 +60,7 @@ pub enum HumanApprovalDecision {
 
 #[derive(Debug, Clone)]
 pub struct ApprovedSpendAuthorization {
+    pub session_id: Option<String>,
     pub operation_key: String,
     pub user: UserContext,
     pub agent_id: AgentId,
@@ -315,13 +317,16 @@ impl SpendApprovalService {
         )?;
         let mut evaluation = match admission {
             SpendAttemptAdmission::Admitted { revision } => match spend_manager
-                .evaluate_spend_at_revision(
+                .evaluate_spend_with_revision(
                     &request.user,
                     &operation_key,
                     spend_request.clone(),
                     policy,
-                    revision,
-                    &actor,
+                    Some(crate::spend::SpendRevision {
+                        revision,
+                        actor: &actor,
+                        session_id: request.session_id.as_deref(),
+                    }),
                 ) {
                 Ok(evaluation) => evaluation,
                 Err(error) => {
@@ -396,6 +401,7 @@ impl SpendApprovalService {
                             })?;
                         return Ok(SpendAuthorizationOutcome::Approved(
                             ApprovedSpendAuthorization {
+                                session_id: decision_record.session_id,
                                 operation_key: evaluation.operation_key.clone(),
                                 user: request.user,
                                 agent_id: request.agent_id,
@@ -518,6 +524,7 @@ impl SpendApprovalService {
                 )?;
                 return Ok(SpendAuthorizationOutcome::Approved(
                     ApprovedSpendAuthorization {
+                        session_id: decision_record.session_id,
                         operation_key: evaluation.operation_key.clone(),
                         user: request.user,
                         agent_id: request.agent_id,
@@ -790,6 +797,7 @@ impl SpendApprovalService {
 
         Ok(SpendAuthorizationOutcome::Approved(
             ApprovedSpendAuthorization {
+                session_id: decision_record.session_id,
                 operation_key: evaluation.operation_key.clone(),
                 user: request.user,
                 agent_id: request.agent_id,
@@ -997,6 +1005,7 @@ impl SpendApprovalService {
                 )?;
                 Ok(SpendAuthorizationOutcome::Approved(
                     ApprovedSpendAuthorization {
+                        session_id: decision_record.session_id,
                         operation_key: request.operation_key,
                         user: request.user,
                         agent_id: request.agent_id,
@@ -1072,6 +1081,7 @@ impl SpendApprovalService {
         let payment = match payment_manager.submit_payment_with_context(
             payment_request,
             Some(hubu_ledger::GovernedSpendContext {
+                session_id: authorization.session_id.clone(),
                 agent_id: authorization.agent_id.clone(),
                 agent_account_id: authorization.agent_account_id.clone(),
                 budget_id: authorization.budget_reservation.hold.budget_id.clone(),
@@ -1183,6 +1193,7 @@ fn authorize_request_from_decision(
     decision: &crate::spend::SpendDecisionRecord,
 ) -> AuthorizeSpendRequest {
     AuthorizeSpendRequest {
+        session_id: decision.session_id.clone(),
         operation_key: decision.operation_key.clone(),
         user,
         agent_id: decision.request.agent_id.clone(),
@@ -1559,6 +1570,7 @@ mod tests {
             self.service
                 .authorize(
                     AuthorizeSpendRequest {
+                        session_id: None,
                         operation_key: "test-operation".to_string(),
                         user: self.user.clone(),
                         agent_id: self.agent_id.clone(),

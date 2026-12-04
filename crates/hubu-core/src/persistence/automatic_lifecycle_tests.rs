@@ -70,6 +70,7 @@ impl Harness {
                 .unwrap();
         }
         let request = AuthorizeSpendRequest {
+            session_id: None,
             operation_key: "private-operation".into(),
             user: UserContext::new(owner),
             agent_id: agent,

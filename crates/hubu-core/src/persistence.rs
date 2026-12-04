@@ -1174,9 +1174,13 @@ impl SqliteGovernanceRepository {
         }
         let upgrading =
             has_profile && table_has_column(&self.conn, "budget_versions", "amount_limit_cents")?;
-        if upgrading {
-            if let Some(path) = path {
-                Self::backup_released_profile(path)?;
+        let adding_sessions =
+            has_profile && !table_has_column(&self.conn, "spend_decisions", "session_id")?;
+        if let Some(path) = path {
+            if upgrading {
+                Self::backup_released_profile(path, "v0.3.0")?;
+            } else if adding_sessions {
+                Self::backup_released_profile(path, "v0.3.1")?;
             }
         }
         self.init_schema_and_policy_migrations()?;
@@ -1185,7 +1189,7 @@ impl SqliteGovernanceRepository {
         self.initialize_provider_accounting()?;
         self.init_lifecycle_schema()?;
         self.init_owner_presence_schema()?;
-        if upgrading
+        if (upgrading || adding_sessions)
             && self
                 .conn
                 .prepare("PRAGMA foreign_key_check")?
@@ -1200,9 +1204,9 @@ impl SqliteGovernanceRepository {
         Ok(())
     }
 
-    fn backup_released_profile(path: &Path) -> Result<(), StorageError> {
+    fn backup_released_profile(path: &Path, version: &str) -> Result<(), StorageError> {
         let failure = |error: &dyn std::fmt::Display| {
-            StorageError::InvalidData(format!("pre-v0.3.0 database backup failed: {error}"))
+            StorageError::InvalidData(format!("pre-{version} database backup failed: {error}"))
         };
         let parent = path
             .parent()
@@ -1210,7 +1214,7 @@ impl SqliteGovernanceRepository {
             .unwrap_or_else(|| Path::new("."));
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let backup = tempfile::Builder::new()
-            .prefix(&format!("{name}.pre-v0.3.0-"))
+            .prefix(&format!("{name}.pre-{version}-"))
             .suffix(".sqlite3")
             .tempfile_in(parent)
             .map_err(|error| failure(&error))?;
@@ -1220,7 +1224,7 @@ impl SqliteGovernanceRepository {
         let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| failure(&error))?;
         let destination = backup.path().to_str().ok_or_else(|| {
-            StorageError::InvalidData("pre-v0.3.0 database backup path is not UTF-8".into())
+            StorageError::InvalidData(format!("pre-{version} database backup path is not UTF-8"))
         })?;
         reader
             .execute("VACUUM INTO ?1", [destination])
@@ -1235,7 +1239,7 @@ impl SqliteGovernanceRepository {
             .and_then(|directory| directory.sync_all())
             .map_err(|error| failure(&error))?;
         eprintln!(
-            "Saved the pre-v0.3.0 database backup at {}",
+            "Saved the pre-{version} database backup at {}",
             backup_path.display()
         );
         Ok(())
@@ -1448,6 +1452,15 @@ impl SqliteGovernanceRepository {
         self.migrate_spend_auth_token_claim_ttl()?;
         self.migrate_spend_operation_keys()?;
         self.migrate_spend_operation_attempts()?;
+        if !table_has_column(&self.conn, "spend_decisions", "session_id")? {
+            self.conn
+                .execute("ALTER TABLE spend_decisions ADD COLUMN session_id TEXT", [])?;
+        }
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS spend_decisions_account_session
+            ON spend_decisions(json_extract(request_json, '$.agent_account_id'), session_id)
+            WHERE session_id IS NOT NULL",
+        )?;
         self.migrate_executor_claim_reconciliation()?;
         self.enforce_executor_settlement_receipt_immutability()?;
         self.enforce_budget_version_immutability()?;
@@ -2809,6 +2822,28 @@ fn table_has_column(
     Ok(false)
 }
 
+fn insert_decision(conn: &Connection, record: &SpendDecisionRecord) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO spend_decisions
+             (id, owner_user_id, agent_id, operation_key, revision, actor,
+              request_json, evaluation_json, created_at, session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            record.id.to_string(),
+            record.owner_user_id.to_string(),
+            record.request.agent_id.to_string(),
+            record.operation_key,
+            record.revision,
+            record.actor,
+            serde_json::to_string(&record.request)?,
+            serde_json::to_string(&record.evaluation)?,
+            record.created_at.to_rfc3339(),
+            record.session_id,
+        ],
+    )?;
+    Ok(())
+}
+
 impl SpendRepository for SqliteGovernanceRepository {
     fn admit_spend_attempt(
         &mut self,
@@ -3140,24 +3175,7 @@ impl SpendRepository for SqliteGovernanceRepository {
         )
     }
     fn save_spend_decision(&mut self, record: &SpendDecisionRecord) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO spend_decisions
-             (id, owner_user_id, agent_id, operation_key, revision, actor,
-              request_json, evaluation_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                record.id.to_string(),
-                record.owner_user_id.to_string(),
-                record.request.agent_id.to_string(),
-                record.operation_key,
-                record.revision,
-                record.actor,
-                serde_json::to_string(&record.request)?,
-                serde_json::to_string(&record.evaluation)?,
-                record.created_at.to_rfc3339(),
-            ],
-        )?;
-        Ok(())
+        insert_decision(&self.conn, record)
     }
 
     fn save_spend_auth_token(&mut self, record: &SpendAuthTokenRecord) -> Result<(), StorageError> {
@@ -3215,7 +3233,7 @@ impl SpendRepository for SqliteGovernanceRepository {
     fn load_spend_decisions(&self) -> Result<Vec<SpendDecisionRecord>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, owner_user_id, agent_id, operation_key, revision, actor,
-                    request_json, evaluation_json, created_at
+                    request_json, evaluation_json, created_at, session_id
              FROM spend_decisions
              ORDER BY agent_id, operation_key, revision ASC",
         )?;
@@ -3237,6 +3255,7 @@ impl SpendRepository for SqliteGovernanceRepository {
                 )));
             }
             Ok(SpendDecisionRecord {
+                session_id: row.get(9)?,
                 id: parse_id(&id)?,
                 owner_user_id: parse_id(&owner_user_id)?,
                 operation_key,
@@ -5606,6 +5625,7 @@ mod tests {
 
     pub(super) fn spend_decision() -> SpendDecisionRecord {
         SpendDecisionRecord {
+            session_id: None,
             id: SpendDecisionId::new(),
             owner_user_id: user_id(),
             operation_key: "gongbu-operation-transactional".to_string(),

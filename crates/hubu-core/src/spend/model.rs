@@ -236,6 +236,7 @@ impl LeaseConfig {
 /// immutable log for tracking a spend decision
 #[derive(Debug, Clone)]
 pub struct SpendDecisionRecord {
+    pub session_id: Option<String>,
     pub id: SpendDecisionId,
     pub owner_user_id: UserId,
     pub operation_key: String,
