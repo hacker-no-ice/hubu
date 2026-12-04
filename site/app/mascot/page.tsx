@@ -9,7 +9,7 @@ export const metadata = documentMetadata({
 
 const articleUrl = "https://x.com/hacker_no_ice/status/2118507555794374942";
 
-type Image = { src: string; width: number; height: number; alt: string; caption: string; tone?: "light" | "evolved" };
+type Image = { src: string; width: number; height: number; alt: string; caption: string; tone?: "light" | "evolved"; playHref?: string };
 type Stage = { title: string; copy: string; images: Image[]; link?: { href: string; label: string; external?: boolean } };
 
 const stages: Stage[] = [
@@ -35,7 +35,7 @@ const stages: Stage[] = [
   {
     title: "Evolved to match the wordmark",
     copy: "The seal then evolved to share the wordmark’s theme, with violet and cyan light along its jade swirls.",
-    images: [{ src: "/brand/hubu-mascot-evolved.jpg", width: 1254, height: 975, alt: "Marty, Hubu's evolved seal mascot on a cinnabar base, with violet and cyan glowing edges", caption: "Marty’s current design.", tone: "evolved" }],
+    images: [{ src: "/brand/hubu-mascot-evolved.jpg", width: 1254, height: 975, alt: "Marty, Hubu's evolved seal mascot on a cinnabar base, with violet and cyan glowing edges", caption: "Marty’s current design.", tone: "evolved", playHref: "/mascot/rogue-protocol/" }],
     link: { href: articleUrl, label: "Read how it evolved ↗", external: true },
   },
 ];
@@ -60,7 +60,13 @@ export default function MascotHistory() {
               <div className="mascot-stage-images">
                 {stage.images.map((image) => <figure key={image.src} className={image.tone ? `mascot-${image.tone}` : undefined}>
                   <a href={image.src}><img src={image.src} width={image.width} height={image.height} alt={image.alt} loading="lazy" decoding="async" /></a>
-                  <figcaption>{image.caption}</figcaption>
+                  <figcaption className={image.playHref ? "mascot-play-caption" : undefined}>
+                    {image.caption}
+                    {image.playHref && <a id="press-start" className="mascot-press-start" href={image.playHref}
+                      aria-label="Press Start to play Marty: Rogue Protocol" title="Marty: Rogue Protocol · Enter to start on keyboard">
+                      Press Start
+                    </a>}
+                  </figcaption>
                 </figure>)}
               </div>
               {stage.link && <a className="mascot-stage-link" href={stage.link.href} {...(stage.link.external ? { rel: "noopener" } : {})}>{stage.link.label}</a>}

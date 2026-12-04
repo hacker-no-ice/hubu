@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { access, readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { waitForRevision } from "../scripts/verify-production-revision.mjs";
@@ -108,6 +109,11 @@ test("the mascot history links the governed variations before the evolution arti
   const variations = html.indexOf('href="/demos/local-stack#mascot-gallery"');
   const article = html.indexOf('href="https://x.com/hacker_no_ice/status/2118507555794374942"');
   assert.ok(variations > 0 && article > variations);
+  const play = html.indexOf('href="/mascot/rogue-protocol/"');
+  assert.ok(play > html.indexOf('src="/brand/hubu-mascot-evolved.jpg"') && play < article);
+  const game = await readFile(new URL("../dist/client/mascot/rogue-protocol/index.html", import.meta.url));
+  // The same standalone HTML distributed with the public Marty v1.0.0 release.
+  assert.equal(createHash("sha256").update(game).digest("hex"), "6bfcf9737b7bdf368b5b78721356df249ab0a4dba4d0b7c353425e07c097523f");
   assert.match(html, /href="https:\/\/hubustack.dev\/mascot"/);
   const sitemap = await readFile(new URL("../dist/client/sitemap.xml", import.meta.url), "utf8");
   assert.ok(sitemap.includes("https://hubustack.dev/mascot</loc>"));

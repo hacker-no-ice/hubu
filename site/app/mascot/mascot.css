@@ -15,6 +15,11 @@
 .mascot-stage-images .mascot-light img { background: #eee9d9; }
 .mascot-stage-images .mascot-evolved img { object-fit: cover; background: #000; }
 .mascot-stage-images figcaption { padding: 12px 14px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.mascot-play-caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.mascot-press-start { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 6px; color: var(--indigo); font: 11px/1 var(--font-geist-mono), monospace; text-decoration: none; }
+.mascot-press-start::before { content: ""; width: 10px; height: 10px; background: linear-gradient(currentColor, currentColor) center / 100% 4px no-repeat, linear-gradient(currentColor, currentColor) center / 4px 100% no-repeat; }
+.mascot-press-start:hover, .mascot-press-start:focus-visible { color: var(--cyan); text-decoration: underline; text-underline-offset: 3px; }
+@media (pointer: coarse) { .mascot-press-start { min-height: 44px; } }
 .mascot-stage-link { display: inline-block; color: var(--cyan); font-size: 15px; }
 .mascot-stage-link:hover { color: white; }
 @media (max-width: 640px) {
