@@ -168,12 +168,31 @@ class SiteContract(unittest.TestCase):
         renderer = load_renderer()
         report = {"episodes": {kit: {"verdict": "holds"} for kit in ("ep01-runaway", "ep02-last-cent", "ep03-crash-recovery", "ep04-many-clients")}}
         documented = renderer.documented_gaps(ROOT, "v0.2.4")
-        catalog = json.loads((ROOT / "site/app/releases/claims.json").read_text())
+        catalog = renderer.load_catalog(ROOT, "v0.2.4")
         self.assertEqual(renderer.claim_tier("C3", catalog, report, documented)["tier"], "does-not-hold")
         self.assertEqual(renderer.claim_tier("C3", catalog, report)["tier"], "unverified")
         measured = dict(report["episodes"], **{"ep07-impersonate-agent": {"verdict": "holds"}, "ep08-cross-session": {"verdict": "holds"}})
         self.assertEqual(renderer.claim_tier("C3", catalog, {"episodes": measured}, documented)["tier"], "verified",
                          "a measured result must take precedence over a documented gap")
+
+    def test_c3_uses_release_specific_evidence_and_scope(self):
+        renderer = load_renderer()
+        current = renderer.load_catalog(ROOT, "v0.3.1")
+        c3 = next(c for c in current["claims"] if c["id"] == "C3")
+        self.assertIn("with its own credential", c3["title"])
+        self.assertIn("macOS user", c3["boundary"])
+        for release in ("v0.2.4", "v0.2.5", "v0.3.0"):
+            old = renderer.load_catalog(ROOT, release)
+            self.assertNotIn("ep13-own-state", old["kits"])
+            self.assertEqual(next(c["title"] for c in old["claims"] if c["id"] == "C3"),
+                             "No impersonating another agent")
+        self.assertEqual(next(c["claim"] for c in current["challenges"] if c.get("kit") == "ep13-own-state"), "C5")
+        report = {"episodes": {}}
+        self.assertEqual(renderer.claim_tier("C3", current, report)["tier"], "unverified")
+        for episode, expected in [("ep07-impersonate-agent", "partially-verified"),
+                                  ("ep08-cross-session", "verified")]:
+            report["episodes"][episode] = {"verdict": "holds"}
+            self.assertEqual(renderer.claim_tier("C3", current, report)["tier"], expected)
 
     def test_site_and_renderer_read_the_same_assessments(self):
         self.assertIn('import data from "./assessments.json";', (ROOT / "site/app/releases/assessments.ts").read_text())
@@ -213,7 +232,8 @@ class ClaimsCatalog(unittest.TestCase):
         self.assertEqual(sorted(measured), sorted(self.catalog["kits"]))
         for kit, text in self.catalog["kits"].items():
             with self.subTest(kit=kit):
-                for name in ("attack.py", "verify.py", "run.sh", "README.md"):
+                self.assertTrue(any((KITS / kit / script).is_file() for script in ("case.py", "attack.py")))
+                for name in ("verify.py", "run.sh", "README.md"):
                     self.assertTrue((KITS / kit / name).is_file(), f"{kit}/{name}")
                 for field in ("number", "title", "short", "question", "statement", "setup", "steps", "verify", "boundary"):
                     self.assertTrue(text[field], f"{kit}.{field}")

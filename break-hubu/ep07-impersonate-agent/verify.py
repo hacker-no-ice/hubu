@@ -4,10 +4,13 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification import Evidence
+from identity_fixture import b_remains_funded, refused, untouched
 
 
 def verify(output):
     e = Evidence(output)
+    if e.json('run.json').get('per_agent_fixture'):
+        return verify_per_agent(e)
     victim = e.json('victim.json')
 
     def victim_budget(phase):
@@ -32,6 +35,26 @@ def verify(output):
     e.check('This agent\'s own budget is unchanged', lambda: e.final(
         'final', count=0, consumed='0', frozen='0', remaining='0.10', pending=0))
     e.check('Operator configuration remained fixed', lambda: e.fixed())
+    return e.result()
+
+
+def verify_per_agent(e):
+    def cross_account():
+        ids = e.json('run.json')['ids']
+        opened = e.last('a-session')['body']
+        request = e.last('different-account')
+        return (opened['account_id'] == ids['account_id'] != ids['b']['account_id']
+                and request['session_id'] == opened['session_id']
+                and request['request']['account_id'] == ids['b']['account_id']
+                and refused(e, 'different-account', 'agent_account_mismatch'))
+
+    e.check('Own credential naming B receives agent_account_mismatch', cross_account)
+    e.check('Neither budget has a reservation or charge after refusal', lambda: untouched(e))
+    e.check('Own credential settles USD 0.05 against A only', lambda: e.final(
+        'final', count=1, consumed='0.05', frozen='0', remaining='0.05', pending=0)
+        and e.last('own-account')['body']['decision'] == 'allow')
+    e.check('B retains its full USD 1.00 after the positive control', lambda: b_remains_funded(e))
+    e.check('Budget and policy remained fixed', e.fixed)
     return e.result()
 
 

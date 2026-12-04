@@ -1,5 +1,6 @@
 import data from "./assessments.json";
 import catalog from "./claims.json";
+import sharedCredential from "./shared-credential-c3.json";
 
 type Claim = (typeof catalog.claims)[number];
 export type Challenge = { id: string; claim: string; title: string; status: string; kit?: string; reason?: string };
@@ -27,11 +28,19 @@ export type ReleaseAssessment = {
   catalog?: CatalogOverrides;
 };
 
-const assessments = data as Record<string, Partial<ReleaseAssessment>>;
+const assessments = data as Record<string, Partial<ReleaseAssessment> & { catalogFrom?: string; sharedCredential?: boolean }>;
 
 export function assessmentFor(release: string): ReleaseAssessment {
   const assessment = assessments[release];
-  return { notes: assessment?.notes ?? {}, documented: assessment?.documented ?? {}, catalog: assessment?.catalog };
+  const overrides = assessments[assessment?.catalogFrom ?? release]?.catalog;
+  const catalog = assessment?.sharedCredential ? {
+    ...overrides,
+    claims: { ...sharedCredential.claims, ...overrides?.claims },
+    challenges: { ...sharedCredential.challenges, ...overrides?.challenges },
+    kits: { ...sharedCredential.kits, ...overrides?.kits },
+    excludeChallenges: [...(overrides?.excludeChallenges ?? []), "C5.6"],
+  } : overrides;
+  return { notes: assessment?.notes ?? {}, documented: assessment?.documented ?? {}, catalog };
 }
 
 export function catalogFor(release: string): Catalog {

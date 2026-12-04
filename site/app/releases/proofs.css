@@ -176,6 +176,7 @@
 .release-claim-summary li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 18px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .release-claim-summary a, .release-claim-summary li > span:first-child { color: var(--text); font-size: 15px; font-weight: 520; text-decoration: none; }
 .release-claim-summary a:hover { color: var(--cyan); }
+.release-claim-summary .claim-boundary { grid-column: 1 / -1; margin: 0; }
 .release-claim-summary .release-claim-count { margin: 0; white-space: nowrap; }
 .release-claim-id { display: inline-block; min-width: 34px; color: var(--indigo); font: 12px/1 var(--font-geist-mono), monospace; }
 .release-claim-count { color: var(--muted); font: 12px/1.6 var(--font-geist-mono), monospace; }

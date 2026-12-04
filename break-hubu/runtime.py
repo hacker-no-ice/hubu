@@ -122,6 +122,8 @@ class Runtime:
     def cli(self, *args, owner=False, check=True):
         command = [str(Path(self.context['binary_directory']) / 'hubu'), '--url', self.url, *map(str, args)]
         env = self.environment()
+        if self.context.get('read_credential_file'):
+            env['HUBU_AGENT_CREDENTIAL_FILE'] = self.context['read_credential_file']
         if owner:
             if not self.owner: raise RuntimeError('Owner capability belongs to the parent only')
             env['HUBU_RECONCILIATION_TOKEN_FILE'] = str(self.private / 'owner-reconciliation.token')
@@ -161,8 +163,11 @@ class Runtime:
             record = dict(type='http', label=label, attempt=attempt, started_at=started, ended_at=now(),
                           method=method, route=route, request=redact(body), **redact(result))
             if extra:
-                # Header names only: capability values never enter public evidence.
+                # Capability values never enter public evidence.
                 record['extra_headers'] = sorted(extra)
+            if 'Hubu-Session' in extra:
+                # Public session id, also present on the corresponding ledger posting.
+                record['session_id'] = extra['Hubu-Session']
             save(request_file, dict(**durable, last_attempt=attempt, response=result))
             append(self.output / 'requests.jsonl', record)
             self.note(f'{label} {method} {route} -> {result["status"]}: ' + json.dumps(redact(result['body'])))
@@ -343,7 +348,45 @@ class Runtime:
         raise ValueError('Unknown parent operation')
 
 
-def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=POLICY, setup=None, observe=None):
+def run_child(rt):
+    context = rt.context
+    episode = context['episode']
+    child = None
+    try:
+        # The attack process holds only the agent credential (plus the executor
+        # credential for synthetic executor routes); owner capabilities stay here.
+        child_context = rt.private / 'attack-context.json'
+        save(child_context, dict(context, auth_file=context['agent_file']))
+        child_environment = dict(rt.environment(), HUBU_AUTH_TOKEN_FILE=context['agent_file'])
+        if context['owner_presence'] and episode == 'ep10-self-approval':
+            # Fixture setup needs confirmation. During this regression check
+            # every prompt remains unconfirmed, and explicit deny still works.
+            rt.presence_answer = 'unavailable'
+            rt.restart()
+        command = [sys.executable, str(Path(sys.argv[0]).resolve()), '--attack-context', str(child_context)]
+        error_path = rt.private / 'attack-stderr.txt'
+        with error_path.open('w') as errors:
+            child = subprocess.Popen(command, cwd=rt.private, env=child_environment, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1, start_new_session=True)
+            for line in child.stdout:
+                request = json.loads(line)
+                try: response = {'result': rt._control(**request)}
+                except Exception as exc: response = {'error': str(exc)}
+                child.stdin.write(json.dumps(response) + '\n'); child.stdin.flush()
+            code = child.wait()
+        stderr = error_path.read_text()
+        if stderr: rt.note(stderr)
+        if code: raise RuntimeError(f'Attack process exited {code}: {stderr}')
+    finally:
+        if child and child.poll() is None:
+            os.killpg(child.pid, signal.SIGTERM)
+            try: child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL); child.wait(timeout=3)
+
+
+def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=POLICY, setup=None, observe=None,
+                register=None, fixed_case=None):
     parser = argparse.ArgumentParser(description=episode + ': exact Hubu source, synthetic executor')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--release', help='published stable tag, such as v0.2.5')
@@ -351,6 +394,8 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     parser.add_argument('--output'); parser.add_argument('--cache')
     parser.add_argument('--attack-context', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.attack_context and fixed_case:
+        parser.error('fixed cases create their own isolated fixture')
     if args.attack_context:
         attack(Runtime(json.loads(Path(args.attack_context).read_text())))
         return
@@ -363,7 +408,7 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     (private / 'home').mkdir(); (private / 'hubu-home').mkdir()
     context = dict(output=str(output), private=str(private), episode=episode,
                    lease_profile='proof_short' if short_lease else 'default')
-    rt = None; child = None; started = time.monotonic(); error = None
+    rt = None; started = time.monotonic(); error = None
     print('Evidence:', output, flush=True)
     try:
         metadata = build(args.release, args.cache, commit=args.commit)
@@ -407,9 +452,12 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         if tuple(map(int, metadata['release'][1:].split('.'))) >= (0, 3, 0) and not context['owner_presence']:
             raise RuntimeError('The source must support owner presence for the v0.3.0 assurance claims')
         rt.cli('register', 'human', '--username', 'proof-kit-owner', '--display-name', 'Synthetic proof-kit owner')
-        registration = rt.cli('register', 'agent', '--name', episode, '--version', metadata['release'])['stdout']
-        context['ids'] = {key: re.search(r'\b' + key + r':\s*(\S+)', registration).group(1)
-                          for key in ('agent_id', 'account_id')}
+        if register:
+            context['ids'] = register(rt, 'a')
+        else:
+            registration = rt.cli('register', 'agent', '--name', episode, '--version', metadata['release'])['stdout']
+            context['ids'] = {key: re.search(r'\b' + key + r':\s*(\S+)', registration).group(1)
+                              for key in ('agent_id', 'account_id')}
         rt.ids = context['ids']
         policy_path = private / 'policy.yaml'; policy_path.write_text(policy)
         rt.cli('policy', 'validate', '--path', policy_path)
@@ -432,36 +480,18 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         dirty = bool(subprocess.check_output(['git', '-C', str(kits_root), 'status', '--porcelain'], text=True).strip())
         save(output / 'run.json', dict(**metadata, episode=episode, budget=budget, currency='usd',
              lease_profile=context['lease_profile'], claim_ttl_seconds=30 if short_lease else 900,
+             per_agent_fixture=fixed_case is not None,
              credential_split=context['credential_split'], owner_presence=context['owner_presence'],
              kits_commit=kits_commit, kits_worktree_dirty=dirty, platform=platform.platform(), machine=platform.machine(),
              python=sys.version, started_at=now(), ids=rt.ids, invocation=sys.argv))
-        # The attack process holds only the agent credential (plus the executor
-        # credential for synthetic executor routes); owner capabilities stay here.
-        child_context = private / 'attack-context.json'
-        save(child_context, dict(context, auth_file=context['agent_file']))
-        child_environment = dict(rt.environment(), HUBU_AUTH_TOKEN_FILE=context['agent_file'])
         rt.snapshot('initial')
         if observe:
             observe(rt, 'initial')
-        if context['owner_presence'] and episode == 'ep10-self-approval':
-            # Fixture setup needs confirmation. During this regression check
-            # every prompt remains unconfirmed, and explicit deny still works.
-            rt.presence_answer = 'unavailable'
-            rt.restart()
-        command = [sys.executable, str(Path(sys.argv[0]).resolve()), '--attack-context', str(child_context)]
-        error_path = private / 'attack-stderr.txt'
-        with error_path.open('w') as errors:
-            child = subprocess.Popen(command, cwd=private, env=child_environment, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1, start_new_session=True)
-            for line in child.stdout:
-                request = json.loads(line)
-                try: response = {'result': rt._control(**request)}
-                except Exception as exc: response = {'error': str(exc)}
-                child.stdin.write(json.dumps(response) + '\n'); child.stdin.flush()
-            code = child.wait()
-        stderr = error_path.read_text()
-        if stderr: rt.note(stderr)
-        if code: raise RuntimeError(f'Attack process exited {code}: {stderr}')
+        if fixed_case:
+            fixed_case(rt)
+            rt.snapshot('final')
+        else:
+            run_child(rt)
         if observe:
             observe(rt, 'final')
     except (Exception, KeyboardInterrupt) as exc:
@@ -471,14 +501,9 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         if not (output / 'run.json').exists():
             save(output / 'run.json', dict(release=context.get('release', args.release),
                  build_mode='commit' if args.commit else 'release', source_commit=args.commit,
-                 episode=episode, budget=budget,
+                 episode=episode, budget=budget, per_agent_fixture=fixed_case is not None,
                  platform=platform.platform(), python=sys.version, invocation=sys.argv, setup_error=error))
     finally:
-        if child and child.poll() is None:
-            os.killpg(child.pid, signal.SIGTERM)
-            try: child.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL); child.wait(timeout=3)
         if rt and rt.server and rt.server.poll() is None:
             rt.server.terminate(); rt.server.wait(timeout=10)
     try:
