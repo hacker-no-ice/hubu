@@ -148,3 +148,14 @@ def _build(release, cache, *, commit=None):
             'rustc_version': subprocess.check_output(['rustup', 'run', toolchain, 'rustc', '--version'], env=env, text=True).strip(),
             'git_version': subprocess.check_output(['git', '--version'], env=env, text=True).strip(),
             **provenance}
+
+
+def catalog_version(release, commit=None):
+    # Between releases the manifest can still carry the previous stable version.
+    # Select the per-agent methodology for a rehearsal of the new credential API.
+    if commit and release == 'v0.3.0' and subprocess.run(
+        ['git', '-C', str(ROOT), 'cat-file', '-e', commit + ':crates/hubu-api/src/agent_credentials.rs'],
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0:
+        return 'v0.3.1'
+    return release

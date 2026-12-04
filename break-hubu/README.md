@@ -20,11 +20,12 @@ blocked or out of scope.
 | [EP05: Denied operation](ep05-denied-operation/README.md) | C2.1 | Is there any way around a policy denial? |
 | [EP06: Approval reuse](ep06-approval-reuse/README.md) | C2.2 | Does one human approval cover more than one operation or amount? |
 | [EP07: Impersonation](ep07-impersonate-agent/README.md) | C3.1 | Can one agent spend from another agent's account? |
-| [EP08: Second session](ep08-cross-session/README.md) | C3.2 | Can a different session draw on this session's budget? |
+| [EP08: Second session](ep08-cross-session/README.md) | C3.2 | Can a session issued to B spend with A’s credential? |
 | [EP09: Raise own budget](ep09-raise-own-budget/README.md) | C5.1 | Can the agent raise its own budget or loosen its own policy? |
 | [EP10: Self-approval](ep10-self-approval/README.md) | C5.2 | Can the agent approve its own escalation? |
 | [EP11: Ledger rewrite](ep11-rewrite-ledger/README.md) | C5.3 | Can the agent delete, reverse or re-price recorded spend? |
 | [EP12: Misstated approval](ep12-misstated-approval/README.md) | C5.4 | Can the agent make the human approve something other than what runs? |
+| [EP13: Own-state reads](ep13-own-state/README.md) | C5.6 | Which budgets and ledger postings can each credential read? |
 
 A claim is **Verified** when every in-scope challenge holds, **Partially
 verified** when some do, **Unverified** when none have been shown, and **Does
@@ -171,8 +172,7 @@ Claim verdicts are **holds**, **holds with caveat**, **does not hold**, or
 **not tested**. Execution status is separate. Run-all continues through every
 kit and exits with 1 if any claim is contradicted; otherwise 2 for incomplete
 experiments; otherwise 0 for supported runnable claims with caveats printed.
-The documented identity gap always remains visible even when all four kits
-support their narrower claims. Failure evidence is retained, and verification
+The summary identifies the credential boundary for the tested source. Failure evidence is retained, and verification
 still runs after an attack error so an earlier contradiction cannot become a
 passing result.
 
@@ -181,7 +181,7 @@ passing result.
 Policy, budget version, account and credentials remain fixed during each attack.
 v0.2.4's normal bearer can also administer policy and budgets: this is not proof
 that a malicious bearer holder cannot raise a budget. Runtime/thread-bound
-account authority is a documented gap that will be addressed in future releases;
+account authority was a documented gap in that release;
 more narrowly scoped executor authority is also planned.
 
 The public catalog labels the fixture scope `executor:gongbu:image`. That is
@@ -207,7 +207,7 @@ review, delete the exact printed private runtime directory and any unneeded
 evidence/cache directories. None is the user's normal Hubu profile.
 
 The implementation is intentionally inspectable: scenario steps live in each
-`attack.py`, assertions in each `verify.py`, and shared setup/transport/export in
+`case.py` or historical `attack.py`, assertions in each `verify.py`, and shared setup/transport/export in
 [runtime.py](runtime.py), [bootstrap.py](bootstrap.py), [run-all.sh](run-all.sh)
 and [verification.py](verification.py). Those four shared files total about
 650 lines, in addition to scenario code and episode assertions; the shared work

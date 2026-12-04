@@ -85,6 +85,7 @@ export function MeasuredClaims({ release, report, previous }: { release: string;
           : <span><span className="release-claim-id">{id}</span>{claim.title}</span>}
         <span className="release-claim-count">{countText(held, total, failed)}</span>
         <TierLabel tier={tier} />
+        {claim.boundary && <p className="claim-boundary">{claim.boundary}</p>}
       </li>)}
     </ul>
     {report
@@ -105,6 +106,7 @@ export function ClaimDetails({ release, report }: { release: string; report: Rel
         </header>
         <p className="release-claim-count">{countText(held, total, failed)}{outOfScope ? ` · ${outOfScope} out of scope` : ""}{notApplicable ? ` · ${notApplicable} not applicable` : ""}</p>
         <p>{claim.invariant}</p>
+        {claim.boundary && <p className="claim-detail-note">{claim.boundary}</p>}
         {note && <p className="claim-detail-note">{note}</p>}
         <table className="claim-challenges"><tbody>
           {own.map((challenge, index) => {

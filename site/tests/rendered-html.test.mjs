@@ -207,9 +207,10 @@ test("release system cards match their measured or unmeasured report", async () 
     .filter((entry) => entry.isDirectory() && /^v\d+\.\d+\.\d+$/.test(entry.name)).map((entry) => entry.name);
   let checked = 0;
   for (const release of releases) {
-    const overrides = assessments[release]?.catalog;
+    const assessment = assessments[release];
+    const overrides = assessments[assessment?.catalogFrom ?? release]?.catalog;
     const claimIds = catalog.claims.map(({ id }) => id).filter((id) => !overrides?.excludeClaims?.includes(id));
-    const challenges = catalog.challenges.filter(({ id, claim }) => claimIds.includes(claim) && !overrides?.excludeChallenges?.includes(id))
+    const challenges = catalog.challenges.filter(({ id, claim }) => claimIds.includes(claim) && !(assessment?.sharedCredential && id === "C5.6") && !overrides?.excludeChallenges?.includes(id))
       .map((challenge) => ({ ...challenge, ...overrides?.challenges?.[challenge.id] }));
     const page = await readFile(new URL(`${release}/page.tsx`, releasesDir), "utf8");
     if (!page.includes("MeasuredClaims")) continue;

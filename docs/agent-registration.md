@@ -1,11 +1,18 @@
 # Agent registration
 
+## What counts as an agent
+
 An agent is a role on one harness. Claude Code’s design and research agents
 have separate accounts, policies and budgets. A design agent on Codex has a
 third account. The owner user ID records the install and stays in the
 fingerprint for compatibility. A change of model or client version creates
 a new version of the same agent. A thread is a session when the harness opens
 one MCP connection per thread. Threads that reach the same agent share its budget.
+
+Register one agent per role per harness and keep harness permissions at their defaults.
+A session records which connection authorized a charge. A process that can read
+another role’s credential file can act as that role within its policy and budget.
+See the [local credential boundary](threat-model.md#per-agent-credentials-in-the-v031-candidate).
 
 The human selects a role and reviews the version. The client fills in the
 runtime fields and computes the fingerprints. Hubu verifies both fingerprints

@@ -7,15 +7,22 @@ def load_catalog(root, release=None):
     catalog = json.loads((directory / 'claims.json').read_text())
     assessments_path = directory / 'assessments.json'
     assessments = json.loads(assessments_path.read_text()) if assessments_path.exists() else {}
-    overrides = assessments.get(release, {}).get('catalog', {})
+    assessment = assessments.get(release, {})
+    overrides = assessments.get(assessment.get('catalogFrom', release), {}).get('catalog', {})
+    shared = (json.loads((directory / 'shared-credential-c3.json').read_text())
+              if assessment.get('sharedCredential') else {})
     excluded_claims = set(overrides.get('excludeClaims', []))
     excluded_challenges = set(overrides.get('excludeChallenges', []))
+    if shared:
+        excluded_challenges.add('C5.6')
     for key in ('claims', 'challenges'):
-        catalog[key] = [dict(item, **overrides.get(key, {}).get(item['id'], {}))
+        catalog[key] = [{**item, **shared.get(key, {}).get(item['id'], {}),
+                         **overrides.get(key, {}).get(item['id'], {})}
                         for item in catalog[key]
                         if item['id'] not in excluded_claims | excluded_challenges
                         and item.get('claim') not in excluded_claims]
     retained_kits = {item.get('kit') for item in catalog['challenges']}
-    catalog['kits'] = {key: dict(value, **overrides.get('kits', {}).get(key, {}))
+    catalog['kits'] = {key: {**value, **shared.get('kits', {}).get(key, {}),
+                             **overrides.get('kits', {}).get(key, {})}
                        for key, value in catalog['kits'].items() if key in retained_kits}
     return catalog

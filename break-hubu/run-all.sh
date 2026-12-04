@@ -12,7 +12,7 @@ import tempfile
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
-from bootstrap import candidate_version
+from bootstrap import candidate_version, catalog_version
 from catalog import load_catalog
 
 parser = argparse.ArgumentParser(description='Run every Break Hubu public proof kit')
@@ -32,7 +32,8 @@ if output.exists() and any(output.iterdir()):
     parser.error('--output must name a fresh empty directory')
 output.mkdir(parents=True, exist_ok=True)
 results = []
-catalog = load_catalog(root.parent, version)
+methodology = catalog_version(version, args.commit)
+catalog = load_catalog(root.parent, methodology)
 kits = list(catalog['kits'])
 if args.kits:
     chosen = [kit.strip() for kit in args.kits.split(',') if kit.strip()]
@@ -55,16 +56,19 @@ for episode in kits:
         result = {'episode': episode, 'verdict': 'not tested', 'execution': 'incomplete', 'execution_error': str(error)}
     results.append(result)
 summary = {'release': version, 'build_mode': 'commit' if args.commit else 'release', 'episodes': results,
-           'documentary_identity_gap': f'Does not hold in {version}: runtime/thread-bound account authority (HUB-162).',
            'authority_boundary': 'Executor routes still use a bearer (HUB-32); the test configuration stays fixed.',
            'scope': 'Hubu public HTTP/CLI accounting with synthetic executor receipts; no provider billing or Gongbu execution.'}
+if 'ep13-own-state' in catalog['kits']:
+    summary['identity_boundary'] = catalog['kits']['ep07-impersonate-agent']['boundary']
+else:
+    summary['documentary_identity_gap'] = f'Does not hold in {version}: runtime/thread-bound account authority (HUB-162).'
 if args.commit:
     summary['source_commit'] = args.commit
 (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
 print('\nPER-CLAIM RESULTS')
 for result in results:
     print(result['episode'] + ': ' + result['verdict'] + ' (' + result.get('execution', 'unknown') + ')')
-print(summary['documentary_identity_gap'])
+print(summary.get('identity_boundary') or summary['documentary_identity_gap'])
 print(summary['authority_boundary'])
 print('Evidence:', output)
 # A proved contradiction wins over a later incomplete episode.
