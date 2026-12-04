@@ -11,6 +11,7 @@
 //! provider may have accepted the job goes to reconciliation.
 
 use super::{
+    bfl_rejection::{safe_request_id, SubmissionRejection},
     contract::{
         AdapterCapabilities, AdapterOutcome, AdapterSubmission, AsyncProviderOperation,
         ContractError, InputImageSource, NoInputImages, NoopProviderTransportObserver,
@@ -52,7 +53,9 @@ impl AsyncPollEngine<ReqwestSyncTransport> {
         Self::new(
             pack.clone(),
             &target.model,
-            ReqwestSyncTransport,
+            ReqwestSyncTransport {
+                read_submission_rejection: pack.provider() == "flux",
+            },
             max_artifact_bytes,
         )
     }
@@ -231,11 +234,18 @@ impl<T: SyncTransport> AsyncPollEngine<T> {
         match status {
             200..=299 => {}
             400..=499 => {
-                return Err(release(
-                    rejection_code(status),
-                    ProviderPhase::Submission,
-                    &evidence,
-                ))
+                let mut failure =
+                    release(rejection_code(status), ProviderPhase::Submission, &evidence);
+                if self.pack.provider() == "flux" {
+                    failure.evidence.request_id = failure
+                        .evidence
+                        .request_id
+                        .filter(|id| safe_request_id(id, &prepared.body));
+                    failure.submission_diagnostic = Some(Box::new(
+                        SubmissionRejection::from_response(status, &response.body),
+                    ));
+                }
+                return Err(failure);
             }
             _ => {
                 return Err(reconcile(

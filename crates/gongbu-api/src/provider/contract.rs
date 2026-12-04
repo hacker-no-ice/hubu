@@ -240,6 +240,9 @@ pub struct ProviderFailure {
     pub spend_disposition: SpendDisposition,
     #[serde(default)]
     pub evidence: ProviderEvidence,
+    /// Generated from allowlisted BFL submission evidence inside Gongbu.
+    #[serde(skip)]
+    pub(crate) submission_diagnostic: Option<Box<super::bfl_rejection::SubmissionRejection>>,
 }
 
 impl ProviderFailure {
@@ -249,6 +252,7 @@ impl ProviderFailure {
             phase,
             spend_disposition: SpendDisposition::Release,
             evidence: ProviderEvidence::default(),
+            submission_diagnostic: None,
         }
     }
 
@@ -258,6 +262,7 @@ impl ProviderFailure {
             phase,
             spend_disposition: SpendDisposition::Reconcile,
             evidence: ProviderEvidence::default(),
+            submission_diagnostic: None,
         }
     }
 
