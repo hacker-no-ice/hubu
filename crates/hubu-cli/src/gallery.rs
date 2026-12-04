@@ -54,6 +54,18 @@ pub(crate) fn native_command(
     hubu_home: &Path,
     args: &[String],
 ) -> Result<Command> {
+    let agent =
+        crate::agent_credential_path(&handoff.hubu_endpoint, Some(&handoff.operation_state_path))?;
+    crate::read_agent_credential(&agent)?;
+    native_command_for_agent(handoff, hubu_home, args, &agent)
+}
+
+fn native_command_for_agent(
+    handoff: &stack::CodexHandoff,
+    hubu_home: &Path,
+    args: &[String],
+    agent: &Path,
+) -> Result<Command> {
     let gongbu_endpoint = handoff
         .gongbu_endpoint
         .as_ref()
@@ -62,6 +74,7 @@ pub(crate) fn native_command(
         .gongbu_token_file
         .as_ref()
         .context("artifact reads require the profile's Gongbu credential")?;
+
     let mut command = Command::new(&handoff.mcp_server);
     command.args(args);
     // Profile-bound reads must not inherit credentials or mutation authority from
@@ -82,15 +95,14 @@ pub(crate) fn native_command(
     }
     command
         .env("HUBU_UNIFIED_HUBU_ENDPOINT", &handoff.hubu_endpoint)
-        .env(
-            "HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE",
-            handoff.agent_bearer_file()?,
-        )
+        .env("HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE", agent)
         .env("HUBU_UNIFIED_GONGBU_ENDPOINT", gongbu_endpoint)
         .env("HUBU_UNIFIED_GONGBU_BEARER_TOKEN_FILE", gongbu_token)
         .env(
             "HUBU_UNIFIED_OPERATION_STATE_PATH",
-            &handoff.operation_state_path,
+            crate::harness_setup::named_role_registry(agent)
+                .as_deref()
+                .unwrap_or(&handoff.operation_state_path),
         )
         .env(save_folders::ENV, save_folders::file_path(hubu_home)?);
     Ok(command)
@@ -106,7 +118,7 @@ mod tests {
             mcp_server: "/profile/bin/hubu-unified-mcp".into(),
             hubu_endpoint: "http://127.0.0.1:8787".into(),
             hubu_token_file: "/profile/hubu-token".into(),
-            agent_token_file: Some("/profile/agent-token".into()),
+            agent_token_file: None,
             _approval_token_file: None,
             _reconciliation_token_file: None,
             operation_state_path: "/profile/operations.sqlite3".into(),
@@ -119,7 +131,13 @@ mod tests {
             "--operation-handle".into(),
             "op_example".into(),
         ];
-        let command = native_command(&handoff, Path::new("/home/.hubu"), &args).unwrap();
+        let command = native_command_for_agent(
+            &handoff,
+            Path::new("/home/.hubu"),
+            &args,
+            Path::new("/harness/agent.token"),
+        )
+        .unwrap();
         assert_eq!(command.get_program(), handoff.mcp_server.as_os_str());
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
@@ -134,7 +152,7 @@ mod tests {
         );
         assert_eq!(
             environment[std::ffi::OsStr::new("HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE")],
-            Some(std::ffi::OsStr::new("/profile/agent-token"))
+            Some(std::ffi::OsStr::new("/harness/agent.token"))
         );
         assert_eq!(
             environment[std::ffi::OsStr::new("HUBU_UNIFIED_GONGBU_BEARER_TOKEN_FILE")],
@@ -156,8 +174,24 @@ mod tests {
             environment[std::ffi::OsStr::new("HUBU_MCP_TRUST_SPEND_APPROVAL")],
             None
         );
+        let role_file = Path::new("/harness/hubu/usr_example/hubu-design/agent.token");
+        let named =
+            native_command_for_agent(&handoff, Path::new("/home/.hubu"), &args, role_file).unwrap();
+        let named_env = named
+            .get_envs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(
+            named_env[std::ffi::OsStr::new("HUBU_UNIFIED_OPERATION_STATE_PATH")],
+            Some(role_file.with_file_name("operations.sqlite3").as_os_str())
+        );
         let mut hubu_only = handoff;
         hubu_only.gongbu_endpoint = None;
-        assert!(native_command(&hubu_only, Path::new("/home/.hubu"), &args).is_err());
+        assert!(native_command_for_agent(
+            &hubu_only,
+            Path::new("/home/.hubu"),
+            &args,
+            Path::new("/harness/agent.token")
+        )
+        .is_err());
     }
 }

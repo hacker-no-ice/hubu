@@ -903,12 +903,8 @@ fn start_missing_components(
     drop(started);
     let handoff = codex_handoff(profile, &crate::hubu_home())?;
     let codex_path = crate::default_codex_config_path();
-    if crate::codex_mcp::migrate_profile_config(
-        &codex_path,
-        &handoff,
-        &crate::save_folders::file_path(&crate::hubu_home())?,
-    ).with_context(|| "the stack is running; refresh the Codex configuration with `hubu init codex --stack-profile`")? {
-        println!("Updated the Hubu-managed Codex config. Restart Codex to use the agent credential.");
+    if crate::codex_mcp::profile_config_is_stale(&codex_path, &handoff)? {
+        println!("The managed Codex config needs a per-agent credential. Run `hubu init codex --stack-profile {}` and restart Codex.", profile.display());
     }
     let style = crate::terminal::stdout();
     println!(
@@ -935,10 +931,8 @@ fn prepare_managed_credential_storage(profile: &Path, manifest: &ActiveManifest)
         .generated_file_digests
         .contains_key("hubu-launch.json")
     {
-        for path in [&paths.hubu_auth, &paths.hubu_agent] {
-            if let Some(parent) = path.parent() {
-                directories.push(parent.to_path_buf());
-            }
+        if let Some(parent) = paths.hubu_auth.parent() {
+            directories.push(parent.to_path_buf());
         }
     }
     if paths.managed_gongbu_handoff {

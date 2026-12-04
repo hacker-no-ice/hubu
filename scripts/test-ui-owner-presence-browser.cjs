@@ -35,7 +35,6 @@ async function main() {
     HUBU_LOG_STDERR: '0',
     HUBU_DB_PATH: join(directory, 'hubu.sqlite'),
     HUBU_AUTH_TOKEN: 'isolated-portal-owner-fixture',
-    HUBU_AGENT_TOKEN: 'isolated-portal-agent-fixture',
     HUBU_OWNER_PRESENCE_PROVIDER: 'fixture',
     HUBU_OWNER_PRESENCE_FIXTURE_RATE_LIMIT: 'on',
     // Init, policy, budget, two override changes, approval, two budget changes, then refusals.

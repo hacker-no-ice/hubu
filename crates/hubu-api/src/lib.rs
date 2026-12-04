@@ -123,7 +123,7 @@ const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
 #[cfg(test)]
 const TEST_AUTH_TOKEN: &str = "test-local-auth-token";
 #[cfg(test)]
-const TEST_AGENT_TOKEN: &str = "test-local-agent-token";
+const RETIRED_TEST_TOKEN: &str = "hubu_agent_f81d4fae-7dec-11d0-a765-00a0c91e6bf6";
 #[cfg(test)]
 const TEST_APPROVAL_TOKEN: &str = "test-human-approval-token";
 #[cfg(test)]
@@ -279,7 +279,6 @@ impl ServerState {
             "local_api_auth_configured",
             json!({
                 "source": auth.source(),
-                "agent_source": auth.agent_source(),
                 "owner_user_id": default_user.id.to_string(),
                 "owner_user_pub_id": default_user.pub_id,
             }),
@@ -449,51 +448,47 @@ fn default_presence_provider(
 struct LocalAuth {
     token_hash: String,
     token_source: String,
-    agent_token_hash: String,
-    agent_token_source: String,
+    retired_agent_hashes: Vec<String>,
     owner_user_id: Mutex<UserId>,
 }
 
 impl LocalAuth {
     fn new(owner_user_id: UserId) -> Result<Self> {
         let token = load_local_auth_token()?;
-        let agent_token = load_local_agent_token()?;
-        if constant_time_eq(
-            hash_token(&agent_token.value).as_bytes(),
-            hash_token(&token.value).as_bytes(),
-        ) {
+        let retired_agent_hashes = retired_agent_hashes()?;
+        let owner_hash = hash_token(&token.value);
+        if retired_agent_hashes
+            .iter()
+            .any(|hash| constant_time_eq(hash.as_bytes(), owner_hash.as_bytes()))
+        {
             return Err(anyhow!(
                 "Hubu agent credential must be distinct from the owner credential"
             ));
         }
         Ok(Self {
-            token_hash: hash_token(&token.value),
+            token_hash: owner_hash,
             token_source: token.source,
-            agent_token_hash: hash_token(&agent_token.value),
-            agent_token_source: agent_token.source,
+            retired_agent_hashes,
             owner_user_id: Mutex::new(owner_user_id),
         })
-    }
-
-    /// Classifies a presented bearer. Each class has its own credential;
-    /// later releases add per-agent and executor classes.
-    fn classify(&self, token: &str) -> Option<CredentialClass> {
-        let presented = hash_token(token);
-        let owner = constant_time_eq(presented.as_bytes(), self.token_hash.as_bytes());
-        let agent = constant_time_eq(presented.as_bytes(), self.agent_token_hash.as_bytes());
-        match (owner, agent) {
-            (true, _) => Some(CredentialClass::Owner),
-            (false, true) => Some(CredentialClass::Agent),
-            (false, false) => None,
-        }
     }
 
     fn source(&self) -> &str {
         &self.token_source
     }
 
-    fn agent_source(&self) -> &str {
-        &self.agent_token_source
+    fn is_retired_agent(&self, token: &str) -> bool {
+        // Generated v0.3.0 bearers remain recognizable after their file is removed.
+        if token
+            .strip_prefix(AGENT_TOKEN_PREFIX)
+            .is_some_and(|suffix| suffix.parse::<AgentSessionId>().is_ok())
+        {
+            return true;
+        }
+        let presented = hash_token(token);
+        self.retired_agent_hashes
+            .iter()
+            .any(|hash| constant_time_eq(presented.as_bytes(), hash.as_bytes()))
     }
 
     fn owner_user_id(&self) -> Result<UserId> {
@@ -578,65 +573,22 @@ fn load_local_auth_token() -> Result<LoadedLocalAuthToken> {
     }
 }
 
-fn load_local_agent_token() -> Result<LoadedLocalAuthToken> {
-    #[cfg(test)]
-    if env::var(AGENT_TOKEN_ENV).is_err() && env::var(AGENT_TOKEN_FILE_ENV).is_err() {
-        return Ok(LoadedLocalAuthToken {
-            value: TEST_AGENT_TOKEN.to_string(),
-            source: "test".to_string(),
-        });
-    }
-
+/// Read old operator-supplied values only to reject them, including on public routes.
+fn retired_agent_hashes() -> Result<Vec<String>> {
+    let mut hashes = Vec::new();
     if let Ok(token) = env::var(AGENT_TOKEN_ENV) {
-        let token = token.trim().to_string();
-        if token.is_empty() {
-            return Err(anyhow!("{AGENT_TOKEN_ENV} cannot be empty"));
+        if !token.trim().is_empty() {
+            hashes.push(hash_token(token.trim()));
         }
-        return Ok(LoadedLocalAuthToken {
-            value: token,
-            source: AGENT_TOKEN_ENV.to_string(),
-        });
     }
-
     let path = agent_token_file_path();
-    let file_generated = credential_file_is_generated(
-        AGENT_TOKEN_FILE_ENV,
-        launch_config::AGENT_TOKEN_FILE_GENERATED_ENV,
-    );
     match read_token_file(&path) {
-        Ok(contents) => {
-            let token = contents.trim().to_string();
-            if token.is_empty() {
-                return Err(anyhow!(
-                    "Hubu agent token file `{}` is empty",
-                    path.display()
-                ));
-            }
-            if file_generated {
-                validate_generated_file_token(&token, AGENT_TOKEN_PREFIX, &path)?;
-            }
-            Ok(LoadedLocalAuthToken {
-                value: token,
-                source: path.display().to_string(),
-            })
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if !file_generated {
-                return Err(anyhow!(
-                    "Hubu agent token file `{}` is externally supplied and does not exist",
-                    path.display()
-                ));
-            }
-            let token = create_token_file(&path, AGENT_TOKEN_PREFIX, file_generated)?;
-            Ok(LoadedLocalAuthToken {
-                value: token,
-                source: path.display().to_string(),
-            })
-        }
-        Err(error) => {
-            Err(error).with_context(|| format!("read Hubu agent token file `{}`", path.display()))
-        }
+        Ok(token) if !token.trim().is_empty() => hashes.push(hash_token(token.trim())),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("read retired Hubu agent credential"),
     }
+    Ok(hashes)
 }
 
 fn auth_token_file_path() -> PathBuf {
@@ -2369,8 +2321,7 @@ fn spend_retry_error_response(error: &anyhow::Error) -> (u16, Option<Value>) {
 
 /// Which class of local bearer presented a request.
 ///
-/// v0.3.1 has the owner credential, agent credentials (each agent's own, or
-/// the shared v0.3.0 credential while it lasts), and registration
+/// v0.3.1 has the owner credential, per-agent credentials and registration
 /// credentials. Executor credentials follow in v0.3.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CredentialClass {
@@ -2632,6 +2583,20 @@ fn is_public_route(request: &HttpRequest) -> bool {
     )
 }
 
+fn retired_shared_response(request: &HttpRequest, state: &ServerState) -> Option<HttpResponse> {
+    if request
+        .headers
+        .get("authorization")
+        .and_then(|header| header.split_once(' '))
+        .is_some_and(|(scheme, token)| {
+            scheme.eq_ignore_ascii_case("bearer") && state.auth.is_retired_agent(token.trim())
+        })
+    {
+        return Some(agent_credentials::CredentialRefusal::retired_shared().response());
+    }
+    None
+}
+
 // Defense in depth around the bearer token: require JSON POSTs, reject browser
 // origins, and keep protected traffic on loopback hosts. These checks reduce
 // common localhost attack paths, but the token remains the actual local
@@ -2687,9 +2652,13 @@ fn authenticate_request(
         return Err(anyhow!("invalid authorization bearer token"));
     }
     let token = token.trim();
-    match state.auth.classify(token) {
-        Some(class) => Ok(agent_credentials::Principal::shared(class)),
-        None => agent_credentials::resolve_principal(token, state),
+    if constant_time_eq(
+        hash_token(token).as_bytes(),
+        state.auth.token_hash.as_bytes(),
+    ) {
+        Ok(agent_credentials::Principal::owner())
+    } else {
+        agent_credentials::resolve_principal(token, state)
     }
 }
 
@@ -7980,8 +7949,10 @@ lease_profiles:
         let body = json!({ "agent_id": agent_id, "name": "renamed", "reason": "x" });
 
         // The agent credential (agent sessions, the unified MCP) cannot rename.
+        let token =
+            credential_routes::active_token(&state, registered["account_id"].as_str().unwrap());
         let agent_only = route(
-            credential_request_with_body("POST", "/agents/rename", TEST_AGENT_TOKEN, body.clone()),
+            credential_request_with_body("POST", "/agents/rename", &token, body.clone()),
             &state,
         );
         assert_eq!(agent_only.status, 403);
@@ -8500,7 +8471,7 @@ lease_profiles:
                 "{method} {sample} must resolve to its declaration {pattern}"
             );
 
-            for token in [TEST_AGENT_TOKEN, &tokens[0], &tokens[1]] {
+            for token in &tokens {
                 let agent = route(credential_request(method, sample, token), &state);
                 assert!(!agent.body.to_string().contains(token));
                 match access {
@@ -8549,12 +8520,49 @@ lease_profiles:
     }
 
     #[test]
+    fn shared_credential_is_retired_on_every_route() {
+        let (_path, mut state) = credential_routes::temp_state("retired");
+        let custom = "retired-operator-supplied-fixture";
+        state.auth.retired_agent_hashes.push(hash_token(custom));
+        for (method, path) in ROUTE_SAMPLES
+            .iter()
+            .map(|(method, path, _)| (*method, *path))
+            .chain([
+                ("GET", "/health"),
+                ("GET", "/version"),
+                ("GET", "/registration/guidance"),
+                ("GET", "/.well-known/hubu-agent-registration.json"),
+                ("GET", "/spend/executor/guidance"),
+                ("GET", "/.well-known/hubu-spend-executor.json"),
+                ("GET", "/unknown"),
+            ])
+        {
+            for token in [RETIRED_TEST_TOKEN, custom] {
+                let response = route(credential_request(method, path, token), &state);
+                assert_eq!(response.status, 401, "{method} {path}");
+                assert_eq!(response.body["error_code"], "agent_credential_revoked");
+                let message = response.body["error"].as_str().unwrap();
+                assert!(
+                    message.contains("hubu init <harness>")
+                        && message.contains("hubu agent confirm --pending")
+                );
+                assert!(!response.body.to_string().contains(token));
+            }
+        }
+        std::fs::remove_file(_path).ok();
+    }
+
+    #[test]
     fn agent_credential_is_denied_on_undeclared_routes() {
-        let path = std::env::temp_dir().join(format!("hubu-api-deny-{}.sqlite", UserId::new()));
-        let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
+        let (path, state) = credential_routes::temp_state("deny");
+        let (agent, registered) = credential_routes::pending_agent(&state, "unknown-route", 35);
+        assert_eq!(
+            credential_routes::confirm(&state, registered["agent_id"].as_str().unwrap()).status,
+            200
+        );
         for (method, path) in [("GET", "/not-a-route"), ("POST", "/budgets/raise")] {
             assert_eq!(route_access(method, path), RouteAccess::OwnerAction);
-            let response = route(credential_request(method, path, TEST_AGENT_TOKEN), &state);
+            let response = route(credential_request(method, path, &agent.token), &state);
             assert!(is_owner_authority_rejection(&response));
         }
         std::fs::remove_file(path).ok();

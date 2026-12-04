@@ -73,26 +73,44 @@ fn replace_config(path: &Path, contents: &str) -> Result<()> {
 
 const BEARER_FILE: &str = "HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE";
 const STATE_PATH: &str = "HUBU_UNIFIED_OPERATION_STATE_PATH";
-const PROMPT_TOOL: &str = "hubu_prompt_spend_approval";
-const RETIRED_APPROVAL_TOOL: &str = "hubu_resolve_spend_approval";
-const RETIRED_ENV: &[&str] = &[
-    "HUBU_UNIFIED_HUBU_BEARER_TOKEN",
-    "HUBU_AUTH_TOKEN",
-    "HUBU_AUTH_TOKEN_FILE",
-    "HUBU_APPROVAL_TOKEN",
-    "HUBU_APPROVAL_TOKEN_FILE",
-    "HUBU_RECONCILIATION_TOKEN",
-    "HUBU_RECONCILIATION_TOKEN_FILE",
-    "HUBU_MCP_TRUST_CLIENT_APPROVAL",
-    "HUBU_MCP_TRUST_SPEND_APPROVAL",
-];
-
-fn stale_profile_block(
-    existing: &str,
-    handoff: &crate::stack::CodexHandoff,
-) -> Result<Option<toml::Table>> {
-    let Some((start, end)) = managed_block_range(existing, "hubu")? else {
+/// Resolve only the default Codex entry belonging to the selected profile.
+pub(crate) fn profile_agent_file(
+    config: &str,
+    endpoint: &str,
+    state: &Path,
+) -> Result<Option<std::path::PathBuf>> {
+    let config = config
+        .parse::<toml::Table>()
+        .map_err(|_| anyhow!("invalid Codex config TOML"))?;
+    let Some(entry) = config
+        .get("mcp_servers")
+        .and_then(|servers| servers.get("hubu"))
+    else {
         return Ok(None);
+    };
+    let field = |name| entry.get("env")?.get(name)?.as_str();
+    if field("HUBU_UNIFIED_HUBU_ENDPOINT") != Some(endpoint)
+        || field(STATE_PATH).map(Path::new) != Some(state)
+    {
+        return Ok(None);
+    }
+    let args = entry.get("args").and_then(toml::Value::as_array);
+    Ok(args
+        .and_then(|args| {
+            args.windows(2)
+                .find(|arg| arg[0].as_str() == Some("--credential-file"))
+        })
+        .and_then(|arg| arg[1].as_str())
+        .map(Into::into))
+}
+
+pub(crate) fn profile_config_is_stale(
+    path: &Path,
+    handoff: &crate::stack::CodexHandoff,
+) -> Result<bool> {
+    let existing = read_config(path)?;
+    let Some((start, end)) = managed_block_range(&existing, "hubu")? else {
+        return Ok(false);
     };
     let block = existing
         .lines()
@@ -105,7 +123,7 @@ fn stale_profile_block(
         .get("mcp_servers")
         .and_then(|servers| servers.get("hubu"))
     else {
-        return Ok(None);
+        return Ok(false);
     };
     if server
         .get("args")
@@ -115,10 +133,10 @@ fn stale_profile_block(
                 .any(|value| value.as_str() == Some("--credential-file"))
         })
     {
-        return Ok(None);
+        return Ok(false);
     }
     let Some(env) = server.get("env") else {
-        return Ok(None);
+        return Ok(false);
     };
     let references = |key: &str, path: &Path| {
         env.get(key)
@@ -140,110 +158,7 @@ fn stale_profile_block(
                 .as_deref()
                 .is_some_and(|path| references(BEARER_FILE, path))
     };
-    if !matches_profile {
-        return Ok(None);
-    }
-    let agent = handoff.agent_bearer_file()?;
-    let has_prompt = server
-        .get("tools")
-        .and_then(|tools| tools.get(PROMPT_TOOL))
-        .is_some();
-    let stale = !references(BEARER_FILE, agent)
-        || !has_prompt
-        || RETIRED_ENV.iter().any(|key| env.get(*key).is_some());
-    Ok(stale.then_some(managed))
-}
-
-pub(crate) fn profile_config_is_stale(
-    path: &Path,
-    handoff: &crate::stack::CodexHandoff,
-) -> Result<bool> {
-    Ok(stale_profile_block(&read_config(path)?, handoff)?.is_some())
-}
-
-pub(crate) fn migrate_profile_config(
-    path: &Path,
-    handoff: &crate::stack::CodexHandoff,
-    save_folders_file: &Path,
-) -> Result<bool> {
-    let existing = read_config(path)?;
-    let Some(mut managed) = stale_profile_block(&existing, handoff)? else {
-        return Ok(false);
-    };
-    let server = managed
-        .get_mut("mcp_servers")
-        .and_then(|servers| servers.get_mut("hubu"))
-        .and_then(toml::Value::as_table_mut)
-        .ok_or_else(|| anyhow!("the Hubu-managed Codex server is not a table"))?;
-    // Only update Hubu-owned connection settings. Keep an operator's
-    // explicit disabled state, wrappers, timeouts, and other tool settings.
-    if server
-        .get("command")
-        .and_then(toml::Value::as_str)
-        .is_some_and(|value| {
-            Path::new(value)
-                .file_name()
-                .is_some_and(|name| name == "hubu-unified-mcp")
-        })
-    {
-        server.insert(
-            "command".into(),
-            handoff.mcp_server.display().to_string().into(),
-        );
-    }
-    let env = server
-        .get_mut("env")
-        .and_then(toml::Value::as_table_mut)
-        .ok_or_else(|| anyhow!("the Hubu-managed Codex server environment is not a table"))?;
-    for key in RETIRED_ENV {
-        env.remove(*key);
-    }
-    for (key, value) in [
-        (
-            BEARER_FILE,
-            handoff.agent_bearer_file()?.display().to_string(),
-        ),
-        (
-            STATE_PATH,
-            handoff.operation_state_path.display().to_string(),
-        ),
-        ("HUBU_UNIFIED_HUBU_ENDPOINT", handoff.hubu_endpoint.clone()),
-    ] {
-        env.insert(key.into(), value.into());
-    }
-    env.entry("HUBU_UNIFIED_SAVE_FOLDERS_FILE".to_owned())
-        .or_insert_with(|| save_folders_file.display().to_string().into());
-    let gongbu_endpoint = "HUBU_UNIFIED_GONGBU_ENDPOINT";
-    let gongbu_bearer = "HUBU_UNIFIED_GONGBU_BEARER_TOKEN_FILE";
-    if let Some((endpoint, token)) = handoff
-        .gongbu_endpoint
-        .as_ref()
-        .zip(handoff.gongbu_token_file.as_ref())
-    {
-        env.insert(gongbu_endpoint.into(), endpoint.clone().into());
-        env.insert(gongbu_bearer.into(), token.display().to_string().into());
-    } else {
-        env.remove(gongbu_endpoint);
-        env.remove(gongbu_bearer);
-    }
-
-    let tools = server
-        .entry("tools".to_owned())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| anyhow!("the Hubu-managed Codex tools configuration is not a table"))?;
-    tools.remove(RETIRED_APPROVAL_TOOL);
-    tools.entry(PROMPT_TOOL.to_owned()).or_insert_with(|| {
-        toml::Value::Table(toml::Table::from_iter([(
-            "approval_mode".to_owned(),
-            "approve".into(),
-        )]))
-    });
-    let managed =
-        toml::to_string(&managed).context("serialize the updated Hubu-managed Codex block")?;
-    let block = format!("{MANAGED_BEGIN}\n{managed}{MANAGED_END}\n");
-    replace_config(path, &upsert(&existing, "hubu", &block, false)?)?;
-    Ok(true)
+    Ok(matches_profile)
 }
 
 fn markers(name: &str) -> (String, String) {
@@ -348,7 +263,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upgrades_only_the_started_profiles_managed_block() {
+    fn default_agent_file_matches_both_profile_endpoint_and_registry() {
+        let config = r#"[mcp_servers.hubu]
+args = ["--credential-file", "/codex/hubu/user/hubu/agent.token"]
+[mcp_servers.hubu.env]
+HUBU_UNIFIED_HUBU_ENDPOINT = "http://localhost:8787"
+HUBU_UNIFIED_OPERATION_STATE_PATH = "/profile/ops"
+"#;
+        let state = Path::new("/profile/ops");
+        let endpoint = "http://localhost:8787";
+        assert_eq!(
+            profile_agent_file(config, endpoint, state)
+                .unwrap()
+                .as_deref(),
+            Some(Path::new("/codex/hubu/user/hubu/agent.token"))
+        );
+        assert!(profile_agent_file(config, "http://localhost:9999", state)
+            .unwrap()
+            .is_none());
+        assert!(
+            profile_agent_file(config, endpoint, Path::new("/other/ops"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn detects_only_the_started_profiles_legacy_block() {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config.toml");
         let existing = append_block(r#"model = "keep-me""#, &format!(
@@ -365,47 +306,8 @@ mod tests {
             }))
             .unwrap()
         };
-        let save_folders = Path::new("/custom/save-folders.json");
-        assert!(!migrate_profile_config(&config, &handoff("beta"), save_folders).unwrap());
+        assert!(!profile_config_is_stale(&config, &handoff("beta")).unwrap());
+        assert!(profile_config_is_stale(&config, &handoff("alpha")).unwrap());
         assert_eq!(read_config(&config).unwrap(), existing);
-
-        assert!(profile_config_is_stale(&config, &handoff("alpha")).unwrap());
-        assert!(migrate_profile_config(&config, &handoff("alpha"), save_folders).unwrap());
-        let upgraded = read_config(&config).unwrap();
-        assert!(upgraded.contains(r#"model = "keep-me""#));
-        assert!(
-            upgraded.contains(r#"HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE = "/profiles/alpha/agent""#)
-        );
-        assert!(upgraded
-            .contains(r#"HUBU_UNIFIED_OPERATION_KEY_DB = "/custom/operation-keys.sqlite3""#));
-        let parsed = toml::from_str::<toml::Value>(&upgraded).unwrap();
-        let hubu = &parsed["mcp_servers"]["hubu"];
-        assert_eq!(hubu["enabled"].as_bool(), Some(false));
-        assert_eq!(hubu["command"].as_str(), Some("old-mcp"));
-        assert_eq!(
-            hubu["args"].as_array().unwrap()[0].as_str(),
-            Some("--wrapper")
-        );
-        assert_eq!(hubu["tool_timeout_sec"].as_integer(), Some(99));
-        assert_eq!(
-            hubu["tools"]["custom"]["approval_mode"].as_str(),
-            Some("prompt")
-        );
-        assert!(upgraded.contains("hubu_prompt_spend_approval"));
-        assert!(!upgraded.contains("/profiles/alpha/owner"));
-        assert!(!upgraded.contains("HUBU_APPROVAL_TOKEN_FILE"));
-        assert!(!upgraded.contains("HUBU_MCP_TRUST_CLIENT_APPROVAL"));
-        assert!(!profile_config_is_stale(&config, &handoff("alpha")).unwrap());
-        assert!(!migrate_profile_config(&config, &handoff("alpha"), save_folders).unwrap());
-        assert_eq!(read_config(&config).unwrap(), upgraded);
-        // A literal bearer takes precedence over the file in unified MCP.
-        let shadowed = upgraded.replace(
-            "[mcp_servers.hubu.env]",
-            "[mcp_servers.hubu.env]\nHUBU_UNIFIED_HUBU_BEARER_TOKEN = \"owner-bearer-override\"",
-        );
-        fs::write(&config, shadowed).unwrap();
-        assert!(profile_config_is_stale(&config, &handoff("alpha")).unwrap());
-        assert!(migrate_profile_config(&config, &handoff("alpha"), save_folders).unwrap());
-        assert_eq!(read_config(&config).unwrap(), upgraded);
     }
 }

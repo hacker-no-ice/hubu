@@ -333,12 +333,12 @@ fn resolve_credential_paths(
         &hubu_root.join("auth"),
         "credentials.toml:files.hubu_auth",
     )?;
-    let hubu_agent = resolve_credential_path(
-        files.and_then(|value| value.hubu_agent.as_deref()),
-        hubu_managed,
-        &hubu_root.join("agent"),
-        "credentials.toml:files.hubu_agent",
-    )?;
+    let default_retired = hubu_root.join("agent");
+    let retired = files
+        .and_then(|files| files.hubu_agent.as_deref())
+        .unwrap_or(&default_retired);
+    validate_safe_absolute(retired, "credentials.toml:files.hubu_agent")?;
+    let hubu_agent = resolve_existing_prefix(retired)?;
     let gongbu_caller = Some(resolve_credential_path(
         files.and_then(|value| value.gongbu_caller.as_deref()),
         gongbu_handoff_managed,
@@ -866,19 +866,6 @@ pub(crate) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
             Ok(())
         }
         _ => bail!("unknown stack command `{subcommand}`"),
-    }
-}
-
-impl CodexHandoff {
-    /// The agent credential for the unified MCP and other agent clients. A
-    /// handoff rendered before the owner/agent split has none; the profile
-    /// must be re-rendered rather than falling back to the owner credential.
-    pub(crate) fn agent_bearer_file(&self) -> Result<&Path> {
-        self.agent_token_file.as_deref().ok_or_else(|| {
-            anyhow!(
-                "this stack profile predates the agent credential; run `hubu stack start` to issue it"
-            )
-        })
     }
 }
 
@@ -1929,7 +1916,7 @@ fn render_generation(
             "auth_token_file": hubu_auth,
             "auth_token_file_generated": credential_files.and_then(|files| files.hubu_auth.as_ref()).is_none(),
             "agent_token_file": hubu_agent,
-            "agent_token_file_generated": credential_files.and_then(|files| files.hubu_agent.as_ref()).is_none(),
+            "agent_token_file_generated": false,
         });
         write_generated_json(
             generation,
@@ -2029,7 +2016,7 @@ fn render_generation(
         mcp_server: unified_mcp.to_path_buf(),
         hubu_endpoint: hubu_endpoint.clone(),
         hubu_token_file: hubu_auth.to_path_buf(),
-        agent_token_file: Some(hubu_agent.to_path_buf()),
+        agent_token_file: None,
         _approval_token_file: None,
         _reconciliation_token_file: None,
         operation_state_path,
@@ -3343,19 +3330,8 @@ fn missing_fields(
     let files = credentials.files.as_ref();
     let hubu_external =
         stack.hubu.as_ref().and_then(|value| value.ownership) == Some(Ownership::External);
-    for (value, path) in [
-        (
-            files.and_then(|value| value.hubu_auth.as_ref()),
-            "credentials.toml:files.hubu_auth",
-        ),
-        (
-            files.and_then(|value| value.hubu_agent.as_ref()),
-            "credentials.toml:files.hubu_agent",
-        ),
-    ] {
-        if hubu_external && value.is_none() {
-            missing.push(path.into());
-        }
+    if hubu_external && files.and_then(|files| files.hubu_auth.as_ref()).is_none() {
+        missing.push("credentials.toml:files.hubu_auth".into());
     }
     let gongbu_ownership = stack.gongbu.as_ref().and_then(|value| value.ownership);
     let has_gongbu_hubu_reference = credentials.opaque.contains_key("gongbu_hubu");
@@ -4208,7 +4184,7 @@ schema_version = 1
 # External/advanced service example:
 # [files]
 # hubu_auth = "/absolute/path/to/hubu.auth-token"
-# hubu_agent = "/absolute/path/to/hubu.agent-token"
+# v0.3.0 files.hubu_agent is accepted only to recognize a retired credential.
 # gongbu_caller = "/absolute/path/to/gongbu.caller-token"
 
 # Advanced Gongbu bootstrap overrides are resolved by Gongbu, not by rendering.

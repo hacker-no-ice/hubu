@@ -3570,7 +3570,7 @@
           "id": "wrong-operation",
           "operation": "void",
           "expect": {
-            "status": 400
+            "status": 404
           },
           "body": {
             "spend_auth_token_id": "${void_token}",

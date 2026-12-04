@@ -9,7 +9,7 @@ use hubu_common::ids::AgentAccountId;
 /// Whose data a read may return.
 #[derive(Clone, Debug)]
 pub(super) enum ReadScope {
-    /// The owner, and the shared v0.3.0 agent credential (owner decision).
+    /// The owner.
     Owner,
     /// One agent's own credential: only its account's records.
     Account {

@@ -314,6 +314,7 @@ HUBU_MCP_TRUST_CLIENT_APPROVAL = "1"
         ),
     )
     .unwrap();
+    let previous_config = fs::read_to_string(&codex_config).unwrap();
     let started = Command::new(hubu())
         .env("CODEX_HOME", &codex_home)
         .args(["stack", "start", "--profile", profile_arg])
@@ -322,17 +323,8 @@ HUBU_MCP_TRUST_CLIENT_APPROVAL = "1"
     assert_success(&started);
     let stdout = String::from_utf8_lossy(&started.stdout);
     assert!(stdout.contains("running_ready"));
-    assert!(stdout.contains("Updated the Hubu-managed Codex config"));
-    let migrated = fs::read_to_string(codex_config).unwrap();
-    assert!(migrated.contains("hubu-agent"));
-    assert!(migrated.contains(r#"model = "keep-me""#));
-    for retired in [
-        "hubu-auth",
-        "hubu-approval",
-        "HUBU_MCP_TRUST_CLIENT_APPROVAL",
-    ] {
-        assert!(!migrated.contains(retired));
-    }
+    assert!(stdout.contains("hubu init codex"));
+    assert_eq!(fs::read_to_string(codex_config).unwrap(), previous_config);
     assert!(root.path().join("hubu-approval").is_file());
     assert!(root.path().join("hubu-reconciliation").is_file());
 

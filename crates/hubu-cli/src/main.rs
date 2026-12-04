@@ -35,8 +35,7 @@ const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8787";
 const AUTH_TOKEN_ENV: &str = "HUBU_AUTH_TOKEN";
 const AUTH_TOKEN_FILE_ENV: &str = "HUBU_AUTH_TOKEN_FILE";
 const DEFAULT_AUTH_TOKEN_FILE: &str = "hubu.auth-token";
-const AGENT_TOKEN_ENV: &str = "HUBU_AGENT_TOKEN";
-const AGENT_TOKEN_FILE_ENV: &str = "HUBU_AGENT_TOKEN_FILE";
+const AGENT_CREDENTIAL_FILE_ENV: &str = "HUBU_AGENT_CREDENTIAL_FILE";
 
 const APPROVAL_TOKEN_ENV: &str = "HUBU_APPROVAL_TOKEN";
 const APPROVAL_TOKEN_FILE_ENV: &str = "HUBU_APPROVAL_TOKEN_FILE";
@@ -110,7 +109,7 @@ impl std::error::Error for HttpApplicationError {}
 enum CredentialSources {
     ActiveProfile {
         auth: PathBuf,
-        agent: Option<PathBuf>,
+        operation_state: Option<PathBuf>,
     },
     Legacy,
 }
@@ -158,7 +157,7 @@ impl CliContext {
                 base_url: handoff.hubu_endpoint,
                 credentials: CredentialSources::ActiveProfile {
                     auth: handoff.hubu_token_file,
-                    agent: handoff.agent_token_file,
+                    operation_state: Some(handoff.operation_state_path),
                 },
             });
         }
@@ -454,7 +453,13 @@ fn protocol(base_url: &CliContext, args: Vec<String>) -> Result<()> {
 }
 
 fn agent_registration_protocol(base_url: &CliContext) -> Result<()> {
-    let response = get_json(base_url, "/registration/guidance")?;
+    let response = request_json(
+        base_url,
+        "GET",
+        "/registration/guidance",
+        None,
+        RequestMode::Public,
+    )?;
     println!("{}", serde_json::to_string_pretty(&response)?);
     Ok(())
 }
@@ -789,8 +794,14 @@ fn register_agent(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
     }
 
     print_registration_review(&prepared);
-    let response = post_json(base_url, "/agents/register", prepared.envelope.clone())
-        .map_err(registration_conflict_error)?;
+    let response = request_json(
+        base_url,
+        "POST",
+        "/agents/register",
+        Some(prepared.envelope.clone()),
+        RequestMode::RegistrationContext,
+    )
+    .map_err(registration_conflict_error)?;
 
     let headline = match response.get("identity_resolution").and_then(Value::as_str) {
         Some("reused") | Some("alias") => "Agent already registered; reused existing records",
@@ -918,7 +929,13 @@ fn prepare_registration(
     if report.model.is_some() != report.model_provider.is_some() {
         bail!("provide both --model and --model-provider");
     }
-    let guidance = get_json(base_url, "/registration/guidance")?;
+    let guidance = request_json(
+        base_url,
+        "GET",
+        "/registration/guidance",
+        None,
+        RequestMode::Public,
+    )?;
     let protocol_version = string_at(&guidance, "protocol_version")?;
     let user = match env::var("HUBU_REGISTRATION_OWNER_ID") {
         Ok(id) => json!({"user_id": id}),
@@ -3085,7 +3102,7 @@ fn print_spending_target_warnings(response: &Value) -> Result<()> {
 }
 
 fn health(base_url: &CliContext) -> Result<()> {
-    let response = get_json(base_url, "/health")?;
+    let response = request_json(base_url, "GET", "/health", None, RequestMode::Public)?;
     let style = terminal::stdout();
     println!(
         "{}: {}",
@@ -3103,6 +3120,7 @@ fn version() -> Result<()> {
 #[derive(Clone, Copy)]
 enum RequestMode {
     Agent,
+    Public,
     RegistrationContext,
     Owner,
     OwnerAction,
@@ -3135,13 +3153,66 @@ fn request_json_status(
     mode: RequestMode,
 ) -> Result<(u16, Value)> {
     let target = client.target()?;
-    let (host, port) = parse_base_url(&target.base_url)?;
-    let body_text = body.map(|body| body.to_string()).unwrap_or_default();
     let token = match mode {
+        RequestMode::Public => None,
         RequestMode::Agent => target.agent_token()?,
         RequestMode::RegistrationContext => target.registration_context_token()?,
         _ => target.owner_token()?,
     };
+    if matches!(mode, RequestMode::Agent)
+        && method == "POST"
+        && matches!(path, "/spend" | "/spend/authorize" | "/spend/void")
+    {
+        let (status, opened) = send_json(
+            target,
+            "POST",
+            "/agents/sessions",
+            Some(json!({"client_name":"hubu-cli", "client_version":env!("CARGO_PKG_VERSION")})),
+            mode,
+            token.as_deref(),
+            None,
+        )?;
+        if status != 200 {
+            return Ok((status, opened));
+        }
+        let id = string_at(&opened, "session_id")?;
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || id.is_empty()
+        {
+            bail!("server returned an invalid session id");
+        }
+        let result = send_json(target, method, path, body, mode, token.as_deref(), Some(id));
+        // A failed close expires through the server's idle timeout. Keep the spend outcome.
+        let _ = send_json(
+            target,
+            "POST",
+            "/agents/sessions/end",
+            Some(json!({})),
+            mode,
+            token.as_deref(),
+            Some(id),
+        );
+        return result;
+    }
+    send_json(target, method, path, body, mode, token.as_deref(), None)
+}
+
+fn send_json(
+    target: &ClientTarget,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    mode: RequestMode,
+    token: Option<&str>,
+    session: Option<&str>,
+) -> Result<(u16, Value)> {
+    let (host, port) = parse_base_url(&target.base_url)?;
+    let body_text = body.map(|body| body.to_string()).unwrap_or_default();
+    let session_header = session
+        .map(|id| format!("Hubu-Session: {id}\r\n"))
+        .unwrap_or_default();
     let authorization_header = token
         .map(|token| format!("Authorization: Bearer {token}\r\n"))
         .unwrap_or_default();
@@ -3168,7 +3239,7 @@ fn request_json_status(
     }
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{authorization_header}X-Hubu-Client: {client_name}\r\n{options_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{authorization_header}{session_header}X-Hubu-Client: {client_name}\r\n{options_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body_text.len(),
         body_text
     )?;
@@ -3375,26 +3446,45 @@ impl ClientTarget {
         if let Some(token) = configured_token(AUTH_TOKEN_ENV, AUTH_TOKEN_FILE_ENV)? {
             return Ok(Some(token));
         }
-        self.agent_token()
+        if env::var_os(AGENT_CREDENTIAL_FILE_ENV).is_some() {
+            return self.agent_token();
+        }
+        legacy_auth_token()
     }
 
     fn agent_token(&self) -> Result<Option<String>> {
-        match &self.credentials {
-            CredentialSources::ActiveProfile { agent, .. } => {
-                let path = agent.as_deref().ok_or_else(|| anyhow!(
-                    "this stack profile predates the agent credential; run `hubu stack start` to issue it"
-                ))?;
-                read_active_profile_token(path, "agent").map(Some)
-            }
-            CredentialSources::Legacy => {
-                if let Some(token) = configured_token(AGENT_TOKEN_ENV, AGENT_TOKEN_FILE_ENV)? {
-                    Ok(Some(token))
-                } else {
-                    legacy_auth_token()
-                }
-            }
+        let operation_state = match &self.credentials {
+            CredentialSources::ActiveProfile {
+                operation_state, ..
+            } => operation_state.as_deref(),
+            CredentialSources::Legacy => None,
+        };
+        let path = agent_credential_path(&self.base_url, operation_state)?;
+        read_agent_credential(&path).map(Some)
+    }
+}
+
+fn agent_credential_path(endpoint: &str, operation_state: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = env::var_os(AGENT_CREDENTIAL_FILE_ENV) {
+        return Ok(PathBuf::from(path));
+    }
+    if let Some(state) = operation_state {
+        let config = codex_mcp::read_config(&default_codex_config_path())?;
+        if let Some(path) = codex_mcp::profile_agent_file(&config, endpoint, state)? {
+            return Ok(path);
         }
     }
+    bail!("set {AGENT_CREDENTIAL_FILE_ENV} to this agent's credential file, or run `hubu init codex` for the selected stack")
+}
+
+fn read_agent_credential(path: &Path) -> Result<String> {
+    use hubu_core::agent_credential::{parse_credential, CredentialKind};
+    let token = read_token_file(path)?;
+    if !parse_credential(&token).is_some_and(|credential| credential.kind == CredentialKind::Agent)
+    {
+        bail!("expected a per-agent credential; run `hubu init <harness>`, start its MCP server, then run `hubu agent confirm --pending`");
+    }
+    Ok(token)
 }
 
 fn read_active_profile_token(path: &Path, capability: &str) -> Result<String> {
@@ -4278,22 +4368,6 @@ mod tests {
         assert!(plain.contains("alpha        running_ready"));
     }
 
-    fn legacy_spend_args() -> Vec<String> {
-        [
-            "--operation-key",
-            "legacy-operation",
-            "--account-id",
-            "aga_example",
-            "--amount",
-            "5",
-            "--reason",
-            "Legacy CLI reason",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-    }
-
     fn capture_cli_request(run: impl FnOnce(&CliContext) -> Result<()>) -> (String, Value) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -4327,18 +4401,6 @@ mod tests {
         let error = run(&client).unwrap_err();
         assert!(error.to_string().contains("captured"));
         server.join().unwrap()
-    }
-
-    #[test]
-    fn both_spend_helpers_omit_task_id_for_legacy_retry_compatibility() {
-        let (path, body) = capture_cli_request(|base_url| spend(base_url, legacy_spend_args()));
-        assert_eq!(path, "/spend");
-        assert!(body.get("task_id").is_none());
-
-        let (path, body) =
-            capture_cli_request(|base_url| spend_authorize(base_url, legacy_spend_args()));
-        assert_eq!(path, "/spend/authorize");
-        assert!(body.get("task_id").is_none());
     }
 
     #[test]

@@ -74,7 +74,9 @@ hubu gallery export --operation-handle 'hubu:public-operation:v1:EXACT_HANDLE' \
 ```
 
 This uses the selected initialized stack profile; add `--stack-profile
-/absolute/profile` after `gallery export` for an explicit profile. A manually
+/absolute/profile` after `gallery export` for an explicit profile. A named role selects its
+`agent.token` with `HUBU_AGENT_CREDENTIAL_FILE`; the exporter uses that
+role’s adjacent `operations.sqlite3`. A manually
 configured shell can instead invoke `hubu-unified-mcp gallery export` with the
 same arguments and backend/state environment as its unified MCP server.
 
@@ -254,8 +256,9 @@ Reads follow the credential. With an agent's own credential (v0.3.1), the
 agent, budget, ledger, authorization record and approval tools return only that
 agent's account, and `hubu_show_policy` returns only the policy that applies to
 it. An id from another account answers exactly like one that does not exist,
-and `hubu_prompt_spend_approval` accepts only the agent's own requests. The
-owner and the shared v0.3.0 agent credential keep the owner's whole view.
+and `hubu_prompt_spend_approval` accepts only the agent's own requests. Each MCP server uses one agent's credential. At upgrade, a launcher that still
+presents the shared v0.3.0 credential receives `agent_credential_revoked`.
+See the [v0.3.1 upgrade guide](operations/upgrading-to-v0.3.1.md).
 
 Spend submission, authorization, and composite governed execution follow
 Hubu policy. When policy requires human approval, the composite returns

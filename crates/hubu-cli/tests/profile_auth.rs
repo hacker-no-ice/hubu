@@ -23,11 +23,9 @@ fn write_active_handoff(profile: &Path, endpoint: &str, credentials: &Path) {
     initialized_profile(profile);
     fs::create_dir_all(credentials).unwrap();
     let auth = credentials.join("auth.token");
-    let agent = credentials.join("agent.token");
     let approval = credentials.join("approval.token");
     let reconciliation = credentials.join("reconciliation.token");
     fs::write(&auth, "profile-auth\n").unwrap();
-    fs::write(&agent, "profile-agent\n").unwrap();
 
     let generation_id = "a".repeat(64);
     let generation = profile.join("generated/generations").join(&generation_id);
@@ -37,7 +35,7 @@ fn write_active_handoff(profile: &Path, endpoint: &str, credentials: &Path) {
         "mcp_server": profile.join("bin/hubu-unified-mcp"),
         "hubu_endpoint": endpoint,
         "hubu_token_file": auth,
-        "agent_token_file": agent,
+        "agent_token_file": credentials.join("retired-agent"),
         "approval_token_file": approval,
         "reconciliation_token_file": reconciliation,
         "operation_state_path": profile.join("state/operations.json"),
@@ -81,6 +79,7 @@ fn clean_command(hubu_home: &Path) -> Command {
         .env_remove("HUBU_URL")
         .env_remove("HUBU_AUTH_TOKEN")
         .env_remove("HUBU_AUTH_TOKEN_FILE")
+        .env_remove("HUBU_AGENT_CREDENTIAL_FILE")
         .env_remove("HUBU_AGENT_TOKEN")
         .env_remove("HUBU_AGENT_TOKEN_FILE")
         .env_remove("HUBU_APPROVAL_TOKEN")
@@ -129,6 +128,8 @@ impl Server {
                     stream.read_to_string(&mut request).unwrap();
                     let first_line = request.lines().next().unwrap_or_default();
                     let (status, body) = match first_line {
+                        "POST /agents/sessions HTTP/1.1" => ("200 OK", r#"{"session_id":"ags_fixture"}"#),
+                        "POST /agents/sessions/end HTTP/1.1" => ("200 OK", r#"{"ended":true}"#),
                         "GET /health HTTP/1.1" => ("200 OK", r#"{"status":"ok"}"#),
                         "GET /registration/guidance HTTP/1.1" => ("200 OK", r#"{"protocol_version":"hubu-agent-registration-v1","client_filled":{}}"#),
                         "GET /registration/owner HTTP/1.1" => ("200 OK", r#"{"user_id":"usr_ccsj6w701gv7","display_name":"Fixture Owner"}"#),
@@ -172,7 +173,6 @@ fn registration_context_reproduces_the_released_codex_envelope() {
         .env_clear()
         .env("HUBU_HOME", root.path())
         .env("HUBU_REGISTRATION_TOKEN_FILE", credential)
-        .env("HUBU_AGENT_TOKEN", "fixture-agent")
         .env("HUBU_AUTH_TOKEN", "fixture-owner")
         .args([
             "--url",
@@ -247,7 +247,7 @@ fn selected_profile_replaces_stale_endpoint_and_all_credential_environment() {
     assert!(String::from_utf8_lossy(&reconciliation.stderr).contains("captured"));
 
     let requests = server.finish();
-    assert!(requests[0].contains("Authorization: Bearer profile-agent\r\n"));
+    assert!(!requests[0].contains("Authorization:"));
     assert!(requests[1].contains("Authorization: Bearer profile-auth\r\n"));
     assert!(requests[1].contains("X-Hubu-Client: cli\r\n"));
     assert!(!requests[1].contains("X-Hubu-Approval-Capability:"));
@@ -272,7 +272,7 @@ fn explicit_url_uses_legacy_environment_even_with_a_selected_profile() {
         .unwrap();
     assert_success(&output);
     let requests = server.finish();
-    assert!(requests[0].contains("Authorization: Bearer manual-auth\r\n"));
+    assert!(!requests[0].contains("Authorization:"));
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn active_default_profile_is_used_without_an_explicit_selection() {
         .unwrap();
     assert_success(&output);
     let requests = server.finish();
-    assert!(requests[0].contains("Authorization: Bearer profile-agent\r\n"));
+    assert!(!requests[0].contains("Authorization:"));
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn legacy_environment_is_preserved_when_no_active_profile_exists() {
         .unwrap();
     assert_success(&output);
     let requests = server.finish();
-    assert!(requests[0].contains("Authorization: Bearer legacy-auth\r\n"));
+    assert!(!requests[0].contains("Authorization:"));
 }
 
 #[test]
@@ -360,7 +360,14 @@ fn watch_once_uses_selected_profile_without_human_capabilities() {
     });
     let (profile, _) = fixture_profile(&root, &endpoint);
     select_profile(&hubu_home, &profile);
+    let token = hubu_core::agent_credential::format_credential(
+        hubu_core::agent_credential::CredentialKind::Agent,
+        &[13; 48],
+    );
+    let agent = root.path().join("watch.token");
+    fs::write(&agent, &token).unwrap();
     let output = stale_environment(clean_command(&hubu_home).args(["watch", "--once"]))
+        .env("HUBU_AGENT_CREDENTIAL_FILE", agent)
         .output()
         .unwrap();
     assert_success(&output);
@@ -373,8 +380,52 @@ fn watch_once_uses_selected_profile_without_human_capabilities() {
     assert!(stdout.lines().all(|line| line.chars().count() <= 70));
     let request = requests.join().unwrap().to_ascii_lowercase();
     assert!(request.starts_with("get /watch?currency=usd http/1.1"));
-    assert!(request.contains("authorization: bearer profile-agent"));
+    assert!(request.contains(&format!("authorization: bearer {token}")));
     assert!(!request.contains("approval"));
     assert!(!request.contains("reconciliation"));
     assert!(!request.contains("stale-"));
+}
+
+#[test]
+fn cli_spend_binds_its_session_and_preserves_legacy_retry_payload() {
+    use hubu_core::agent_credential::{format_credential, CredentialKind};
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("agent.token");
+    let token = format_credential(CredentialKind::Agent, &[32; 48]);
+    fs::write(&file, &token).unwrap();
+    for command in [vec!["spend"], vec!["spend", "authorize"]] {
+        let server = Server::start(3);
+        let output = clean_command(root.path())
+            .env("HUBU_AGENT_CREDENTIAL_FILE", &file)
+            .args(["--url", &server.endpoint])
+            .args(&command)
+            .args([
+                "--account-id",
+                "aga_example",
+                "--operation-key",
+                "legacy-operation",
+                "--amount",
+                "5",
+                "--reason",
+                "Legacy CLI reason",
+            ])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("captured"));
+        let requests = server.finish();
+        assert!(requests
+            .iter()
+            .all(|request| request.contains(&format!("Authorization: Bearer {token}\r\n"))));
+        assert!(requests[0].starts_with("POST /agents/sessions "));
+        assert!(requests[1].starts_with(&format!("POST /{} ", command.join("/"))));
+        assert!(requests[2].starts_with("POST /agents/sessions/end "));
+        assert!(requests[1..]
+            .iter()
+            .all(|request| request.contains("Hubu-Session: ags_fixture\r\n")));
+        let (_, body) = requests[1].split_once("\r\n\r\n").unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(body)
+            .unwrap()
+            .get("task_id")
+            .is_none());
+    }
 }

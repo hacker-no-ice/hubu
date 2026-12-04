@@ -26,8 +26,7 @@ Prerequisites below describe availability. Credential scopes, request
 validation, and server-side owner confirmation still apply. With an agent's own
 credential (v0.3.1), the Hubu reads return only that agent's account and the
 one policy that applies to it, and an id from another account answers like one
-that does not exist. The owner and the shared v0.3.0 agent credential keep the
-owner's whole view.
+that does not exist. The owner retains the whole view.
 
 ### Discovery and support
 

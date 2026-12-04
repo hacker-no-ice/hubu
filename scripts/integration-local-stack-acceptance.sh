@@ -145,7 +145,7 @@ live_spend_acknowledgement = "I_ACKNOWLEDGE_LIVE_PROVIDER_SPEND"
 
 [[targets]]
 provider_config_version = "fixture-v1"
-workload_type = "default"
+workload_type = "image_generation"
 provider = "example"
 adapter = "fixture"
 model = "image-v1"
@@ -263,21 +263,21 @@ active_manifest="${profile}/generated/active-manifest.json"
 active_generation="$(jq -r '.generation' "${active_manifest}")"
 client_handoff="${profile}/generated/${active_generation}/client-handoff.json"
 hubu_auth="$(jq -r '.hubu_token_file' "${client_handoff}")"
-hubu_agent="$(jq -r '.agent_token_file' "${client_handoff}")"
+[[ ! -e "${managed_credential_root}/hubu/agent" ]] || fail "stack generated a retired agent credential"
 gongbu_caller="$(jq -r '.gongbu_token_file' "${client_handoff}")"
 gongbu_hubu="${managed_credential_root}/gongbu/hubu-executor"
 codex_config="${workspace}/codex-config.toml"
 for directory in "${managed_credential_root}" "${managed_credential_root}/hubu" "${managed_credential_root}/gongbu"; do
   [[ "$(file_mode "${directory}")" == "700" ]] || fail "managed credential directory permissions are not private"
 done
-for credential in "${hubu_auth}" "${hubu_agent}" "${gongbu_caller}" "${gongbu_hubu}"; do
+for credential in "${hubu_auth}" "${gongbu_caller}" "${gongbu_hubu}"; do
   [[ "${credential}" == "${managed_credential_root}/"* ]] || fail "managed credential escaped the private profile state"
   [[ -s "${credential}" ]] || fail "managed credential was not provisioned"
   [[ "$(file_mode "${credential}")" == "600" ]] || fail "managed credential permissions are not private"
 done
 cmp "${hubu_auth}" "${gongbu_hubu}" >/dev/null || fail "Gongbu's internal Hubu handoff does not match the verified Hubu capability"
-credential_digests_before="$(shasum -a 256 "${hubu_auth}" "${hubu_agent}" "${gongbu_caller}")"
-[[ "$(cut -d' ' -f1 <<<"${credential_digests_before}" | sort -u | wc -l | tr -d ' ')" == "3" ]] || fail "managed credential classes reused material"
+credential_digests_before="$(shasum -a 256 "${hubu_auth}" "${gongbu_caller}")"
+[[ "$(cut -d' ' -f1 <<<"${credential_digests_before}" | sort -u | wc -l | tr -d ' ')" == "2" ]] || fail "managed credential classes reused material"
 serve_record="$(cat "${hubu_serve_trace}")"
 [[ "$(wc -l <<<"${serve_record}" | tr -d ' ')" == "1" ]] || fail "first startup launched more than one Hubu server"
 serve_pid="${serve_record%%|*}"
@@ -287,18 +287,20 @@ launcher_pid="$(jq -r '.processes["hubu-server"].pid' "${profile}/runtime/launch
 [[ "${serve_config}" == "${profile}/generated/${active_generation}/hubu-launch.json" ]] || fail "first Hubu process did not use the active managed config"
 jq -e '
   .auth_token_file_generated == true and
-  .agent_token_file_generated == true and
+  .agent_token_file_generated == false and
   (has("approval_token_file") | not) and
   (has("reconciliation_token_file") | not)
 ' "${serve_config}" >/dev/null || fail "derived Hubu credential ownership was not preserved in the active config"
 running_doctor="$("${hubu_bin}" stack doctor --json --profile "${profile}")"
-jq -e '[.checks[] | select(.code == "credential_file_available")] | length == 3 and all(has("field") | not)' <<<"${running_doctor}" >/dev/null || fail "running doctor exposed derived credential paths as source fields"
+jq -e '[.checks[] | select(.code == "credential_file_available")] | length == 2 and all(has("field") | not)' <<<"${running_doctor}" >/dev/null || fail "running doctor exposed derived credential paths as source fields"
 if jq -e '.checks[] | select(.code == "managed_credential_pending")' <<<"${running_doctor}" >/dev/null; then
   fail "running doctor still classified a managed credential as pending"
 fi
 
 curl --fail --silent "${hubu_endpoint}/health" >/dev/null
 curl --fail --silent "${gongbu_endpoint}/readyz" >/dev/null
+fixture_target="$(curl --fail --silent -H "Authorization: Bearer $(cat "${gongbu_caller}")" \
+  "${gongbu_endpoint}/v2/execution-targets" | jq -er '.targets | select(length == 1) | .[0].target_id')"
 lifecycle_count_before_registration="$(wc -l <"${lifecycle_log}" | tr -d ' ')"
 
 hubu() {
@@ -336,6 +338,10 @@ approval_agent_account_id="$(field "${approval_agent_output}" account_id)"
 [[ -n "${agent_b_id}" && -n "${agent_b_account_id}" ]] || fail "could not register Agent B"
 [[ -n "${approval_agent_id}" && -n "${approval_agent_account_id}" ]] || fail "could not register the approval agent"
 [[ "${agent_a_id}" != "${agent_b_id}" ]] || fail "two registrations resolved to one agent"
+for name in hub-140-agent-a hub-140-agent-b hub-164-approval-agent; do
+  hubu register agent --name "${name}" --version v1 --dry-run | \
+    python3 "${root_dir}/scripts/fixture_agent.py" "${hubu_endpoint}" "${hubu_auth}" "${workspace}/${name}.token"
+done
 hubu budget create --agent-id "${agent_a_id}" --amount 1 >/dev/null
 hubu budget create --agent-id "${agent_b_id}" --amount 1 >/dev/null
 hubu budget create --agent-id "${approval_agent_id}" --amount 1 >/dev/null
@@ -371,11 +377,12 @@ python3 - \
   "${hubu_endpoint}" \
   "${gongbu_endpoint}" \
   "${hubu_auth}" \
-  "${hubu_agent}" \
+  "${workspace}/hub-164-approval-agent.token" \
   "${gongbu_caller}" \
   "${workspace}/approval-operations.sqlite3" \
   "${workspace}/gongbu.sqlite3" \
   "${approval_agent_account_id}" \
+  "${fixture_target}" \
   "${workspace}/approval-mcp.stderr" <<'PY'
 import json
 import os
@@ -395,6 +402,7 @@ import time
     operation_state_path,
     gongbu_database,
     account_id,
+    fixture_target,
     stderr_path,
 ) = sys.argv[1:]
 
@@ -536,7 +544,7 @@ def governed_arguments(label):
                 "image_size": "2k",
             },
             "input_schema_version": 1,
-            "target_id": "gongbu:target:v1:05934e1fe9c59160d3c148fdc465ea37fb3ec3110ccd8456c10ed467cb56c9d9",
+            "target_id": fixture_target,
         },
     }
 
@@ -699,7 +707,7 @@ authorize_agent() {
   local label="$1"
   local account_id="$2"
   local authorization
-  authorization="$(hubu spend authorize \
+  authorization="$(HUBU_AGENT_CREDENTIAL_FILE="${workspace}/hub-140-${label}.token" hubu spend authorize \
     --operation-key "hub-140-${label}" \
     --account-id "${account_id}" \
     --amount 0.01 \
@@ -714,8 +722,8 @@ authorize_agent() {
 }
 
 execution_body() {
-  jq -n --arg token "$1" --arg label "$2" \
-    '{schema_version:2,spend_auth_token_id:$token,input:{prompt:("acceptance canary " + $label),image_count:1,image_size:"1k"},input_schema_version:1,target_id:"gongbu:target:v1:05934e1fe9c59160d3c148fdc465ea37fb3ec3110ccd8456c10ed467cb56c9d9"}'
+  jq -n --arg token "$1" --arg label "$2" --arg target "${fixture_target}" \
+    '{schema_version:2,spend_auth_token_id:$token,input:{prompt:("acceptance canary " + $label),image_count:1,image_size:"1k"},input_schema_version:1,target_id:$target}'
 }
 
 submit_execution() {
@@ -797,17 +805,17 @@ wait_for_execution "${agent_b_execution_id}"
 
 for execution_id in "${agent_a_execution_id}" "${agent_b_execution_id}"; do
   pricing_record="$(sqlite3 "${workspace}/gongbu.sqlite3" "SELECT pricing_schema_version || '|' || json_extract(pricing_snapshot_json, '$.schema_version') || '|' || json_extract(pricing_snapshot_json, '$.pricing_rule_id') || '|' || json_extract(pricing_snapshot_json, '$.selector.image_size') FROM executions WHERE execution_id = '${execution_id}';")"
-  [[ "${pricing_record}" == "2|2|fixture-image-1k|1k" ]] || fail "execution ${execution_id} did not persist the selected schema-v2 1k price"
+  [[ "${pricing_record}" == "3|3|fixture-image-1k|1k" ]] || fail "execution ${execution_id} did not persist the selected schema-v3 1k price"
   temporal workflow describe \
     --address "127.0.0.1:${temporal_port}" \
     --namespace default \
     --workflow-id "gongbu-execution-${execution_id}" >/dev/null
 done
 
-agent_a_attribution="$(sqlite3 "${workspace}/gongbu.sqlite3" "SELECT agent_id || '|' || account_id || '|' || operation_key FROM hubu_authorization_snapshots WHERE execution_id = '${agent_a_execution_id}';")"
-agent_b_attribution="$(sqlite3 "${workspace}/gongbu.sqlite3" "SELECT agent_id || '|' || account_id || '|' || operation_key FROM hubu_authorization_snapshots WHERE execution_id = '${agent_b_execution_id}';")"
-[[ "${agent_a_attribution}" == "${agent_a_id}|${agent_a_account_id}|hub-140-agent-a" ]] || fail "Agent A attribution changed"
-[[ "${agent_b_attribution}" == "${agent_b_id}|${agent_b_account_id}|hub-140-agent-b" ]] || fail "Agent B attribution changed"
+agent_a_attribution="$(sqlite3 "${workspace}/gongbu.sqlite3" "SELECT agent_id || '|' || account_id || '|' || spend_auth_token_id FROM hubu_authorization_snapshots WHERE operation_key = 'hubu-decision:' || decision_id AND execution_id = '${agent_a_execution_id}';")"
+agent_b_attribution="$(sqlite3 "${workspace}/gongbu.sqlite3" "SELECT agent_id || '|' || account_id || '|' || spend_auth_token_id FROM hubu_authorization_snapshots WHERE operation_key = 'hubu-decision:' || decision_id AND execution_id = '${agent_b_execution_id}';")"
+[[ "${agent_a_attribution}" == "${agent_a_id}|${agent_a_account_id}|${agent_a_token}" ]] || fail "Agent A attribution changed"
+[[ "${agent_b_attribution}" == "${agent_b_id}|${agent_b_account_id}|${agent_b_token}" ]] || fail "Agent B attribution changed"
 
 budgets="$(curl --fail --silent \
   -H "Authorization: Bearer $(tr -d '\r\n' <"${hubu_auth}")" \
@@ -831,7 +839,7 @@ if grep -q '^activate$' "${lifecycle_log}"; then
   fail "stack activated explicitly after its automatic first-generation activation"
 fi
 
-for credential in "${hubu_auth}" "${hubu_agent}" "${gongbu_caller}" "${provider_secret}"; do
+for credential in "${workspace}/hub-140-agent-a.token" "${workspace}/hub-140-agent-b.token" "${workspace}/hub-164-approval-agent.token" "${hubu_auth}" "${gongbu_caller}" "${provider_secret}"; do
   secret="$(tr -d '\r\n' <"${credential}")"
   if grep -R -F "${secret}" "${profile}/generated" "${workspace}/hubu.log" "${workspace}/gongbu.log" >/dev/null; then
     fail "generated artifacts or service logs exposed credential material"
@@ -844,7 +852,7 @@ stack_lifecycle start >/dev/null
 stack_started=1
 [[ "$(grep -c '^start$' "${lifecycle_log}")" == "2" && "$(grep -c '^stop$' "${lifecycle_log}")" == "1" ]] || fail "managed stack restart count changed"
 [[ "$(wc -l <"${hubu_serve_trace}" | tr -d ' ')" == "2" ]] || fail "restart did not preserve one managed Hubu process per start"
-[[ "$(shasum -a 256 "${hubu_auth}" "${hubu_agent}" "${gongbu_caller}")" == "${credential_digests_before}" ]] || fail "managed credentials changed during restart"
+[[ "$(shasum -a 256 "${hubu_auth}" "${gongbu_caller}")" == "${credential_digests_before}" ]] || fail "managed credentials changed during restart"
 
 for label in agent-a agent-b; do
   if [[ "${label}" == "agent-a" ]]; then
@@ -871,7 +879,7 @@ budgets_after_restart="$(curl --fail --silent \
   "${hubu_endpoint}/budgets")"
 [[ "${budgets_after_restart}" == "${budgets}" ]] || fail "budget settlement changed during restart/replay"
 
-stable_credential_digests="$(shasum -a 256 "${hubu_agent}" "${gongbu_caller}")"
+stable_credential_digests="$(shasum -a 256 "${gongbu_caller}")"
 hubu_auth_digest_before="$(shasum -a 256 "${hubu_auth}" | awk '{ print $1 }')"
 stack_lifecycle stop >/dev/null
 stack_started=0
@@ -882,7 +890,7 @@ stack_started=1
 hubu_auth_digest_after="$(shasum -a 256 "${hubu_auth}" | awk '{ print $1 }')"
 [[ "${hubu_auth_digest_after}" != "${hubu_auth_digest_before}" ]] || fail "Hubu did not regenerate the removed managed capability"
 cmp "${hubu_auth}" "${gongbu_hubu}" >/dev/null || fail "Gongbu did not refresh its verified Hubu credential handoff"
-[[ "$(shasum -a 256 "${hubu_agent}" "${gongbu_caller}")" == "${stable_credential_digests}" ]] || fail "Hubu credential recovery changed unrelated managed capabilities"
+[[ "$(shasum -a 256 "${gongbu_caller}")" == "${stable_credential_digests}" ]] || fail "Hubu credential recovery changed unrelated managed capabilities"
 
 stack_lifecycle stop >/dev/null
 stack_started=0

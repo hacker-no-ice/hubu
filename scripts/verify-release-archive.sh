@@ -121,7 +121,7 @@ done
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 HUBU_DB_PATH="${smoke_dir}/hubu.sqlite3" \
 HUBU_AUTH_TOKEN_FILE="${smoke_dir}/hubu.auth-token" \
-HUBU_AGENT_TOKEN_FILE="${smoke_dir}/hubu.agent-token" \
+HUBU_OWNER_PRESENCE_PROVIDER=fixture \
 HUBU_RECONCILIATION_TOKEN_FILE="${smoke_dir}/hubu.reconciliation-token" \
   "${package_dir}/hubu-server" "127.0.0.1:${port}" >"${smoke_dir}/hubu-server.log" 2>&1 &
 server_pid="$!"
@@ -159,11 +159,15 @@ jq -e \
 printf '%s\n' 'archive-smoke-distinct-gongbu-capability' >"${smoke_dir}/gongbu.mcp-token"
 chmod 600 "${smoke_dir}/gongbu.mcp-token"
 
+python3 "$(dirname "${BASH_SOURCE[0]}")/fixture_agent.py" "http://127.0.0.1:${port}" \
+  "${smoke_dir}/hubu.auth-token" "${smoke_dir}/archive-agent.token" \
+  <<<'{"name":"archive-smoke","version":"v1"}'
+
 initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 tools_list='{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 unified_mcp_response="$(printf '%s\n%s\n' "${initialize}" "${tools_list}" | \
   HUBU_UNIFIED_HUBU_ENDPOINT="http://127.0.0.1:${port}" \
-  HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE="${smoke_dir}/hubu.agent-token" \
+  HUBU_UNIFIED_HUBU_BEARER_TOKEN_FILE="${smoke_dir}/archive-agent.token" \
   "${package_dir}/hubu-unified-mcp")"
 jq -s -e \
   --arg product_version "${product_version}" \
