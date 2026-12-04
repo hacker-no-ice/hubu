@@ -111,12 +111,32 @@ test("the mascot history links the governed variations before the evolution arti
   assert.ok(variations > 0 && article > variations);
   const play = html.indexOf('href="/mascot/rogue-protocol/"');
   assert.ok(play > html.indexOf('src="/brand/hubu-mascot-evolved.jpg"') && play < article);
-  const game = await readFile(new URL("../dist/client/mascot/rogue-protocol/index.html", import.meta.url));
-  // The same standalone HTML distributed with the public Marty v1.0.0 release.
-  assert.equal(createHash("sha256").update(game).digest("hex"), "6bfcf9737b7bdf368b5b78721356df249ab0a4dba4d0b7c353425e07c097523f");
   assert.match(html, /href="https:\/\/hubustack.dev\/mascot"/);
   const sitemap = await readFile(new URL("../dist/client/sitemap.xml", import.meta.url), "utf8");
   assert.ok(sitemap.includes("https://hubustack.dev/mascot</loc>"));
+});
+
+test("Marty's handheld serves the released cartridge with its touch controls", async () => {
+  const root = new URL("../dist/client/mascot/rogue-protocol/", import.meta.url);
+  const [release, game] = await Promise.all([
+    readFile(new URL("../content/marty/release-v1.html", import.meta.url), "utf8"),
+    readFile(new URL("index.html", root), "utf8"),
+  ]);
+  // Official public v1.0.0. The tail contains the native touch UI, inline
+  // JavaScript, WebAssembly, ROM bytes, and battery-save handling.
+  assert.equal(createHash("sha256").update(release).digest("hex"), "6bfcf9737b7bdf368b5b78721356df249ab0a4dba4d0b7c353425e07c097523f");
+  const controllerStart = release.indexOf('<div id="controller">');
+  assert.ok(controllerStart > 0);
+  assert.ok(game.endsWith(release.slice(controllerStart)), "original mobile controls and runtime changed");
+  assert.equal(game.match(/<canvas id="mainCanvas"/g)?.length, 1);
+  assert.match(game, /<link rel="stylesheet" href="\.\/handheld\.css">/);
+  assert.match(game, /<script\b[^>]*src="\.\/handheld\.js"/);
+  await Promise.all(["handheld.css", "handheld.js"].map((name) => access(new URL(name, root))));
+  const legend = game.match(/<dl\b[^>]*aria-label="Keyboard controls"[^>]*>([\s\S]*?)<\/dl>/)?.[1];
+  assert.ok(legend, "keyboard controls must be part of the hosted page");
+  for (const key of ["W", "A", "S", "D", "J", "K", "Enter", "Shift"]) {
+    assert.ok(legend.includes(`>${key}</kbd>`), `missing keycap ${key}`);
+  }
 });
 
 test("v0.2.5 release notes summarize the release and its upgrade", async () => {

@@ -1,3 +1,3 @@
 /site/evidence/** linguist-generated=true
 # Keep the self-contained v1.0.0 release intact, including its emulator and license.
-/site/public/mascot/rogue-protocol/index.html -text -diff linguist-generated=true
+/site/content/marty/release-v1.html -text -diff linguist-generated=true

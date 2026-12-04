@@ -43,4 +43,5 @@ yarn-error.log*
 /app/generated-home.ts
 /public/architecture/
 /public/sitemap.xml
+/public/mascot/rogue-protocol/index.html
 /public/break-hubu/evidence/
