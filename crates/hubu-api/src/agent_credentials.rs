@@ -259,7 +259,7 @@ pub(super) fn bind_spend(
     request: &mut HttpRequest,
     principal: &Principal,
     state: &ServerState,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let Some(own) = &principal.agent else {
         // HUB-413 retires the shared credential. Until then its callers must name
         // a legacy account that has never been issued its own credential.
@@ -281,7 +281,7 @@ pub(super) fn bind_spend(
                 }
             }
         }
-        return Ok(());
+        return Ok(None);
     };
     let account = bound_account(own, state)?;
     let mut body: serde_json::Map<String, Value> = serde_json::from_str(&request.body)?;
@@ -300,7 +300,7 @@ pub(super) fn bind_spend(
     if !lock_credentials(state)?.touch_session(&own.credential_id, id, Utc::now())? {
         return Err(invalid_session().into());
     }
-    Ok(())
+    Ok(Some(id.to_owned()))
 }
 
 fn bound_account(own: &AgentCredential, state: &ServerState) -> Result<AgentAccount> {

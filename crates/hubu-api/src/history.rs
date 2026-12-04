@@ -54,6 +54,14 @@ struct Selection {
     agent: Option<AgentId>,
     account: Option<AgentAccountId>,
     budget: Option<BudgetId>,
+    session_id: Option<String>,
+}
+impl Selection {
+    fn matches_session(&self, session_id: Option<&str>) -> bool {
+        self.session_id
+            .as_deref()
+            .is_none_or(|id| Some(id) == session_id)
+    }
 }
 /// Resolves the filters. An agent, account or budget outside the scope is
 /// unknown, with the same error as an id that does not exist.
@@ -95,6 +103,7 @@ fn selection(
         agent,
         account,
         budget,
+        session_id: query.get("session_id").cloned(),
     })
 }
 /// The owner's history, narrowed once to one account for an agent's own
@@ -369,11 +378,13 @@ fn transaction(
     let entries: Vec<_> = record.entries.iter().map(|e| json!({"id":e.id,
         "account_id":e.account_id,
         "account_kind":e.account_kind,
+        "session_id":e.session_id,
         "direction":match e.direction {hubu_wallet::LedgerDirection::Debit=>"debit",hubu_wallet::LedgerDirection::Credit=>"credit"},
         "amount":e.amount})).collect();
     Ok(json!({"id":record.id,
         "created_at":record.created_at.to_rfc3339(),
         "kind":record.kind.as_str(),
+        "session_id":record.session_id(),
         "agent_id":ids.as_ref().map(|i|&i.1),
         "account_id":ids.as_ref().map(|i|&i.0),
         "budget_id":context.map(|c|public_budget_id(&c.budget_id)),
@@ -408,7 +419,14 @@ pub(super) fn ledger(
 ) -> Result<Value> {
     let query = query(
         request,
-        &["agent_id", "account_id", "budget_id", "limit", "cursor"],
+        &[
+            "agent_id",
+            "account_id",
+            "budget_id",
+            "session_id",
+            "limit",
+            "cursor",
+        ],
     )?;
     let user = scope.user_context(state)?;
     let selected = selection(&query, &user, scope, state)?;
@@ -430,6 +448,7 @@ pub(super) fn ledger(
                     .account
                     .as_ref()
                     .is_none_or(|a| m.and_then(|m| m.agent_account_id.as_ref()) == Some(a))
+                && selected.matches_session(t.session_id())
                 && selected
                     .budget
                     .as_ref()
@@ -546,7 +565,7 @@ pub(super) fn spend_summary(
     scope: &ReadScope,
     state: &ServerState,
 ) -> Result<Value> {
-    let query = query(request, &["agent_id", "account_id", "days"])?;
+    let query = query(request, &["agent_id", "account_id", "session_id", "days"])?;
     let days = query
         .get("days")
         .map(|v| v.parse::<i64>())
@@ -594,6 +613,7 @@ pub(super) fn spend_summary(
     let mut merchants: BTreeMap<(String, Option<String>), (Option<String>, SpendTotal)> =
         BTreeMap::new();
     let mut agents: BTreeMap<(String, Option<String>), SpendTotal> = BTreeMap::new();
+    let mut sessions: BTreeMap<(String, Option<&str>), SpendTotal> = BTreeMap::new();
     let mut daily: BTreeMap<(String, String), SpendTotal> = BTreeMap::new();
     let mut public_agents: HashMap<AgentId, String> = HashMap::new();
     let mut unpriced = 0_u64;
@@ -602,7 +622,8 @@ pub(super) fn spend_summary(
         let root_meta = owned_metadata(root, &data);
         let agent = root_meta.and_then(|m| m.agent_id.as_ref());
         let account = root_meta.and_then(|m| m.agent_account_id.as_ref());
-        if selected.agent.as_ref().is_some_and(|a| agent != Some(a))
+        if !selected.matches_session(root.session_id())
+            || selected.agent.as_ref().is_some_and(|a| agent != Some(a))
             || selected
                 .account
                 .as_ref()
@@ -647,6 +668,10 @@ pub(super) fn spend_summary(
             .entry((currency.clone(), public_agent))
             .or_default()
             .add(units)?;
+        sessions
+            .entry((currency.clone(), root.session_id()))
+            .or_default()
+            .add(units)?;
         let day = root.created_at.date_naive();
         if day >= first_day {
             daily
@@ -679,12 +704,17 @@ pub(super) fn spend_summary(
         .map(|((currency, agent), t)| json!({"agent_id":agent,"amount":exact_sum(t.units,&currency),"chain_count":t.postings}))
         .collect();
     by_agent.sort_by(by_amount);
+    let mut by_session: Vec<Value> = sessions.into_iter()
+        .map(|((currency, session_id), t)| json!({"session_id":session_id,"amount":exact_sum(t.units,&currency),"chain_count":t.postings}))
+        .collect();
+    by_session.sort_by(by_amount);
     Ok(json!({"schema_version":VERSION,
-        "filters":{"agent_id":query.get("agent_id"),"account_id":query.get("account_id")},
+        "filters":{"agent_id":query.get("agent_id"),"account_id":query.get("account_id"), "session_id":selected.session_id},
         "basis":"latest_corrected_total_per_chain",
         "totals":totals.into_iter().map(|(currency,t)|json!({"amount":exact_sum(t.units,&currency),"chain_count":t.postings})).collect::<Vec<_>>(),
         "by_billing_merchant":by_merchant,
         "by_agent":by_agent,
+        "by_session":by_session,
         "daily":{"days":days,"from":first_day.to_string(),"through":today.to_string(),
             "buckets":daily.into_iter().map(|((date,currency),t)|json!({"date":date,"amount":exact_sum(t.units,&currency),"chain_count":t.postings})).collect::<Vec<_>>()},
         "unpriced_chain_count":unpriced}))
@@ -803,6 +833,7 @@ fn authorization_record(
         "decision":data.authorization_outcomes.get(&decision.id).map(|outcome|match outcome {SpendAuthorizationDecision::Allowed=>"allow",SpendAuthorizationDecision::PendingApproval=>"needs_approval",SpendAuthorizationDecision::Denied=>"deny"}),
         "policy_decision":effect_name(decision.evaluation.decision),
         "status":status,
+        "session_id":decision.session_id,
         "release_reason":data.void_reasons.get(&decision.id),
         "authorized_max":money(decision.request.amount,decision.request.currency),
 
@@ -891,7 +922,14 @@ pub(super) fn authorization_records(
     let allowed = if show {
         vec!["authorization_id", "agent_id", "operation_key"]
     } else {
-        vec!["agent_id", "account_id", "status", "limit", "cursor"]
+        vec![
+            "agent_id",
+            "account_id",
+            "session_id",
+            "status",
+            "limit",
+            "cursor",
+        ]
     };
     let query = query(request, &allowed)?;
     if show
@@ -953,7 +991,7 @@ pub(super) fn authorization_records(
     };
     let records = candidates
         .into_iter()
-        .filter(|d| owned_decision(d, &data))
+        .filter(|d| owned_decision(d, &data) && selected.matches_session(d.session_id.as_deref()))
         .filter(|d| {
             data.authorization_outcomes.get(&d.id) != Some(&SpendAuthorizationDecision::Denied)
         })

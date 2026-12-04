@@ -678,14 +678,14 @@ const components = {
     kind: "Component",
     summary: "One double-entry ledger records wallet payments, provider expenses, and adjustments exactly. Budgets are linked for context but not required.",
     copy:
-      "The first-class Hubu ledger owns one canonical transaction and exact-entry model for wallet payments, external-provider expenses and adjustments. Budgets are optional linked control context; governed spends retain agent and budget evidence.",
+      "The first-class Hubu ledger owns one canonical transaction and exact-entry model for wallet payments, external-provider expenses and adjustments. Budgets are optional linked control context; governed spends retain agent and budget evidence. Each entry from a session-bound authorization carries its session ID.",
     responsibilities: [
       ["Accounts", "Wallet cash, agent spend expense, and externally billed clearing accounts."],
       ["Balanced postings", "Every transaction has at least two entries, one owner scope, and balanced debits and credits."],
       ["One ledger", "Wallet and provider postings share the same immutable tables, keeping exact precision with cent views for compatibility."],
       ["Clear ownership", "`LedgerService` owns corrections and reads; settlement changes the ledger and budget atomically."],
       ["Authorization records", "Read-only decision → hold → claim → receipt projections at /spend/authorizations use authorization_id. HTTP, CLI, and MCP read one owner snapshot with filters and cursor paging, narrowed to one account for an agent's own credential; Gongbu owns orchestration."],
-      ["Spend summary", "Read-only /ledger/summary totals settled cost per currency by billing merchant, agent and UTC day, counting each correction chain once at its latest total."],
+      ["Spend summary", "Read-only /ledger/summary totals settled cost per currency by billing merchant, agent, session and UTC day, counting each correction chain once at its latest total."],
     ],
     links: [sharedLinks.ledger, sharedLinks.providerAccounting, sharedLinks.payment, ["Ledger accounting", "docs/ledger-accounting.md"], ["History contract", "docs/ledger-history.md"], ["Read projections", "crates/hubu-api/src/history.rs"], ["Wallet persistence", "crates/hubu-wallet/src/persistence.rs"]],
     nodes: [

@@ -107,7 +107,13 @@ pub(super) fn route(mut request: HttpRequest, state: &ServerState) -> HttpRespon
                     if let Err(error) = record_presence(state, &record) {
                         return internal_presence_error(&error);
                     }
-                    return dispatch_route_locked(request, state, &scope, delegated_policy_id);
+                    return dispatch_route_locked(
+                        request,
+                        state,
+                        &scope,
+                        delegated_policy_id,
+                        None,
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => return internal_presence_error(&error),
@@ -137,10 +143,12 @@ pub(super) fn route(mut request: HttpRequest, state: &ServerState) -> HttpRespon
             }
             "/spend" | "/spend/authorize" | "/spend/void" if class == CredentialClass::Agent => {
                 let _dispatch = lock_dispatch(state);
-                if let Err(error) = agent_credentials::bind_spend(&mut request, &principal, state) {
-                    return handler_error_response(&request.method, &request.path, error);
-                }
-                return dispatch_route_locked(request, state, &scope, None);
+                return match agent_credentials::bind_spend(&mut request, &principal, state) {
+                    Ok(session_id) => {
+                        dispatch_route_locked(request, state, &scope, None, session_id)
+                    }
+                    Err(error) => handler_error_response(&request.method, &request.path, error),
+                };
             }
             _ => {}
         }

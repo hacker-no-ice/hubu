@@ -39,6 +39,7 @@ impl Fixture {
             default_effect: effect,
         };
         let record = SpendDecisionRecord {
+            session_id: None,
             id: SpendDecisionId::new(),
             owner_user_id: self.owner.clone(),
             operation_key: format!("private-op-{}", SpendDecisionId::new()),

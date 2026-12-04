@@ -198,10 +198,6 @@ fn activate(conn: &Connection, owner: &UserId, at: DateTime<Utc>) -> Result<(), 
     }
     Ok(())
 }
-fn insert_decision(conn: &Connection, record: &SpendDecisionRecord) -> Result<(), StorageError> {
-    conn.execute("INSERT INTO spend_decisions(id,owner_user_id,agent_id,operation_key,revision,actor,request_json,evaluation_json,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![record.id.to_string(),record.owner_user_id.to_string(),record.request.agent_id.to_string(),record.operation_key,record.revision,record.actor,serde_json::to_string(&record.request)?,serde_json::to_string(&record.evaluation)?,record.created_at.to_rfc3339()])?;
-    Ok(())
-}
 pub(super) fn save_policy(
     repo: &mut SqliteGovernanceRepository,
     decision: &SpendDecisionRecord,

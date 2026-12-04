@@ -54,6 +54,8 @@ impl ExactMoney {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GovernedSpendContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub agent_id: AgentId,
     pub agent_account_id: AgentAccountId,
     pub budget_id: BudgetId,
@@ -141,6 +143,7 @@ impl TransactionMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TransactionEntry {
+    pub session_id: Option<String>,
     pub id: LedgerEntryId,
     pub account_id: LedgerAccountId,
     pub account_kind: LedgerAccountKind,
@@ -160,6 +163,13 @@ pub struct TransactionRecord {
     /// Missing historical evidence remains explicit rather than inferred.
     pub missing_evidence: Vec<String>,
     pub entries: Vec<TransactionEntry>,
+}
+
+impl TransactionRecord {
+    /// All entries in a posting inherit the originating authorization's session.
+    pub fn session_id(&self) -> Option<&str> {
+        self.entries.first()?.session_id.as_deref()
+    }
 }
 
 fn invalid(message: &str) -> LedgerError {
@@ -228,7 +238,12 @@ fn install(tx: &Connection) -> Result<(), LedgerError> {
             FROM ledger_entries_legacy; DROP TABLE ledger_entries_legacy;",
         )?;
     }
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS ledger_transaction_metadata (
+    if !entries.contains(&"session_id".to_string()) {
+        tx.execute("ALTER TABLE ledger_entries ADD COLUMN session_id TEXT", [])?;
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS ledger_entries_account_session
+        ON ledger_entries(account_id, session_id) WHERE session_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS ledger_transaction_metadata (
         transaction_id TEXT PRIMARY KEY REFERENCES ledger_transactions(id),
         source_key TEXT NOT NULL UNIQUE,
         previous_transaction_id TEXT UNIQUE REFERENCES ledger_transactions(id),
@@ -425,7 +440,7 @@ pub fn load_transaction(
     let Some((owner, external_ref, description, timestamp, metadata, kind)) = row else {
         return Ok(None);
     };
-    let mut stmt = conn.prepare("SELECT e.id, e.account_id, a.kind, e.direction, e.exact_amount, e.exact_scale, e.currency FROM ledger_entries e JOIN ledger_accounts a ON a.id=e.account_id WHERE e.transaction_id=?1 ORDER BY e.id")?;
+    let mut stmt = conn.prepare("SELECT e.id, e.account_id, a.kind, e.direction, e.exact_amount, e.exact_scale, e.currency, e.session_id FROM ledger_entries e JOIN ledger_accounts a ON a.id=e.account_id WHERE e.transaction_id=?1 ORDER BY e.id")?;
     let raw = stmt
         .query_map([id.to_string()], |r| {
             Ok((
@@ -436,11 +451,12 @@ pub fn load_transaction(
                 r.get::<_, String>(4)?,
                 r.get::<_, u32>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut entries = Vec::new();
-    for (entry_id, account, kind, direction, amount, scale, currency) in raw {
+    for (entry_id, account, kind, direction, amount, scale, currency, session_id) in raw {
         let kind = match kind.as_str() {
             "user_wallet_cash" => LedgerAccountKind::UserWalletCash,
             "agent_spend_expense" => LedgerAccountKind::AgentSpendExpense,
@@ -450,6 +466,7 @@ pub fn load_transaction(
             _ => return Err(invalid("unknown account kind")),
         };
         entries.push(TransactionEntry {
+            session_id,
             id: entry_id.parse().map_err(|_| invalid("invalid entry id"))?,
             account_id: account.parse().map_err(|_| invalid("invalid account id"))?,
             account_kind: kind,
@@ -592,7 +609,7 @@ pub fn post_pair(
                 id
             }
         };
-        tx.execute("INSERT INTO ledger_entries (id,transaction_id,owner_user_id,account_id,direction,amount_cents,currency,created_at,exact_amount,exact_scale) VALUES (?1,?2,?3,?4,?5,NULL,?6,?7,?8,18)",params![LedgerEntryId::new().to_string(),id.to_string(),owner.to_string(),account,direction.as_str(),metadata.effective_cost.currency.to_string(),created_at.to_rfc3339(),amount.to_string()])?;
+        tx.execute("INSERT INTO ledger_entries (id,transaction_id,owner_user_id,account_id,direction,amount_cents,currency,created_at,exact_amount,exact_scale,session_id) VALUES (?1,?2,?3,?4,?5,NULL,?6,?7,?8,18,?9)",params![LedgerEntryId::new().to_string(),id.to_string(),owner.to_string(),account,direction.as_str(),metadata.effective_cost.currency.to_string(),created_at.to_rfc3339(),amount.to_string(),metadata.context.as_ref().and_then(|c| c.session_id.as_deref())])?;
     }
     attach_metadata(tx, &id, &metadata)?;
     load_transaction(tx, &id)?.ok_or_else(|| invalid("missing posting"))

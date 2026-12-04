@@ -18,6 +18,13 @@ use crate::spend::model::{
 };
 use crate::telemetry::log_event;
 
+#[derive(Clone, Copy)]
+pub(crate) struct SpendRevision<'a> {
+    pub revision: u64,
+    pub actor: &'a str,
+    pub session_id: Option<&'a str>,
+}
+
 /// Spend manager owns in-memory state for spend decisions and issued auth tokens.
 pub struct SpendManager {
     decisions: HashMap<SpendDecisionId, SpendDecisionRecord>,
@@ -270,17 +277,21 @@ impl SpendManager {
             operation_key,
             request,
             policy,
-            Some((revision, actor)),
+            Some(SpendRevision {
+                revision,
+                actor,
+                session_id: None,
+            }),
         )
     }
 
-    fn evaluate_spend_with_revision(
+    pub(crate) fn evaluate_spend_with_revision(
         &mut self,
         user: &UserContext,
         operation_key: &str,
         request: SpendRequest,
         policy: &Policy,
-        revision_and_actor: Option<(u64, &str)>,
+        origin: Option<SpendRevision<'_>>,
     ) -> Result<SpendEvaluationResponse, SpendError> {
         let operation_key = operation_key.trim();
         if operation_key.is_empty() {
@@ -354,19 +365,19 @@ impl SpendManager {
         let evaluation = engine::evaluate_policy(&request, policy)?;
         let decision_id = SpendDecisionId::new();
         let decision_record = SpendDecisionRecord {
+            session_id: origin.and_then(|r| r.session_id).map(str::to_owned),
             id: decision_id.clone(),
             owner_user_id: user.user_id.clone(),
             operation_key: operation_key.to_string(),
-            revision: revision_and_actor.map_or_else(
+            revision: origin.map_or_else(
                 || {
                     self.decision_ids_by_operation
                         .get(&(request.agent_id.clone(), operation_key.to_string()))
                         .map_or(1, |ids| ids.len() as u64 + 1)
                 },
-                |(revision, _)| revision,
+                |r| r.revision,
             ),
-            actor: revision_and_actor
-                .map_or_else(|| user.user_id.to_string(), |(_, actor)| actor.to_string()),
+            actor: origin.map_or_else(|| user.user_id.to_string(), |r| r.actor.to_owned()),
             request: request.clone(),
             evaluation: evaluation.clone(),
             created_at: Utc::now(),

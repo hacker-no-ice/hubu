@@ -568,6 +568,7 @@ mod tests {
         )
         .unwrap();
         let context = hubu_ledger::GovernedSpendContext {
+            session_id: None,
             agent_id: request.agent_id.clone(),
             agent_account_id: request.agent_account_id.clone(),
             budget_id: hubu_common::ids::BudgetId::new(),

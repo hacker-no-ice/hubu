@@ -364,3 +364,71 @@ fn incomplete_micro_profile_is_rejected_before_schema_changes() {
     assert_eq!(snapshot(&repo.conn), before);
     assert_eq!(rows(&repo.conn, "sqlite_master", "name,sql"), schema);
 }
+
+#[test]
+fn session_migration_preserves_v030_postings_and_budget_balances() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v030.sqlite3");
+    let mut repo = SqliteGovernanceRepository::open(&path).unwrap();
+    let now = Utc::now();
+    let agent = AgentId::new();
+    let (claim, _, _) = persist_claimed_executor_spend_for_agent(
+        &mut repo,
+        now + Duration::minutes(15),
+        "v030-posting",
+        agent.clone(),
+    );
+    repo.settle_executor_claim_transactionally(
+        &user_id(),
+        &agent,
+        &claim.operation_key,
+        PaymentId::new(),
+        precise_settlement_receipt(31, 4),
+        now,
+    )
+    .unwrap();
+    repo.conn
+        .execute_batch(
+            "DROP INDEX spend_decisions_account_session;
+        DROP INDEX ledger_entries_account_session;
+        ALTER TABLE spend_decisions DROP COLUMN session_id;
+        ALTER TABLE ledger_entries DROP COLUMN session_id;",
+        )
+        .unwrap();
+    let amounts = |db: &Connection| {
+        rows(
+            db,
+            "ledger_entries",
+            "id, transaction_id, account_id, direction, exact_amount, exact_scale, currency",
+        )
+    };
+    let entries = amounts(&repo.conn);
+    assert_eq!(entries.len(), 2);
+    let balances = rows(&repo.conn, "budget_balances", "*");
+    drop(repo);
+    for _ in 0..2 {
+        let db = SqliteGovernanceRepository::open(&path).unwrap();
+        assert_eq!(amounts(&db.conn), entries);
+        assert_eq!(rows(&db.conn, "budget_balances", "*"), balances);
+        for table in ["spend_decisions", "ledger_entries"] {
+            let ids = rows(&db.conn, table, "session_id");
+            assert!(!ids.is_empty());
+            assert!(ids.iter().all(|row| row == &[Value::Null]));
+        }
+    }
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("v030.sqlite3.pre-v0.3.1-")
+                .then(|| entry.path())
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let saved = Connection::open(&backups[0]).unwrap();
+    assert!(!table_has_column(&saved, "spend_decisions", "session_id").unwrap());
+    assert_eq!(amounts(&saved), entries);
+}

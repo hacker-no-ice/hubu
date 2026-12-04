@@ -288,8 +288,8 @@ impl SqliteLedger {
             let id = LedgerEntryId::new();
             sqlite_tx.execute(
                 "INSERT INTO ledger_entries
-                 (id, transaction_id, owner_user_id, account_id, direction, amount_cents, currency, created_at, exact_amount, exact_scale)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CAST(?6 AS TEXT), 2)",
+                 (id, transaction_id, owner_user_id, account_id, direction, amount_cents, currency, created_at, exact_amount, exact_scale, session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CAST(?6 AS TEXT), 2, ?9)",
                 params![
                     id.to_string(),
                     ledger_tx.id.to_string(),
@@ -299,6 +299,7 @@ impl SqliteLedger {
                     entry.amount_cents,
                     entry.currency.to_string(),
                     ledger_tx.created_at.to_rfc3339(),
+                    metadata.as_ref().and_then(|m| m.context.as_ref()).and_then(|c| c.session_id.as_deref()),
                 ],
             )?;
         }

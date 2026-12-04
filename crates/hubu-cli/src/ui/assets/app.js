@@ -477,20 +477,26 @@ async function renderSpend(view) {
   const agentSelect = () => h("select", { name: "agent_id" }, h("option", { value: "" }, "All agents"),
     state.agents.map((a) => h("option", { value: a.agent_id }, a.display_name)));
 
+  const sessionFilter = () => h("label", {}, "Session ID", h("input", { name: "session_id", placeholder: "ags_…" }));
+  const sessionColumn = { label: "Session", render: (row) => row.session_id ?? "before v0.3.1" };
+
   const authFilters = h("form", { class: "filters" },
     h("label", {}, "Agent", agentSelect()),
+    sessionFilter(),
     h("label", {}, "Status", h("select", { name: "status" }, h("option", { value: "" }, "Any"),
       ["authorized", "needs_approval", "claimed", "settled", "released", "expired", "reconciliation_required", "unknown"]
         .map((s) => h("option", { value: s }, s.replaceAll("_", " "))))),
     h("button", { type: "submit", class: "ghost" }, "Apply"));
   const ledgerFilters = h("form", { class: "filters" },
     h("label", {}, "Agent", agentSelect()),
+    sessionFilter(),
     h("button", { type: "submit", class: "ghost" }, "Apply"));
 
   const loadAuth = pagedLoader(authBody, (cursor) => hubu("/spend/authorizations",
     { ...formValues(authFilters), limit: "50", cursor }), (data) => data.authorization_records || [], (rows) => table([
     { label: "Created", render: (r) => when(r.created_at) },
     { label: "Agent", render: (r) => agentName(r.agent_id) },
+    sessionColumn,
     { label: "Decision", render: (r) => badge(r.decision) },
     { label: "Status", render: (r) => badge(r.status) },
     { label: "Authorized max", num: true, render: (r) => money(r.authorized_max) },
@@ -505,6 +511,7 @@ async function renderSpend(view) {
     { ...formValues(ledgerFilters), limit: "50", cursor }), (data) => data.transactions || [], (rows) => table([
     { label: "Posted", render: (t) => when(t.created_at) },
     { label: "Agent", render: (t) => agentName(t.agent_id) },
+    sessionColumn,
     { label: "Kind", render: (t) => badge(t.kind) },
     { label: "Cost", num: true, render: (t) => money(t.effective_cost) },
     { label: "Budget", render: (t) => short(t.budget_id) },
@@ -515,6 +522,7 @@ async function renderSpend(view) {
   const summaryBody = h("div", { class: "stack" });
   const summaryFilters = h("form", { class: "filters" },
     h("label", {}, "Agent", agentSelect()),
+    sessionFilter(),
     h("label", {}, "Period", h("select", { name: "days" },
       [["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["365", "Last 365 days"]]
         .map(([value, label]) => h("option", { value, selected: value === "30" }, label)))),
@@ -668,6 +676,7 @@ function dailyColumns(daily, currency, showCurrency) {
 
 /** Cursor pagination: renders the first page, then appends on "Load more". */
 function pagedLoader(container, fetchPage, pick, renderRows) {
+  let latestRequest = 0;
   let rows = [];
   let cursor = null;
   const draw = () => {
@@ -677,12 +686,15 @@ function pagedLoader(container, fetchPage, pick, renderRows) {
     }
   };
   const more = async () => {
+    const current = ++latestRequest;
     try {
       const data = await fetchPage(cursor);
+      if (current !== latestRequest) return;
       rows = rows.concat(pick(data));
       cursor = data.next_cursor || null;
       draw();
     } catch (error) {
+      if (current !== latestRequest) return;
       container.append(h("div", { class: "notice bad load-error" }, error.message));
     }
   };

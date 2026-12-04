@@ -62,20 +62,38 @@ claiming aggregate reconciliation. Unknown historical attribution remains
 unassigned. Historical wallet reconciliation is explicitly incomplete; wallet
 atomicity and remaining legacy wallet validation are deferred in HUB-210.
 
+## Trace spending by session
+
+Each authorization created with a per-agent credential records the validated
+`Hubu-Session` ID. Its wallet or provider posting copies that ID onto every debit
+and credit. Replays, later settlements and corrections keep the originating
+session. Multiple sessions draw on the same agent budget.
+
+Pass the exact public ID in the `session_id` query parameter on
+`GET /ledger/transactions`, `GET /spend/authorizations` or `GET /ledger/summary`.
+For example, `GET /ledger/summary?session_id=ags_EXACT_SESSION_ID` totals that
+session's settled costs. The filter combines with the other filters on each
+endpoint. Budget coverage still describes the whole budget.
+
+In the portal's **Spend history**, copy the session ID from an authorization
+or transaction into the **Session ID** filter on the list or summary.
+Earlier records keep `session_id: null` and the portal displays “before v0.3.1”.
+Owner spend without an agent session also carries a null ID.
+
 ## Spend summary
 
 `GET /ledger/summary` totals the owner's settled ledger cost for dashboards
 such as the admin UI's Spend history view. It accepts optional `agent_id`,
-`account_id` and `days` (1 to 366, default 30) query parameters; any other
+`account_id`, `session_id` and `days` (1 to 366, default 30) query parameters; any other
 parameter fails. It never changes state.
 
 Each correction chain counts once, at its **latest** `effective_cost` (the
 corrected total when the posting was adjusted), and is attributed by its
 original posting: agent, billing merchant from the trusted execution-scope
-catalog (`null` when the posting has no linked catalog scope), and UTC day.
+catalog (`null` when the posting has no linked catalog scope), session, and UTC day.
 The response (`schema_version: "hubu-history-v1"`,
 `basis: "latest_corrected_total_per_chain"`) has `totals`,
-`by_billing_merchant`, `by_agent`, and `daily.buckets` for the trailing
+`by_billing_merchant`, `by_agent`, `by_session`, and `daily.buckets` for the trailing
 `daily.days` days from `daily.from` through `daily.through`; days with no spend
 are omitted. Every amount is an exact `{"amount","scale","currency","display"}`
 object grouped by currency, so USD and USDC are never added together, and each
@@ -90,8 +108,8 @@ hubu spend authorizations --account-id aga_EXACT_ACCOUNT_ID
 hubu spend show --authorization-id PUBLIC_DECISION_UUID
 ```
 
-`GET /spend/authorizations` accepts `agent_id`, `account_id`, `status`, `limit`, and
-`cursor`. Unified MCP exposes `hubu_list_authorization_records` with those same fields.
+`GET /spend/authorizations` accepts `agent_id`, `account_id`, `session_id`, `status`,
+`limit`, and `cursor`. Unified MCP exposes `hubu_list_authorization_records`.
 The list returns `schema_version`, `authorization_records`, and `next_cursor`. The
 show response returns `schema_version` and `authorization_record`. These are
 read-only, computed lifecycle views; Gongbu owns durable orchestration. Discovery

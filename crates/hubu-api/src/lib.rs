@@ -1924,7 +1924,7 @@ fn declared_content_length(head: &str) -> Result<usize> {
 /// Runs one request's handler under the dispatch lock.
 fn dispatch_route(request: HttpRequest, state: &ServerState, scope: &ReadScope) -> HttpResponse {
     let _dispatch = lock_dispatch(state);
-    dispatch_route_locked(request, state, scope, None)
+    dispatch_route_locked(request, state, scope, None, None)
 }
 
 fn lock_dispatch(state: &ServerState) -> std::sync::MutexGuard<'_, ()> {
@@ -1940,6 +1940,7 @@ fn dispatch_route_locked(
     state: &ServerState,
     scope: &ReadScope,
     delegated_policy_id: Option<&str>,
+    session_id: Option<String>,
 ) -> HttpResponse {
     let request_now = Utc::now();
     let budget_versions_public_id = budget_versions_public_id(&request.path).map(str::to_string);
@@ -2040,7 +2041,7 @@ fn dispatch_route_locked(
         .map(to_json)
         .map_err(anyhow::Error::new),
         ("POST", "/spend/authorize") => {
-            authorize_spend_at(request.body, state, request_now).map(to_json)
+            authorize_spend_at(request.body, state, request_now, session_id).map(to_json)
         }
         ("POST", "/spend/approval/resolve") => {
             resolve_spend_approval_at(request.body, state, request_now).map(to_json)
@@ -2084,7 +2085,7 @@ fn dispatch_route_locked(
         }
         ("POST", "/spend/executor/settle") => finalize_executor_spend(request.body, state, true),
         ("POST", "/spend/executor/release") => finalize_executor_spend(request.body, state, false),
-        ("POST", "/spend") => spend_at(request.body, state, request_now).map(to_json),
+        ("POST", "/spend") => spend_at(request.body, state, request_now, session_id).map(to_json),
         ("GET", _) if governance::is_read_path(&request.path) => {
             return governance::read(&request, state);
         }
@@ -4634,16 +4635,17 @@ fn parse_update_budget_limit_request(
 
 #[cfg(test)]
 fn authorize_spend(body: String, state: &ServerState) -> Result<SpendHttpResponse> {
-    authorize_spend_at(body, state, Utc::now())
+    authorize_spend_at(body, state, Utc::now(), None)
 }
 
 fn authorize_spend_at(
     body: String,
     state: &ServerState,
     now: DateTime<Utc>,
+    session_id: Option<String>,
 ) -> Result<SpendHttpResponse> {
     let request: SpendHttpRequest = serde_json::from_str(&body)?;
-    let authorization = match evaluate_and_reserve_spend_at(request, state, now)? {
+    let authorization = match evaluate_and_reserve_spend_at(request, state, now, session_id)? {
         SpendAuthorization::Authorized(authorization) => *authorization,
         SpendAuthorization::Response(response) => return Ok(*response),
     };
@@ -5060,13 +5062,18 @@ fn legacy_execution_scope(merchant: &str) -> ExecutionScope {
 
 #[cfg(test)]
 fn spend(body: String, state: &ServerState) -> Result<SpendHttpResponse> {
-    spend_at(body, state, Utc::now())
+    spend_at(body, state, Utc::now(), None)
 }
 
-fn spend_at(body: String, state: &ServerState, now: DateTime<Utc>) -> Result<SpendHttpResponse> {
+fn spend_at(
+    body: String,
+    state: &ServerState,
+    now: DateTime<Utc>,
+    session_id: Option<String>,
+) -> Result<SpendHttpResponse> {
     let request: SpendHttpRequest = serde_json::from_str(&body)?;
     refuse_unpayable_wallet_spend(&request)?;
-    let authorization = match evaluate_and_reserve_spend_at(request, state, now)? {
+    let authorization = match evaluate_and_reserve_spend_at(request, state, now, session_id)? {
         SpendAuthorization::Authorized(authorization) => *authorization,
         SpendAuthorization::Response(response) => return Ok(*response),
     };
@@ -6071,6 +6078,7 @@ fn evaluate_and_reserve_spend_at(
     mut request: SpendHttpRequest,
     state: &ServerState,
     now: DateTime<Utc>,
+    session_id: Option<String>,
 ) -> Result<SpendAuthorization> {
     reconcile_expired_budget_holds_at(state, now)?;
 
@@ -6154,6 +6162,7 @@ fn evaluate_and_reserve_spend_at(
         });
         SpendApprovalService.authorize_selected_at(
             AuthorizeSpendRequest {
+                session_id,
                 operation_key: operation_key.clone(),
                 user: user.clone(),
                 agent_id: agent_id.clone(),
@@ -13388,6 +13397,7 @@ rules: []
             spend_request("budget-boundary-before"),
             &state,
             starting_at - Duration::nanoseconds(1),
+            None,
         )
         .expect("scheduled budget should return a structured denial");
         assert_eq!(before.decision, "deny");
@@ -13397,15 +13407,23 @@ rules: []
             .iter()
             .any(|reason| reason == "no active USD budget found for agent"));
 
-        let at_start =
-            authorize_spend_at(spend_request("budget-boundary-start"), &state, starting_at)
-                .expect("budget should admit a spend at its inclusive start");
+        let at_start = authorize_spend_at(
+            spend_request("budget-boundary-start"),
+            &state,
+            starting_at,
+            None,
+        )
+        .expect("budget should admit a spend at its inclusive start");
         assert_eq!(at_start.decision, "allow");
         assert!(at_start.budget_hold.is_some());
 
-        let at_end =
-            authorize_spend_at(spend_request("budget-boundary-end"), &state, ending_before)
-                .expect("expired budget should return a structured denial");
+        let at_end = authorize_spend_at(
+            spend_request("budget-boundary-end"),
+            &state,
+            ending_before,
+            None,
+        )
+        .expect("expired budget should return a structured denial");
         assert_eq!(at_end.decision, "deny");
         assert!(at_end.budget_hold.is_none());
         assert!(at_end
@@ -14999,6 +15017,7 @@ rules: []
             SpendApprovalService
                 .authorize_selected_at(
                     AuthorizeSpendRequest {
+                        session_id: None,
                         operation_key: "capture-pinned-old-selection".into(),
                         user: owner,
                         agent_id: internal_agent,
