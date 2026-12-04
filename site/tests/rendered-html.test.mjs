@@ -127,7 +127,12 @@ test("Marty's handheld serves the released cartridge with its touch controls", a
   assert.equal(createHash("sha256").update(release).digest("hex"), "6bfcf9737b7bdf368b5b78721356df249ab0a4dba4d0b7c353425e07c097523f");
   const controllerStart = release.indexOf('<div id="controller">');
   assert.ok(controllerStart > 0);
-  assert.ok(game.endsWith(release.slice(controllerStart)), "original mobile controls and runtime changed");
+  const browserAudio = await readFile(new URL("../content/marty/browser-audio.js", import.meta.url), "utf8");
+  assert.ok(game.includes(browserAudio));
+  assert.ok(game.includes("this.audio = new BrowserAudio(module, this.e);"));
+  const originalRuntime = game.replace("\n" + browserAudio, "")
+    .replace("this.audio = new BrowserAudio(module, this.e);", "this.audio = new Audio(module, this.e);");
+  assert.ok(originalRuntime.endsWith(release.slice(controllerStart)), "original mobile controls and runtime changed");
   assert.equal(game.match(/<canvas id="mainCanvas"/g)?.length, 1);
   assert.match(game, /<link rel="stylesheet" href="\.\/handheld\.css">/);
   assert.match(game, /<script\b[^>]*src="\.\/handheld\.js"/);
