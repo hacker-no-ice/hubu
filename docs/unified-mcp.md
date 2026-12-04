@@ -144,7 +144,8 @@ Manual MCP clients configure these inputs for the router:
 - `HUBU_UNIFIED_HUBU_ENDPOINT`
 - `--credential-file /absolute/private/path/to/agent.token` as MCP process arguments
 - `HUBU_REGISTRATION_TOKEN_FILE`, the path to the harness install’s registration
-  credential. A manual installer generates the registration credential with the
+  credential. It can read the two registration fields from `GET /registration/owner`
+  and submit a registration. A manual installer generates the registration credential with the
   [documented format and owner route](agent-registration.md#per-agent-credentials).
 - `HUBU_REGISTRATION_OWNER_ID`, the owner’s public ID, `HUBU_REGISTRATION_HARNESS`,
   the configured launch target, and `HUBU_REGISTRATION_ROLE`, the role slug

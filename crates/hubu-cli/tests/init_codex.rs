@@ -101,7 +101,7 @@ command = "other-mcp"
     let server = std::thread::spawn(move || {
         for _ in 0..3 {
             for (route, body) in [
-                ("GET /user ", r#"{"user_id":"usr_fixture"}"#),
+                ("GET /registration/owner ", r#"{"user_id":"usr_fixture"}"#),
                 ("POST /agents/registration-credentials ", "{}"),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();

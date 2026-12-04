@@ -169,7 +169,7 @@ pub(super) fn configure(client: &CliContext, harness: &str, mut args: Vec<String
     let owner_id = if dry_run {
         "usr_FROM_RUNNING_STACK".to_owned()
     } else {
-        let owner = request_json(&target, "GET", "/user", None, RequestMode::Owner)
+        let owner = get_owner_json(&target, "/registration/owner")
             .context("read the registered owner from the running stack")?;
         let id = string_at(&owner, "user_id")?;
         if !id.strip_prefix("usr_").is_some_and(|suffix| {

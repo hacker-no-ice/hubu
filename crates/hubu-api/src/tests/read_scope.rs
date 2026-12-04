@@ -5,9 +5,8 @@
 use super::credential_routes::{confirm, get, pending_agent, post, temp_state};
 use super::*;
 
-/// Agent read routes that return no account data (spec section 8 leaves
-/// `GET /user` as it is).
-const UNSCOPED_AGENT_READS: &[&str] = &["/user", "/owner/presence"];
+/// Agent read routes that return no account data.
+const UNSCOPED_AGENT_READS: &[&str] = &["/owner/presence"];
 
 struct Scoped {
     token: String,

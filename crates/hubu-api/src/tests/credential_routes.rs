@@ -335,11 +335,65 @@ fn re_registration_keeps_the_account_and_refuses_a_second_credential() {
 }
 
 #[test]
+fn owner_profile_and_registration_context_have_separate_access() {
+    let (path, state) = temp_state("owner-profile");
+    let owner = authenticated_user(&state).unwrap();
+    let (agent, registered) = pending_agent(&state, "design", 62);
+    let registration = record_registration_credential(&state, 60);
+    assert_eq!(
+        confirm(&state, registered["agent_id"].as_str().unwrap()).status,
+        200
+    );
+
+    let profile = get(&state, "/user", TEST_AUTH_TOKEN);
+    assert_eq!(profile.status, 200);
+    assert_eq!(
+        profile.body,
+        json!({
+            "user_id": owner.pub_id, "username": owner.username,
+            "display_name": owner.display_name, "email": owner.email
+        })
+    );
+    for token in [TEST_AUTH_TOKEN, &registration.token] {
+        let context = get(&state, "/registration/owner", token);
+        assert_eq!(context.status, 200);
+        assert_eq!(
+            context.body,
+            json!({"user_id": owner.pub_id, "display_name": owner.display_name})
+        );
+    }
+    for route_path in ["/user", "/registration/owner"] {
+        for token in [TEST_AGENT_TOKEN, &agent.token] {
+            let refused = get(&state, route_path, token);
+            assert!(
+                is_owner_authority_rejection(&refused),
+                "{route_path}: {:?}",
+                refused.body
+            );
+            let expected =
+                owner_authority_required_response(&credential_request("GET", route_path, token));
+            assert_eq!(refused.body, expected.body);
+        }
+    }
+
+    init(json!({"display_name": "Other Owner"}).to_string(), &state).unwrap();
+    let foreign = get(&state, "/registration/owner", &registration.token);
+    assert_eq!(
+        (foreign.status, error_code(&foreign)),
+        (403, "registration_credential_scope")
+    );
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
 fn registration_credential_reaches_only_registration() {
     let (path, state) = temp_state("cred-scope");
     let registration = record_registration_credential(&state, 8);
     for (method, sample, _) in ROUTE_SAMPLES {
-        if *method == "POST" && *sample == "/agents/register" {
+        if matches!(
+            (*method, *sample),
+            ("POST", "/agents/register") | ("GET", "/registration/owner")
+        ) {
             continue;
         }
         let response = route(

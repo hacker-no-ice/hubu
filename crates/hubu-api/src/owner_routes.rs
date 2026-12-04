@@ -73,10 +73,12 @@ pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
     };
     let class = principal.class;
     let scope = ReadScope::for_principal(&principal);
-    if let Some(response) = agent_credentials::registration_scope_refusal(&request, &principal) {
+    let access = effective_route_access(&request);
+    if let Some(response) =
+        agent_credentials::registration_scope_refusal(&request, &principal, access)
+    {
         return response;
     }
-    let access = effective_route_access(&request);
     if !access.admits(class) {
         if access == RouteAccess::OwnerAction {
             // Read the setting, classify the action and execute under the same
@@ -137,6 +139,14 @@ pub(super) fn route(request: HttpRequest, state: &ServerState) -> HttpResponse {
         ),
     };
     match (access, request.method.as_str(), request.path.as_str()) {
+        (RouteAccess::RegistrationContext, "GET", "/registration/owner") => {
+            with_dispatch(state, || {
+                match agent_credentials::registration_owner(&principal, state) {
+                    Ok(body) => HttpResponse { status: 200, body },
+                    Err(error) => handler_error_response(&request.method, &request.path, error),
+                }
+            })
+        }
         (_, "POST", "/agents/register") if class != CredentialClass::Owner => {
             register_as(request, state, &principal)
         }
