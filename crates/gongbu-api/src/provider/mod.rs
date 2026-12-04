@@ -1,5 +1,6 @@
 //! Provider contracts, target configuration, and adapter-facing types.
 
+pub mod bfl_rejection;
 pub mod contract;
 pub mod flux_contract;
 pub mod http_kernel;

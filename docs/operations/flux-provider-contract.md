@@ -563,6 +563,51 @@ reconciles. BFL's documented HTTP failures map `402` to insufficient credit,
 retained. Only compact, validated, non-secret request and operation identifiers
 may survive as reconciliation evidence.
 
+### Inspect a rejected submission by execution ID
+
+On the Gongbu host, open the profile's `gongbu.database_path` from
+`stack.toml` with SQLite in read-only mode. The managed default is
+`state/gongbu/gongbu.sqlite3` under the profile directory. For example:
+
+```sh
+sqlite3 -readonly /path/to/profile/state/gongbu/gongbu.sqlite3
+```
+
+In the SQLite shell, replace `EXECUTION_ID` with the ID from the failed
+execution. This query needs only the Gongbu provider attempt.
+
+```sql
+.parameter set @execution_id EXECUTION_ID
+.mode line
+SELECT provider, provider_attempt_id, failure_code AS gongbu_classification,
+       failure_message_redacted AS submission_diagnostic,
+       CASE WHEN failure_message_redacted LIKE 'phase=submission http_status=%'
+            THEN provider_request_id END AS request_id
+FROM provider_attempts
+WHERE execution_id = @execution_id AND provider = 'flux' AND outcome = 'failed';
+```
+
+For example, `phase=submission http_status=422 provider_type=too_short
+provider_field=images` records the exact HTTP status and the allowlisted type
+and top-level field BFL returned. The phase names the local POST. The separate
+`gongbu_classification` is Gongbu's interpretation. A field can identify the
+rejected input without establishing what value or dimension would be accepted.
+
+Gongbu inspects at most 16 KiB of a submission's 4xx body and checks the
+first eight structured validation entries for a recognized type. Empty,
+unreadable, oversized and unrecognized bodies leave the status and phase.
+The request ID is optional. Gongbu accepts compact UUID/hex or recognized
+prefixed identifiers and omits unsafe values. It stores no message text,
+rejected values, URLs or raw body. A blank diagnostic means no submission
+detail was captured for that attempt. This local lookup works after restart
+and has no effect on retry, release, settlement or reconciliation.
+
+**v0.3.1 qualification finding (HUB-415).** The historical FLUX 3 Image
+submission recorded `provider_rejected`, zero polls and no provider ID or
+exact upstream error. The hold was released and the owner independently
+verified zero vendor charge. An undersized reference remains an unconfirmed
+hypothesis. This finding adds fixture coverage and is not a release gate.
+
 ### Rejected polling origins and reinspect
 
 If a returned polling origin is rejected after submission, the execution detail

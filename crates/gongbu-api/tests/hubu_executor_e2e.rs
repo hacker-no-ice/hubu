@@ -769,6 +769,7 @@ impl ProviderActivities for DeterministicProvider {
         self.calls.set(self.calls.get() + 1);
         if self.failure {
             return Err(ActivityError::ProvenWithEvidence {
+                submission_diagnostic: None,
                 code: "mock_provider_rejected".into(),
                 request_id: Some(format!("mock-rejected:{}", execution.operation_key)),
                 operation_id: None,
