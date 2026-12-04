@@ -25,6 +25,27 @@ Future release template
 
 ## Unreleased
 
+## v0.3.1 — 2026-12-04
+
+### Highlights
+
+- Each agent has a credential bound to its account. Hubu uses it to scope reads
+  of budgets, policies, ledger entries and authorizations, and to check the
+  account and session on spend requests. Sessions of one agent share its budget.
+- Spend history records the session responsible for each new authorization and
+  ledger posting. The owner can filter history by session. Earlier records
+  remain visible without a session ID.
+- Configure roles with `hubu init <harness> --agent <role>` for Codex, Claude Code or a tunnel. Each role
+  has its own credential and operation registry. Owners can confirm, revoke or
+  rotate an agent credential while preserving the account's financial history.
+
+### Upgrading from v0.3.0
+
+- The upgraded server immediately retires the shared v0.3.0 agent bearer.
+  Back up the existing profile, reconfigure each harness and confirm its
+  replacement credential before resuming agent work. See the
+  [v0.3.1 upgrade guide](docs/operations/upgrading-to-v0.3.1.md).
+
 ## v0.3.0 — 2026-11-25
 
 ### Highlights

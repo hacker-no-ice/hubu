@@ -1,5 +1,6 @@
 import { EngineeringHeader } from "../components/EngineeringHeader";
 import { documentMetadata } from "../lib/metadata";
+import { report as v031Report } from "./v0.3.1/report";
 import { report as v030Report } from "./v0.3.0/report";
 
 export const metadata = documentMetadata({
@@ -16,6 +17,10 @@ export default function Releases() {
         <h1>Release notes.</h1>
         <p>What changed, what to know before upgrading, and what the recorded evidence supports.</p>
       </header>
+      <a className="proof-release-link" href="/releases/v0.3.1">
+        <div><span className="proof-kicker">{v031Report ? "Stable release" : "System analysis pending"}</span><h2>v0.3.1</h2></div>
+        <div><p>Per-agent credentials, account-scoped reads, and session attribution for spending.</p><span className="proof-text-link">Read release notes and system card <span aria-hidden="true">↗</span></span></div>
+      </a>
       <a className="proof-release-link" href="/releases/v0.3.0">
         <div><span className="proof-kicker">{v030Report ? "Stable release" : "System analysis pending"}</span><h2>v0.3.0</h2></div>
         <div><p>Separate agent and owner credentials, with macOS confirmation for owner actions.</p><span className="proof-text-link">Read release notes and system card <span aria-hidden="true">↗</span></span></div>

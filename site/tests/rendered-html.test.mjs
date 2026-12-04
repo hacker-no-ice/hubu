@@ -160,6 +160,16 @@ test("v0.2.5 release notes summarize the release and its upgrade", async () => {
   assert.doesNotMatch(html, /Break Hubu|linear\.app|HUB-\d+/);
 });
 
+test("v0.3.1 release notes link the credential migration and distinguish live evidence from the system card", async () => {
+  const response = await render("/releases/v0.3.1");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes('href="/docs/operations/upgrading-to-v0.3.1"'));
+  assert.ok(html.includes('id="live-verification-title"'));
+  assert.ok(html.includes('id="system-card-title"'));
+  assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/commit/df34c0c8a6f5b37cdf5b1753210538b20b3d0f80"'));
+});
+
 test("v0.3.0 release notes explain owner confirmation and link the upgrade guide", async () => {
   const response = await render("/releases/v0.3.0");
   assert.equal(response.status, 200);
