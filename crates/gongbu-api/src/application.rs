@@ -442,9 +442,12 @@ fn map_contract_error(error: crate::provider_contract::ContractError) -> Workflo
 fn map_provider_failure(failure: ProviderFailure) -> WorkflowActivityError {
     match failure.spend_disposition {
         SpendDisposition::Release
-            if failure.evidence.request_id.is_some() || failure.evidence.operation_id.is_some() =>
+            if failure.submission_diagnostic.is_some()
+                || failure.evidence.request_id.is_some()
+                || failure.evidence.operation_id.is_some() =>
         {
             WorkflowActivityError::ProvenWithEvidence {
+                submission_diagnostic: failure.submission_diagnostic,
                 code: failure.code,
                 request_id: failure.evidence.request_id,
                 operation_id: failure.evidence.operation_id,
@@ -2098,7 +2101,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flux_draft_is_edited_by_artifact_id_and_both_settle_bfl_credits() {
+    fn flux_workflow_settles_delivered_edits_and_releases_rejected_submissions() {
         use crate::{
             artifact::{ArtifactLimits, LocalFsStorage},
             execution::{CreateExecutionParams, HubuTokenReference},
@@ -2146,6 +2149,7 @@ mod tests {
             polls: AtomicUsize,
             draft: Vec<u8>,
             edited: Vec<u8>,
+            rejection: Mutex<Option<TransportResponse>>,
         }
         impl SyncTransport for FixtureTransport {
             fn post_json(
@@ -2159,6 +2163,9 @@ mod tests {
                 assert_eq!(url.as_str(), "https://api.bfl.ai/v1/flux-2-pro");
                 let mut bodies = self.bodies.lock().unwrap();
                 bodies.push(body.clone());
+                if let Some(rejection) = self.rejection.lock().unwrap().take() {
+                    return Ok(rejection);
+                }
                 let job = format!("job-{}", bodies.len());
                 Ok(TransportResponse {
                     status: 200,
@@ -2210,6 +2217,7 @@ mod tests {
         struct LedgerHubu {
             claims: AtomicUsize,
             settled: Mutex<Vec<i64>>,
+            releases: AtomicUsize,
         }
         impl HubuActivities for LedgerHubu {
             fn preflight(&self, _: &Execution) -> Result<(), WorkflowActivityError> {
@@ -2233,12 +2241,14 @@ mod tests {
                 Ok(format!("settlement-{}", settled.len()))
             }
             fn release(&self, _: &Execution) -> Result<(), WorkflowActivityError> {
+                self.releases.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
         }
 
         let transport = Arc::new(FixtureTransport {
             bodies: Mutex::default(),
+            rejection: Mutex::default(),
             polls: AtomicUsize::new(0),
             draft: png(1024, 1024, [1, 2, 3, 255]),
             edited: png(1024, 1024, [0, 0, 255, 255]),
@@ -2270,7 +2280,10 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let repository = Repository::in_memory().unwrap();
+        let root = tempdir().unwrap();
+        let database = root.path().join("gongbu.sqlite3");
+        let redactor = || crate::redaction::Redactor::new([b"req-910".as_slice()]);
+        let repository = Repository::open(&database, redactor()).unwrap();
         let create = |workload: &str, account: &str, key: &str, input: serde_json::Value| {
             let pack = packs
                 .iter()
@@ -2309,7 +2322,6 @@ mod tests {
                 })
                 .unwrap()
         };
-        let root = tempdir().unwrap();
         let artifact_service = ArtifactService::new(
             repository.clone(),
             LocalFsStorage::new(root.path()),
@@ -2413,6 +2425,104 @@ mod tests {
                     .settlement_units,
                 units
             );
+        }
+
+        let validation = json!({"detail": [{"type":"too_short", "loc":["body","images",0],
+            "msg":"private-prompt-canary", "input":"base64-image-canary",
+            "ctx":{"url":"https://private.invalid/?signature=signed-url-canary"}}]});
+        let cases = [
+            (
+                422,
+                validation,
+                Some("bfl-req-91"),
+                Some("bfl-req-91"),
+                "phase=submission http_status=422 provider_type=too_short provider_field=images",
+            ),
+            (
+                413,
+                json!(null),
+                None,
+                None,
+                "phase=submission http_status=413",
+            ),
+            (
+                429,
+                json!({"detail":[{"type":"credential-canary","loc":["body","private-prompt-canary"]}]}),
+                Some("https://private.invalid/?signature=signed-url-canary"),
+                None,
+                "phase=submission http_status=429",
+            ),
+            // A syntactically valid ID can still be a registered service credential.
+            (
+                400,
+                json!({"request_id":"req-910"}),
+                None,
+                None,
+                "phase=submission http_status=400",
+            ),
+        ];
+        let mut rejected = Vec::new();
+        for (status, body, header_id, expected_id, diagnostic) in cases {
+            let key = format!("rejection-{status}");
+            *transport.rejection.lock().unwrap() = Some(TransportResponse {
+                status,
+                body,
+                headers: header_id
+                    .into_iter()
+                    .map(|id| ("x-bfl-request-id".into(), id.into()))
+                    .collect(),
+            });
+            let execution = create(
+                "image_generation",
+                "account",
+                &key,
+                json!({"prompt":"draw a cat", "image_size":"1k", "aspect_ratio":"1:1"}),
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    runner.run_execution(&execution.execution_id, None).unwrap(),
+                    "released"
+                );
+            }
+            rejected.push((execution.execution_id, expected_id, diagnostic));
+        }
+        assert_eq!(transport.bodies.lock().unwrap().len(), 6);
+        assert_eq!(transport.polls.load(Ordering::SeqCst), 2);
+        assert_eq!(hubu.releases.load(Ordering::SeqCst), 4);
+        assert_eq!(*hubu.settled.lock().unwrap(), [30_000, 45_000]);
+
+        drop(runner);
+        drop(artifact_service);
+        drop(repository);
+        let reopened = Repository::open(&database, redactor()).unwrap();
+        for (id, request_id, diagnostic) in rejected {
+            let attempt = reopened.get_provider_attempt_for_execution(&id).unwrap();
+            assert_eq!(attempt.provider, "flux");
+            assert_eq!(attempt.outcome, "failed");
+            assert_eq!(
+                attempt.failure_message_redacted.as_deref(),
+                Some(diagnostic)
+            );
+            assert_eq!(attempt.provider_request_id.as_deref(), request_id);
+            assert!(attempt.provider_operation_id.is_none());
+            assert_eq!(attempt.provider_poll_count, 0);
+            assert!(matches!(
+                reopened.get_receipt_for_execution(&id),
+                Err(crate::execution::Error::NotFound)
+            ));
+        }
+        // Scan the closed fixture database for raw echo values, including
+        // fields which must be discarded even when another detail is recognized.
+        drop(reopened);
+        let bytes = std::fs::read(database).unwrap();
+        for canary in [
+            "private-prompt-canary",
+            "base64-image-canary",
+            "signed-url-canary",
+            "credential-canary",
+            "req-910",
+        ] {
+            assert!(!bytes.windows(canary.len()).any(|w| w == canary.as_bytes()));
         }
     }
 
@@ -4157,6 +4267,7 @@ mod tests {
                     .with_evidence(Some("request-1".into()), None)
             ),
             WorkflowActivityError::ProvenWithEvidence {
+                submission_diagnostic: None,
                 code: "provider_rejected".into(),
                 request_id: Some("request-1".into()),
                 operation_id: None,

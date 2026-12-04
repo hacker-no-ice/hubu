@@ -3510,8 +3510,8 @@ mod tests {
                     usage_schema_version: 1,
                     actual_vendor_cost: None,
                     failure_code: Some("provider_rejected".into()),
-                    failure_message_redacted: None,
-                    provider_request_id: None,
+                    failure_message_redacted: Some("phase=submission http_status=422".into()),
+                    provider_request_id: Some("bfl-req-91".into()),
                     provider_operation_id: None,
                 },
             )
@@ -3546,6 +3546,9 @@ mod tests {
             Some(&fixture.caller),
             &[],
         );
+        let public = String::from_utf8(response.body.clone()).unwrap();
+        assert!(!public.contains("http_status"));
+        assert!(!public.contains("bfl-req-91"));
         let response = execution(&response);
         assert_eq!(response.timing.execution_total_ms, Some(4_000));
         assert_eq!(response.timing.provider_interaction_ms, Some(3_500));

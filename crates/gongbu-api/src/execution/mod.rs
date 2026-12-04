@@ -1786,6 +1786,10 @@ impl Repository {
             .unwrap()
             .execute("DELETE FROM executions WHERE execution_id=?1", [id])
     }
+    pub(crate) fn can_retain_identifier(&self, id: &str) -> bool {
+        !self.1.contains_registered_secret(id)
+    }
+
     fn reject_registered_secrets<'a>(
         &self,
         values: impl IntoIterator<Item = &'a str>,
