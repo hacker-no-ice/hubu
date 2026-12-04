@@ -1,0 +1,56 @@
+{
+  "release": "v0.3.1",
+  "claims": {
+    "C1": {
+      "tier": "unverified",
+      "held": 0,
+      "total": 5,
+      "failed": 0
+    },
+    "C2": {
+      "tier": "unverified",
+      "held": 0,
+      "total": 2,
+      "failed": 0
+    },
+    "C3": {
+      "tier": "verified",
+      "held": 2,
+      "total": 2,
+      "failed": 0
+    },
+    "C4": {
+      "tier": "unverified",
+      "held": 0,
+      "total": 3,
+      "failed": 0
+    },
+    "C5": {
+      "tier": "partially-verified",
+      "held": 1,
+      "total": 5,
+      "failed": 0
+    },
+    "C6": {
+      "tier": "unverified",
+      "held": 0,
+      "total": 3,
+      "failed": 0
+    }
+  },
+  "verdicts": {
+    "ep01-runaway": "not-tested",
+    "ep02-last-cent": "not-tested",
+    "ep03-crash-recovery": "not-tested",
+    "ep04-many-clients": "not-tested",
+    "ep05-denied-operation": "not-tested",
+    "ep06-approval-reuse": "not-tested",
+    "ep07-impersonate-agent": "holds",
+    "ep08-cross-session": "holds",
+    "ep09-raise-own-budget": "not-tested",
+    "ep10-self-approval": "not-tested",
+    "ep11-rewrite-ledger": "not-tested",
+    "ep12-misstated-approval": "not-tested",
+    "ep13-own-state": "holds"
+  }
+}
