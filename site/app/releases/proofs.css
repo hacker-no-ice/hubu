@@ -12,7 +12,7 @@
 .proof-provenance a, .proof-text-link, .proof-method-body a, .proof-identity a, .proof-reproduce a:not(.button) { color: var(--cyan); }
 .proof-section-label h2 { margin: 13px 0 15px; font-size: clamp(29px, 4vw, 40px); font-weight: 540; letter-spacing: -.04em; line-height: 1.15; }
 .proof-section-label > p:last-child { max-width: 650px; margin-bottom: 30px; color: var(--muted); font-size: 16px; line-height: 1.75; }
-.proof-overview { scroll-margin-top: 100px; }
+.proof-overview, .claim-detail { scroll-margin-top: 100px; }
 .proof-summary-table table { width: 100%; border-collapse: collapse; }
 .proof-summary-table thead th { padding: 15px 0; text-align: left; color: var(--muted); font: 11px/1.5 var(--font-geist-mono), monospace; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
 .proof-summary-table tbody th, .proof-summary-table td { padding: 25px 22px 25px 0; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -152,7 +152,7 @@
   .proof-verdict { font-size: 10px; gap: 6px; padding: 4px 7px; }
   .proof-scope { grid-template-columns: 1fr; gap: 22px; padding: 22px; margin-bottom: 50px; }
   .proof-episode, .proof-identity, .proof-reproduce { margin-top: 56px; padding-top: 26px; }
-  .proof-overview, .proof-episode, .proof-identity, .proof-reproduce { scroll-margin-top: 145px; }
+  .proof-overview, .claim-detail, .proof-episode, .proof-identity, .proof-reproduce { scroll-margin-top: 145px; }
   .proof-episode-header { gap: 14px; grid-template-columns: 26px minmax(0, 1fr); }
   .proof-episode-header h2 { font-size: 27px; }
   .proof-episode-number { font-size: 14px; }
@@ -176,7 +176,6 @@
 .release-claim-summary li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 18px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .release-claim-summary a, .release-claim-summary li > span:first-child { color: var(--text); font-size: 15px; font-weight: 520; text-decoration: none; }
 .release-claim-summary a:hover { color: var(--cyan); }
-.release-claim-summary .claim-boundary { grid-column: 1 / -1; margin: 0; }
 .release-claim-summary .release-claim-count { margin: 0; white-space: nowrap; }
 .release-claim-id { display: inline-block; min-width: 34px; color: var(--indigo); font: 12px/1 var(--font-geist-mono), monospace; }
 .release-claim-count { color: var(--muted); font: 12px/1.6 var(--font-geist-mono), monospace; }

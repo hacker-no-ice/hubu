@@ -232,7 +232,13 @@ test("release system cards match their measured or unmeasured report", async () 
     const escaped = release.replaceAll(".", "\\.");
     const card = html.match(/<ul class="release-claim-summary">[\s\S]*?<\/ul>/)?.[0];
     const reportPage = await render(`/releases/${release}/report`);
-    if (!measured) {
+    const hasAnalysis = measured || release === "v0.3.1";
+    const analysis = hasAnalysis ? await reportPage.text() : undefined;
+    if (hasAnalysis) {
+      assert.equal(reportPage.status, 200, release);
+      assert.ok(html.includes(`href="/releases/${release}/report"`), release);
+      assert.ok(sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
+    } else {
       assert.doesNotMatch(html, new RegExp(`href="/releases/${escaped}/report`));
       assert.equal(reportPage.status, 404, release);
       assert.ok(!sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
@@ -244,14 +250,34 @@ test("release system cards match their measured or unmeasured report", async () 
     if (release === "v0.3.0" || release === "v0.3.1") {
       const section = html.match(/<section\b[^>]*aria-labelledby="system-card-title"[^>]*>[\s\S]*?<\/section>/)?.[0];
       assert.ok(section, release);
-      assert.match(section, /<dl\b[^>]*class="release-system-card"[^>]*>[\s\S]*?<dt>Scope<\/dt>[\s\S]*?<dt>Known gaps<\/dt>/, `${release} scope and limits`);
+      if (release === "v0.3.0") {
+        assert.match(section, /<dl\b[^>]*class="release-system-card"[^>]*>[\s\S]*?<dt>Scope<\/dt>[\s\S]*?<dt>Known gaps<\/dt>/, `${release} scope and limits`);
+      } else {
+        assert.doesNotMatch(section, /<details\b/);
+      }
       assert.ok(section.includes(card), `${release} claim summary`);
       assert.doesNotMatch(section, /<table\b/);
     }
+    if (release === "v0.3.1") {
+      const boundary = catalog.claims.find(({ id }) => id === "C3").boundary;
+      const rows = [...card.matchAll(/<li id="claim-(c\d)">([\s\S]*?)<\/li>/g)];
+      const details = new Map([...analysis.matchAll(/<section class="claim-detail" id="claim-(c\d)"[^>]*>([\s\S]*?)<\/section>/g)]
+        .map((match) => [match[1], match[2]]));
+      assert.equal(details.size, rows.length);
+      assert.doesNotMatch(card, /<p\b/);
+      assert.ok(!card.includes(boundary));
+      assert.ok(details.get("c3")?.includes(boundary), "C3 credential limits belong with its analysis");
+      for (const [, id, row] of rows) {
+        assert.ok(row.includes(`href="/releases/${release}/report#claim-${id}"`), id);
+        const detail = details.get(id);
+        assert.ok(detail, id);
+        const count = row.match(/class="release-claim-count">([^<]+)<\/span>/)?.[1];
+        assert.ok(count && detail.includes(count), `${id} challenge count`);
+        assert.ok(detail.includes(`data-tier="${cardTiers[id]}"`), `${id} status`);
+      }
+    }
     if (measured) {
       assert.doesNotMatch(html, /id="qualification-progress"/);
-      const analysis = await reportPage.text();
-      assert.equal(reportPage.status, 200, release);
       const report = JSON.parse(reportSource.slice(reportSource.indexOf("= {") + 2, reportSource.lastIndexOf(";")));
       if (release === "v0.3.0") {
         assert.ok(html.includes(`href="https://github.com/hacker-no-ice/hubu/tree/${report.kitsCommit}/break-hubu"`));
@@ -300,12 +326,12 @@ test("release system cards match their measured or unmeasured report", async () 
       assert.match(analysis, new RegExp(`<h1>${escaped} system analysis</h1>`));
       assert.match(analysis, /<h2 id="results-title">Claims and results<\/h2>/, `${release} headline`);
       assert.doesNotMatch(analysis, /tests\. One known gap/, `${release} stale headline`);
-      assert.ok(sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
     } else if (release === "v0.3.1") {
       assert.ok(html.includes('id="qualification-progress"'));
-      assert.match(html, /7 of 13 experiments/);
-      assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/actions/runs/47448096280"'));
-      assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/pull/491#issuecomment-7427912394"'));
+      assert.match(analysis, /7 of 13 experiments/i);
+      assert.match(analysis, /interim|final card pending/i);
+      assert.ok(analysis.includes('href="https://github.com/hacker-no-ice/hubu/actions/runs/47448096280"'));
+      assert.ok(analysis.includes('href="https://github.com/hacker-no-ice/hubu/pull/491#issuecomment-7427912394"'));
       const rows = new Map([...card.matchAll(/<li id="claim-(c\d)">([\s\S]*?)<\/li>/g)].map((match) => [match[1], match[2]]));
       for (const [id, count, tier] of [
         ["c1", "4 of 5", "partially-verified"],
