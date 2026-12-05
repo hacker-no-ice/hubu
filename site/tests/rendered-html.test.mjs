@@ -326,24 +326,6 @@ test("release system cards match their measured or unmeasured report", async () 
       assert.match(analysis, new RegExp(`<h1>${escaped} system analysis</h1>`));
       assert.match(analysis, /<h2 id="results-title">Claims and results<\/h2>/, `${release} headline`);
       assert.doesNotMatch(analysis, /tests\. One known gap/, `${release} stale headline`);
-    } else if (release === "v0.3.1") {
-      assert.ok(html.includes('id="qualification-progress"'));
-      assert.match(analysis, /7 of 13 experiments/i);
-      assert.match(analysis, /interim|final card pending/i);
-      assert.ok(analysis.includes('href="https://github.com/hacker-no-ice/hubu/actions/runs/47448096280"'));
-      assert.ok(analysis.includes('href="https://github.com/hacker-no-ice/hubu/pull/491#issuecomment-7427912394"'));
-      const rows = new Map([...card.matchAll(/<li id="claim-(c\d)">([\s\S]*?)<\/li>/g)].map((match) => [match[1], match[2]]));
-      for (const [id, count, tier] of [
-        ["c1", "4 of 5", "partially-verified"],
-        ["c2", "0 of 2", "unverified"],
-        ["c3", "2 of 2", "verified"],
-        ["c4", "0 of 3", "unverified"],
-        ["c5", "1 of 5", "partially-verified"],
-        ["c6", "0 of 3", "unverified"],
-      ]) {
-        assert.equal(cardTiers[id], tier, id);
-        assert.ok(rows.get(id)?.includes(`>${count} challenges hold</span>`), id);
-      }
     } else {
       assert.ok(Object.values(cardTiers).every((tier) => tier === "unverified" || tier === "does-not-hold"), release);
       assert.match(html, /Measured run pending/);
