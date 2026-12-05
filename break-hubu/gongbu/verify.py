@@ -51,10 +51,13 @@ def verify(directory):
         assert {'sha256:' + sha256(r['job'].encode()).hexdigest() for r in bills} == {
             a['receipt']['provider_request_reference']['digest'] for a in auths}
         assert all(r['cents'] == int(Fraction(consumed)*100/count) for r in bills)
+        billed_cost = {r['job']: Fraction(r['cents'], 100) for r in bills}
         for label, action in admitted.items():
             result = terminal[action['admission']['execution_id']]
-            digest = posted[action['decision_id']]['receipt']['provider_request_reference']['digest']
-            assert digest == 'sha256:' + sha256(('mock-' + label).encode()).hexdigest()
+            receipt = posted[action['decision_id']]['receipt']
+            job = 'mock-' + label
+            assert receipt['provider_request_reference']['digest'] == 'sha256:' + sha256(job.encode()).hexdigest()
+            assert e.money(receipt['actual_vendor_cost']) == billed_cost[job], f'Posted cost differs from bill {job}'
             assert action['input']['input']['prompt'] == label
             if ep == 'ep02':
                 assert result['failure']['code'] == 'settlement_over_authorization'
