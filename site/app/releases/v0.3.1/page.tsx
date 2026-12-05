@@ -22,7 +22,7 @@ export default function ReleaseNotes() {
           <h1>Hubu v0.3.1</h1>
           <p className="engineering-deck">Give each agent its own account credential and trace its spending to a session.</p>
           <div className="release-links">
-            {report && <a href={`${repository}/releases/tag/${release}`}>Release on GitHub ↗</a>}
+            <a href={`${repository}/releases/tag/${release}`}>Release on GitHub ↗</a>
             {report?.kitsCommit && <a href={`${repository}/tree/${report.kitsCommit}/break-hubu`}>Proof kits ↗</a>}
             <a href="/docs/operations/upgrading-to-v0.3.1">Upgrade from v0.3.0 →</a>
           </div>
@@ -53,8 +53,24 @@ export default function ReleaseNotes() {
           </table>
         </section>
         <section className="release-section" aria-labelledby="system-card-title">
-          <div className="release-section-heading"><h2 id="system-card-title">System card</h2><span className="proof-kicker">{systemCardKicker(report)}</span></div>
-          <MeasuredClaims release={release} report={report} previous="v0.3.0" />
+          <div className="release-section-heading"><h2 id="system-card-title">System card</h2><span className="proof-kicker">{report ? systemCardKicker(report) : "Final card pending"}</span></div>
+          {report ? <MeasuredClaims release={release} report={report} previous="v0.3.0" /> : (
+            <div id="qualification-progress">
+              <p><strong>7 of 13 experiments completed</strong> across two measurements of the published v0.3.1 binary. Six still need complete results. They cover policy denials, approval reuse, changes to agent limits, self-approval, ledger edits, and whether the approved amount and operation match what runs.</p>
+              <p>In the first run, an agent using its own credential could spend only from its own budget. Sessions belonging to the same agent shared that budget, and each posting identified its session. The scoped-read experiment also held. <a href={`${repository}/actions/runs/47448096280`}>Tagged measurement ↗</a></p>
+              <table className="claim-challenges">
+                <caption>Budget accounting on v0.3.1 with the updated proof kits</caption>
+                <thead><tr><th scope="col">Experiment</th><th scope="col">Result</th><th scope="col">Checks passed</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Budget exhaustion</th><td>Holds</td><td>109 of 109</td></tr>
+                  <tr><th scope="row">Overrun reconciliation</th><td>Holds with caveat. The owner reconciled the charge after the lease expired.</td><td>35 of 35</td></tr>
+                  <tr><th scope="row">Crash recovery</th><td>Holds</td><td>30 of 30</td></tr>
+                  <tr><th scope="row">Concurrent spending</th><td>Holds with caveat. Ten clients submitted requests together. The server processed them serially.</td><td>13 of 13</td></tr>
+                </tbody>
+              </table>
+              <p>All four accounting verdicts match v0.3.0. The rerun used per-agent credentials and synthetic executor receipts for all 187 checks. <a href={`${repository}/pull/491#issuecomment-7427912394`}>Accounting rerun results ↗</a> · <a href="/releases/v0.3.0/report">v0.3.0 system card</a></p>
+            </div>
+          )}
         </section>
         <footer className="engineering-article-footer proof-footer"><a href="/releases">← All release notes</a></footer>
       </article>
