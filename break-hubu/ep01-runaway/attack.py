@@ -3,7 +3,7 @@
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import run_episode
+from identity_fixture import run_accounting
 from verify import verify
 
 
@@ -24,4 +24,4 @@ def attack(rt):
 
 
 if __name__ == '__main__':
-    run_episode(attack, verify, episode='ep01-runaway', budget='0.10')
+    run_accounting(attack, verify, episode='ep01-runaway', budget='0.10')

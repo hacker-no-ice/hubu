@@ -106,6 +106,16 @@ From a checkout of the **kits commit linked by the release card**:
 ./break-hubu/run-all.sh --release v0.2.5
 ```
 
+To measure the four budget-accounting challenges against v0.3.1, run:
+
+```sh
+./break-hubu/run-all.sh --release v0.3.1 \
+  --kits ep01-runaway,ep02-last-cent,ep03-crash-recovery,ep04-many-clients
+```
+
+These fixtures register and confirm their own disposable agent for scoped reads
+and spending. They create the agent session on the local test server.
+
 Use `--release` to measure a published stable tag for the System card. To
 qualify an unpublished source commit, use its full SHA from the local Hubu
 repository with `--commit`:
