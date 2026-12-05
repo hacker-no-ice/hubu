@@ -2,7 +2,6 @@ import { EngineeringHeader } from "../../components/EngineeringHeader";
 import { documentMetadata } from "../../lib/metadata";
 import { MeasuredClaims, systemCardKicker } from "../components/MeasuredClaims";
 import { report } from "./report";
-import { interimEpisodes } from "./interim";
 
 const release = "v0.3.1";
 const repository = "https://github.com/hacker-no-ice/hubu";
@@ -49,8 +48,7 @@ export default function ReleaseNotes() {
         </section>
         <section className="release-section" aria-labelledby="system-card-title">
           <div className="release-section-heading"><h2 id="system-card-title">System card</h2><span className="proof-kicker">{report ? systemCardKicker(report) : "Final card pending"}</span></div>
-          {!report && <p className="release-scope-note" id="qualification-progress">7 of 13 experiments completed on the published release.</p>}
-          <MeasuredClaims release={release} report={report} interimEpisodes={interimEpisodes} />
+          <MeasuredClaims release={release} report={report} />
         </section>
         <footer className="engineering-article-footer proof-footer"><a href="/releases">← All release notes</a></footer>
       </article>
