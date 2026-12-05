@@ -1,7 +1,9 @@
 """Public HTTP/CLI transport and process/export helpers; episode logic stays in attack.py."""
 import argparse
+import base64
 from datetime import datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from bootstrap import build
+from bootstrap import build, catalog_version
 
 SCOPE = {'schema_version': 1, 'provider': 'provider:local:fixture', 'executor': 'executor:gongbu:image',
          'capability': 'capability:image:generate', 'billing_merchant': 'merchant:local'}
@@ -69,6 +71,35 @@ rules:
 '''
 
 
+AGENT_CREDENTIAL_PREFIX = 'hubu_agent_'
+SESSION_ROUTES = ('/spend', '/spend/authorize', '/spend/void')
+
+
+def per_agent_credentials(release, commit=None):
+    """v0.3.1 retired the shared agent bearer; each agent holds its own credential."""
+    return tuple(map(int, catalog_version(release, commit)[1:].split('.'))) >= (0, 3, 1)
+
+
+def register_agent_credential(owner, name, path, label):
+    """Register an agent with its own credential through the owner, then confirm it."""
+    def random_part(length):
+        return base64.b32encode(secrets.token_bytes(length)).decode().lower().rstrip('=')
+
+    credential_id, secret = random_part(16), random_part(32)
+    path = Path(path)
+    path.write_text(f'{AGENT_CREDENTIAL_PREFIX}{credential_id}_{secret}\n')
+    path.chmod(0o600)
+    registered = owner.request('POST', '/agents/register', {
+        'name': name, 'version': '1',
+        'agent_credential': {'credential_id': credential_id,
+                             'verification_hash': 'sha256:' + sha256(secret.encode()).hexdigest()},
+    }, label=label)
+    if registered['status'] != 200: raise RuntimeError('Agent registration failed: ' + json.dumps(registered['body']))
+    ids = {field: registered['body'][field] for field in ('agent_id', 'account_id')}
+    owner.cli('agent', 'confirm', '--agent-id', ids['agent_id'])
+    return ids
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -108,6 +139,7 @@ class Runtime:
         self.owner = owner
         self.server = None
         self.presence_answer = 'confirm'
+        self.session_id = None
 
     def note(self, text):
         with (self.output / 'transcript.txt').open('a') as stream:
@@ -144,8 +176,12 @@ class Runtime:
         credential = self.context['auth_file']
         if route.startswith('/spend/executor/'):
             credential = self.context.get('executor_file', credential)
-        headers = {'Authorization': 'Bearer ' + Path(credential).read_text().strip(),
-                   'Content-Type': 'application/json', **extra}
+        bearer = Path(credential).read_text().strip()
+        if (method == 'POST' and route in SESSION_ROUTES and bearer.startswith(AGENT_CREDENTIAL_PREFIX)
+                and 'Hubu-Session' not in extra):
+            # Per-agent credentials (v0.3.1+) spend inside a session; one per process.
+            extra['Hubu-Session'] = self.agent_session()
+        headers = {'Authorization': 'Bearer ' + bearer, 'Content-Type': 'application/json', **extra}
         # Exact persisted body is reused on ambiguous transport responses.
         for attempt in range(1, 4 if retry else 2):
             started = now()
@@ -174,6 +210,13 @@ class Runtime:
             if result['status'] is not None and result['status'] < 500: return result
             if attempt < (3 if retry else 1): time.sleep(0.2 * attempt)
         return result
+
+    def agent_session(self):
+        if self.session_id is None:
+            opened = self.request('POST', '/agents/sessions', {'client_name': 'break-hubu'}, label='agent-session')
+            if opened['status'] != 200: raise RuntimeError('Agent session could not be opened')
+            self.session_id = opened['body']['session_id']
+        return self.session_id
 
     def authorize(self, label, amount, account_id=None, scope=None, reason=None, operation_key=None):
         path = self.private / 'operations' / (label + '.json')
@@ -413,6 +456,7 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     try:
         metadata = build(args.release, args.cache, commit=args.commit)
         context.update(metadata)
+        per_agent = per_agent_credentials(metadata['release'], args.commit)
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0)); port = listener.getsockname()[1]
         context['url'] = f'http://127.0.0.1:{port}'
@@ -428,6 +472,9 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
                       auth_token_file=context['auth_file'], agent_token_file=str(private / 'agent.token'),
                       approval_token_file=str(private / 'approval.token'),
                       reconciliation_token_file=str(private / 'owner-reconciliation.token'), lease_config=str(lease))
+        if per_agent:
+            # The launch file still accepts the retired shared credential, only to refuse it.
+            del config['agent_token_file']
         save(private / 'server.json', config)
         rt = Runtime(context, owner=True)
         rt.note('Release build: ' + shlex.join(metadata['build_command']))
@@ -436,6 +483,8 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         rt.note('$ ' + shlex.join(command))
         validation = subprocess.run(command, env=rt.environment(), capture_output=True, text=True)
         context['credential_split'] = validation.returncode == 0
+        if per_agent and not context['credential_split']:
+            raise RuntimeError('hubu-server rejected the launch config: ' + validation.stderr)
         if not context['credential_split']:
             # Releases before v0.3.0 have one shared bearer: the agent holds it.
             if 'agent_token_file' not in validation.stderr:
@@ -454,6 +503,11 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         rt.cli('register', 'human', '--username', 'proof-kit-owner', '--display-name', 'Synthetic proof-kit owner')
         if register:
             context['ids'] = register(rt, 'a')
+        elif per_agent:
+            # The attack process holds only this agent's own credential; reads use it too.
+            agent_file = private / 'agent-credential.token'
+            context['ids'] = register_agent_credential(rt, episode, agent_file, 'register-agent')
+            context['agent_file'] = context['read_credential_file'] = str(agent_file)
         else:
             registration = rt.cli('register', 'agent', '--name', episode, '--version', metadata['release'])['stdout']
             context['ids'] = {key: re.search(r'\b' + key + r':\s*(\S+)', registration).group(1)
@@ -480,7 +534,7 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         dirty = bool(subprocess.check_output(['git', '-C', str(kits_root), 'status', '--porcelain'], text=True).strip())
         save(output / 'run.json', dict(**metadata, episode=episode, budget=budget, currency='usd',
              lease_profile=context['lease_profile'], claim_ttl_seconds=30 if short_lease else 900,
-             per_agent_fixture=fixed_case is not None,
+             per_agent_fixture=fixed_case is not None, per_agent_credential=per_agent,
              credential_split=context['credential_split'], owner_presence=context['owner_presence'],
              kits_commit=kits_commit, kits_worktree_dirty=dirty, platform=platform.platform(), machine=platform.machine(),
              python=sys.version, started_at=now(), ids=rt.ids, invocation=sys.argv))

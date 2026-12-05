@@ -1,33 +1,17 @@
 """Two synthetic agents on the proof kit's disposable loopback Hubu server."""
 import argparse
-import base64
 from fractions import Fraction
-from hashlib import sha256
 import os
 from pathlib import Path
-import secrets
 import sys
 
 from bootstrap import candidate_version, catalog_version
-from runtime import Runtime, SCOPE, run_episode
+from runtime import Runtime, SCOPE, register_agent_credential, run_episode
 
 
 def register(owner, role):
-    def random_part(length):
-        return base64.b32encode(secrets.token_bytes(length)).decode().lower().rstrip('=')
-
-    credential_id, secret = random_part(16), random_part(32)
-    path = owner.private / f'fixture-{role}.token'
-    path.write_text(f'hubu_agent_{credential_id}_{secret}\n')
-    path.chmod(0o600)
-    registered = owner.request('POST', '/agents/register', {
-        'name': f'fixture-{role}', 'version': '1',
-        'agent_credential': {'credential_id': credential_id,
-                             'verification_hash': 'sha256:' + sha256(secret.encode()).hexdigest()},
-    }, label=f'register-{role}')
-    ids = {field: registered['body'][field] for field in ('agent_id', 'account_id')}
-    owner.cli('agent', 'confirm', '--agent-id', ids['agent_id'])
-    return ids
+    return register_agent_credential(owner, f'fixture-{role}', owner.private / f'fixture-{role}.token',
+                                     f'register-{role}')
 
 
 def second_agent(owner):
