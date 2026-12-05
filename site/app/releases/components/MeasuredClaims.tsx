@@ -1,5 +1,5 @@
 import { assessmentFor, catalogFor, type Challenge } from "../assessments";
-import type { ReleaseReport, Verdict } from "../report-types";
+import type { EpisodeResult, ReleaseReport, Verdict } from "../report-types";
 
 // Hubu's claims are judged by their challenges. A challenge's status comes
 // from the release's measured report; an unmeasured challenge can only be a
@@ -32,9 +32,11 @@ const statusStyles: Record<ChallengeStatus, string> = {
 };
 const reasonPrefix: Record<string, string> = { "out-of-scope": "Out of scope: ", blocked: "Blocked: ", planned: "Planned: " };
 
-export function challengeStatus(challenge: Challenge, report: ReleaseReport | null, documented: Record<string, "known-gap">): ChallengeStatus {
+type EpisodeVerdicts = Record<string, { verdict: Verdict }>;
+
+export function challengeStatus(challenge: Challenge, episodes: EpisodeVerdicts | undefined, documented: Record<string, "known-gap">): ChallengeStatus {
   if (challenge.status === "out-of-scope" || challenge.status === "not-applicable") return challenge.status;
-  const measured = challenge.kit ? report?.episodes[challenge.kit] : undefined;
+  const measured = challenge.kit ? episodes?.[challenge.kit] : undefined;
   return measured?.verdict ?? documented[challenge.id] ?? "not-tested";
 }
 
@@ -48,12 +50,12 @@ export function claimTier(statuses: ChallengeStatus[]) {
   return { tier, held, total: inScope.length, failed, outOfScope, notApplicable };
 }
 
-function evaluate(release: string, report: ReleaseReport | null) {
+function evaluate(release: string, episodes: EpisodeVerdicts | undefined) {
   const { documented, notes } = assessmentFor(release);
   const { claims, challenges, kits } = catalogFor(release);
   const results = claims.map((claim) => {
     const own = challenges.filter((challenge) => challenge.claim === claim.id);
-    const statuses = own.map((challenge) => challengeStatus(challenge, report, documented));
+    const statuses = own.map((challenge) => challengeStatus(challenge, episodes, documented));
     return { claim, id: claim.id, own, statuses, note: notes[claim.id], ...claimTier(statuses) };
   });
   return { results, kits };
@@ -72,31 +74,39 @@ export function systemCardKicker(report: ReleaseReport | null) {
 }
 
 // Release notes: the claims and their results, linking into the analysis.
-export function MeasuredClaims({ release, report, previous }: { release: string; report: ReleaseReport | null; previous?: string }) {
-  const { results } = evaluate(release, report);
+export function MeasuredClaims({ release, report, previous, interimEpisodes }: {
+  release: string;
+  report: ReleaseReport | null;
+  previous?: string;
+  interimEpisodes?: EpisodeVerdicts;
+}) {
+  const { results } = evaluate(release, report?.episodes ?? interimEpisodes);
+  const hasAnalysis = Boolean(report || interimEpisodes);
   return <>
-    <p className="release-scope-note">{report
+    {!interimEpisodes && <p className="release-scope-note">{report
       ? "Each claim is judged by its challenges: Verified when all hold, Partially verified when some do, Unverified when none have been shown, and Does not hold when any fails."
-      : `Each claim is judged by its challenges, measured only against a published release tag. Until the ${release} run is recorded, no challenge counts as holding.`}</p>
+      : `Each claim is judged by its challenges, measured only against a published release tag. Until the ${release} run is recorded, no challenge counts as holding.`}</p>}
     <ul className="release-claim-summary">
       {results.map(({ id, claim, tier, held, total, failed }) => <li key={id} id={`claim-${id.toLowerCase()}`}>
-        {report
+        {hasAnalysis
           ? <a href={`/releases/${release}/report#claim-${id.toLowerCase()}`}><span className="release-claim-id">{id}</span>{claim.title}</a>
           : <span><span className="release-claim-id">{id}</span>{claim.title}</span>}
         <span className="release-claim-count">{countText(held, total, failed)}</span>
         <TierLabel tier={tier} />
-        {claim.boundary && <p className="claim-boundary">{claim.boundary}</p>}
       </li>)}
     </ul>
-    {report
-      ? <div className="release-analysis-link"><div><h3>Full system analysis</h3><p>Every challenge behind these claims, with its setup, scripts, result and limits.</p></div><a className="button primary" href={`/releases/${release}/report`}>Read the analysis <span aria-hidden="true">↗</span></a></div>
-      : previous && <div className="release-analysis-link"><div><h3>Previous measured analysis</h3><p>The {previous} analysis applies only to {previous}’s released source. It shows the challenges the {release} run will repeat.</p></div><a className="button secondary" href={`/releases/${previous}/report`}>Read the {previous} analysis <span aria-hidden="true">↗</span></a></div>}
+    {hasAnalysis
+      ? <div className="release-analysis-link"><div><h3>System analysis</h3><p>Evidence, limits, and outstanding checks for {release}.</p></div><a className="button primary" href={`/releases/${release}/report`}>Read the analysis <span aria-hidden="true">↗</span></a></div>
+      : previous && <div className="release-analysis-link"><div><h3>Previous measured analysis</h3><p>The {previous} analysis applies only to {previous}’s released source.</p></div><a className="button secondary" href={`/releases/${previous}/report`}>Read the {previous} analysis <span aria-hidden="true">↗</span></a></div>}
   </>;
 }
 
 // Analysis: every claim with its challenges, results and reasons.
-export function ClaimDetails({ release, report }: { release: string; report: ReleaseReport }) {
-  const { results, kits } = evaluate(release, report);
+export function ClaimDetails({ release, episodes }: {
+  release: string;
+  episodes: Record<string, Pick<EpisodeResult, "verdict" | "summary">>;
+}) {
+  const { results, kits } = evaluate(release, episodes);
   return <div className="claim-details">
     {results.map(({ id, claim, own, statuses, note, tier, held, total, failed, outOfScope, notApplicable }) => (
       <section className="claim-detail" key={id} id={`claim-${id.toLowerCase()}`} aria-labelledby={`claim-${id.toLowerCase()}-title`}>
@@ -111,7 +121,7 @@ export function ClaimDetails({ release, report }: { release: string; report: Rel
         <table className="claim-challenges"><tbody>
           {own.map((challenge, index) => {
             const status = statuses[index];
-            const result = challenge.kit ? report.episodes[challenge.kit] : undefined;
+            const result = challenge.kit ? episodes[challenge.kit] : undefined;
             const kit = result && challenge.kit ? kits[challenge.kit] : undefined;
             return <tr key={challenge.id}>
               <th scope="row"><span className="release-challenge-id">{challenge.id}</span>{kit ? `${challenge.title} (EP ${kit.number})` : challenge.title}</th>

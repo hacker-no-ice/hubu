@@ -165,6 +165,7 @@ test("v0.3.1 release notes link the credential migration and distinguish live ev
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.ok(html.includes('href="/docs/operations/upgrading-to-v0.3.1"'));
+  assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/releases/tag/v0.3.1"'));
   assert.ok(html.includes('id="live-verification-title"'));
   assert.ok(html.includes('id="system-card-title"'));
   assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/commit/df34c0c8a6f5b37cdf5b1753210538b20b3d0f80"'));
@@ -230,14 +231,53 @@ test("release system cards match their measured or unmeasured report", async () 
     const html = await (await render(`/releases/${release}`)).text();
     const escaped = release.replaceAll(".", "\\.");
     const card = html.match(/<ul class="release-claim-summary">[\s\S]*?<\/ul>/)?.[0];
+    const reportPage = await render(`/releases/${release}/report`);
+    const hasAnalysis = measured || release === "v0.3.1";
+    const analysis = hasAnalysis ? await reportPage.text() : undefined;
+    if (hasAnalysis) {
+      assert.equal(reportPage.status, 200, release);
+      assert.ok(html.includes(`href="/releases/${release}/report"`), release);
+      assert.ok(sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
+    } else {
+      assert.doesNotMatch(html, new RegExp(`href="/releases/${escaped}/report`));
+      assert.equal(reportPage.status, 404, release);
+      assert.ok(!sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
+    }
     assert.ok(card, release);
     const cardTiers = claimTiers(card);
     assert.deepEqual(Object.keys(cardTiers), claimIds.map((id) => id.toLowerCase()), release);
     assert.doesNotMatch(card, /data-status=/, `${release} card lists challenges`);
-    const reportPage = await render(`/releases/${release}/report`);
+    if (release === "v0.3.0" || release === "v0.3.1") {
+      const section = html.match(/<section\b[^>]*aria-labelledby="system-card-title"[^>]*>[\s\S]*?<\/section>/)?.[0];
+      assert.ok(section, release);
+      if (release === "v0.3.0") {
+        assert.match(section, /<dl\b[^>]*class="release-system-card"[^>]*>[\s\S]*?<dt>Scope<\/dt>[\s\S]*?<dt>Known gaps<\/dt>/, `${release} scope and limits`);
+      } else {
+        assert.doesNotMatch(section, /<details\b/);
+      }
+      assert.ok(section.includes(card), `${release} claim summary`);
+      assert.doesNotMatch(section, /<table\b/);
+    }
+    if (release === "v0.3.1") {
+      const boundary = catalog.claims.find(({ id }) => id === "C3").boundary;
+      const rows = [...card.matchAll(/<li id="claim-(c\d)">([\s\S]*?)<\/li>/g)];
+      const details = new Map([...analysis.matchAll(/<section class="claim-detail" id="claim-(c\d)"[^>]*>([\s\S]*?)<\/section>/g)]
+        .map((match) => [match[1], match[2]]));
+      assert.equal(details.size, rows.length);
+      assert.doesNotMatch(card, /<p\b/);
+      assert.ok(!card.includes(boundary));
+      assert.ok(details.get("c3")?.includes(boundary), "C3 credential limits belong with its analysis");
+      for (const [, id, row] of rows) {
+        assert.ok(row.includes(`href="/releases/${release}/report#claim-${id}"`), id);
+        const detail = details.get(id);
+        assert.ok(detail, id);
+        const count = row.match(/class="release-claim-count">([^<]+)<\/span>/)?.[1];
+        assert.ok(count && detail.includes(count), `${id} challenge count`);
+        assert.ok(detail.includes(`data-tier="${cardTiers[id]}"`), `${id} status`);
+      }
+    }
     if (measured) {
-      const analysis = await reportPage.text();
-      assert.equal(reportPage.status, 200, release);
+      assert.doesNotMatch(html, /id="qualification-progress"/);
       const report = JSON.parse(reportSource.slice(reportSource.indexOf("= {") + 2, reportSource.lastIndexOf(";")));
       if (release === "v0.3.0") {
         assert.ok(html.includes(`href="https://github.com/hacker-no-ice/hubu/tree/${report.kitsCommit}/break-hubu"`));
@@ -286,14 +326,28 @@ test("release system cards match their measured or unmeasured report", async () 
       assert.match(analysis, new RegExp(`<h1>${escaped} system analysis</h1>`));
       assert.match(analysis, /<h2 id="results-title">Claims and results<\/h2>/, `${release} headline`);
       assert.doesNotMatch(analysis, /tests\. One known gap/, `${release} stale headline`);
-      assert.ok(sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
+    } else if (release === "v0.3.1") {
+      assert.ok(html.includes('id="qualification-progress"'));
+      assert.match(analysis, /7 of 13 experiments/i);
+      assert.match(analysis, /interim|final card pending/i);
+      assert.ok(analysis.includes('href="https://github.com/hacker-no-ice/hubu/actions/runs/47448096280"'));
+      assert.ok(analysis.includes('href="https://github.com/hacker-no-ice/hubu/pull/491#issuecomment-7427912394"'));
+      const rows = new Map([...card.matchAll(/<li id="claim-(c\d)">([\s\S]*?)<\/li>/g)].map((match) => [match[1], match[2]]));
+      for (const [id, count, tier] of [
+        ["c1", "4 of 5", "partially-verified"],
+        ["c2", "0 of 2", "unverified"],
+        ["c3", "2 of 2", "verified"],
+        ["c4", "0 of 3", "unverified"],
+        ["c5", "1 of 5", "partially-verified"],
+        ["c6", "0 of 3", "unverified"],
+      ]) {
+        assert.equal(cardTiers[id], tier, id);
+        assert.ok(rows.get(id)?.includes(`>${count} challenges hold</span>`), id);
+      }
     } else {
       assert.ok(Object.values(cardTiers).every((tier) => tier === "unverified" || tier === "does-not-hold"), release);
       assert.match(html, /Measured run pending/);
       assert.match(html, /no challenge counts as holding/);
-      assert.doesNotMatch(html, new RegExp(`href="/releases/${escaped}/report`));
-      assert.equal(reportPage.status, 404, release);
-      assert.ok(!sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
     }
   }
   assert.ok(checked >= 1);

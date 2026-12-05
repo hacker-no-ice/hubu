@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import Runtime, append, now, run_episode, save
+from identity_fixture import run_accounting
+from runtime import Runtime, append, now, save
 from verify import verify
 
 
@@ -62,4 +63,4 @@ def attack(rt):
 
 
 if __name__ == '__main__':
-    run_episode(attack, verify, episode='ep04-many-clients', budget='1.00')
+    run_accounting(attack, verify, episode='ep04-many-clients', budget='1.00')

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from bootstrap import candidate_version, catalog_version
+from bootstrap import STABLE_TAG, candidate_version, catalog_version
 from runtime import Runtime, SCOPE, register_agent_credential, run_episode
 
 
@@ -80,14 +80,32 @@ def b_remains_funded(e):
             and e.money(budgets[0]['frozen_amount']) == 0 and e.money(budgets[0]['remaining_amount']) == 1)
 
 
-def run(case, verify):
-    path = Path(sys.argv[0]).resolve().parent
-    parser = argparse.ArgumentParser(add_help=False)
+def invocation_version(parser):
     parser.add_argument('--release')
     parser.add_argument('--commit')
     args, _ = parser.parse_known_args()
     version = candidate_version(args.commit) if args.commit else args.release
-    if version and catalog_version(version, args.commit) in ('v0.2.4', 'v0.2.5', 'v0.3.0'):
+    return catalog_version(version, args.commit) if version else None
+
+
+def setup_accounting_agent(owner):
+    agent_file = str(owner.private / 'fixture-a.token')
+    owner.context['agent_file'] = agent_file
+    owner.context['read_credential_file'] = agent_file
+    owner.context['accounting_session_id'] = session(client(owner, 'a'), 'accounting-session')
+
+
+def run_accounting(workload, verify, *, episode, budget, short_lease=False):
+    version = invocation_version(argparse.ArgumentParser(add_help=False))
+    per_agent = STABLE_TAG.fullmatch(version or '') and tuple(map(int, version[1:].split('.'))) >= (0, 3, 1)
+    run_episode(workload, verify, episode=episode, budget=budget, short_lease=short_lease,
+                register=register if per_agent else None, setup=setup_accounting_agent if per_agent else None)
+
+
+def run(case, verify):
+    path = Path(sys.argv[0]).resolve().parent
+    parser = argparse.ArgumentParser(add_help=False)
+    if invocation_version(parser) in ('v0.2.4', 'v0.2.5', 'v0.3.0'):
         legacy = path / 'attack.py'
         if not legacy.is_file():
             parser.error('own-state reads require per-agent credentials')

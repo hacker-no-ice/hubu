@@ -18,8 +18,8 @@ export default function Releases() {
         <p>What changed, what to know before upgrading, and what the recorded evidence supports.</p>
       </header>
       <a className="proof-release-link" href="/releases/v0.3.1">
-        <div><span className="proof-kicker">{v031Report ? "Stable release" : "System analysis pending"}</span><h2>v0.3.1</h2></div>
-        <div><p>Per-agent credentials, account-scoped reads, and session attribution for spending.</p><span className="proof-text-link">Read release notes and system card <span aria-hidden="true">↗</span></span></div>
+        <div><span className="proof-kicker">{v031Report ? "Stable release" : "Stable · Qualification in progress"}</span><h2>v0.3.1</h2></div>
+        <div><p>Per-agent credentials, account-scoped reads, and session attribution for spending.</p><span className="proof-text-link">{v031Report ? "Read release notes and system card" : "Read release notes and qualification results"} <span aria-hidden="true">↗</span></span></div>
       </a>
       <a className="proof-release-link" href="/releases/v0.3.0">
         <div><span className="proof-kicker">{v030Report ? "Stable release" : "System analysis pending"}</span><h2>v0.3.0</h2></div>

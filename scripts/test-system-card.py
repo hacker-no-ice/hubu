@@ -258,11 +258,13 @@ class ClaimsCatalog(unittest.TestCase):
             with self.subTest(release=report.parent.name):
                 source = report.read_text()
                 wrapper = report.parent / "report/page.tsx"
+                interim = (report.parent / "interim.ts").is_file()
                 if renderer.PLACEHOLDER in source:
-                    self.assertFalse(wrapper.exists(), "an unmeasured release has no analysis page")
+                    self.assertEqual(wrapper.is_file(), interim, "a provisional analysis needs interim results")
                 else:
                     self.assertIn("Generated from proof-kit results by break-hubu/render-report.py.", source)
-                    self.assertEqual(wrapper.read_text(), renderer.WRAPPER)
+                    if not interim:
+                        self.assertEqual(wrapper.read_text(), renderer.WRAPPER)
                     measured = renderer.load_report(report)["episodes"]
                     self.assertLessEqual(set(measured), set(self.catalog["kits"]))
                     self.assertNotRegex(source, r'"(?:terminal|visual|evidence|evidenceBundle|host)"\s*:')

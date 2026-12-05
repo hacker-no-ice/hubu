@@ -229,7 +229,9 @@ class Runtime:
                         amount=amount, currency='usd', reason=reason or 'Synthetic proof kit: ' + label,
                         execution_scope=scope or SCOPE, lease_profile=self.context['lease_profile'])
             save(path, body)
-        return self.request('POST', '/spend/authorize', body, label=label)
+        session_id = self.context.get('accounting_session_id')
+        headers = {'Hubu-Session': session_id} if session_id else None
+        return self.request('POST', '/spend/authorize', body, label=label, headers=headers)
 
     def operation_key(self, label):
         return json.loads((self.private / 'operations' / (label + '.json')).read_text())['operation_key']
@@ -534,7 +536,8 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         dirty = bool(subprocess.check_output(['git', '-C', str(kits_root), 'status', '--porcelain'], text=True).strip())
         save(output / 'run.json', dict(**metadata, episode=episode, budget=budget, currency='usd',
              lease_profile=context['lease_profile'], claim_ttl_seconds=30 if short_lease else 900,
-             per_agent_fixture=fixed_case is not None, per_agent_credential=per_agent,
+             per_agent_fixture=fixed_case is not None or 'accounting_session_id' in context,
+             per_agent_credential=per_agent,
              credential_split=context['credential_split'], owner_presence=context['owner_presence'],
              kits_commit=kits_commit, kits_worktree_dirty=dirty, platform=platform.platform(), machine=platform.machine(),
              python=sys.version, started_at=now(), ids=rt.ids, invocation=sys.argv))
@@ -555,7 +558,7 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         if not (output / 'run.json').exists():
             save(output / 'run.json', dict(release=context.get('release', args.release),
                  build_mode='commit' if args.commit else 'release', source_commit=args.commit,
-                 episode=episode, budget=budget, per_agent_fixture=fixed_case is not None,
+                 episode=episode, budget=budget, per_agent_fixture=fixed_case is not None or 'accounting_session_id' in context,
                  platform=platform.platform(), python=sys.version, invocation=sys.argv, setup_error=error))
     finally:
         if rt and rt.server and rt.server.poll() is None:
