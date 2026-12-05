@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 from mock_provider import Provider
-from runtime import append, now, redact
+from runtime import append, now, redact, save
 
 
 def port():
@@ -66,13 +66,12 @@ class Gongbu:
             return json.load(response)
 
     def submit(self, authorization, label, *, asynchronous=False, size='1k'):
-        target = ('async_poll', 'image-v1') if asynchronous else ('sync_fixed', 'inline-image-v1')
+        model = 'image-v1' if asynchronous else 'inline-image-v1'
         inputs = {'prompt': label}
         if not asynchronous:
             inputs['image_size'] = size
         body = dict(schema_version=2, spend_auth_token_id=authorization['body']['auth_token_id'],
-                    input=inputs, input_schema_version=1, workload_type='image_generation',
-                    provider='local-mock', adapter=target[0], model=target[1])
+                    input=inputs, input_schema_version=1, target_id=self.targets[model])
         admitted = self.request('/v2/executions', body)
         append(self.rt.output / 'gongbu.jsonl', dict(at=now(), label=label, input=redact(body),
                decision_id=authorization['body']['decision_id'], admission=redact(admitted)))
@@ -117,7 +116,12 @@ def stack(rt, *, async_cents=1, pause=False):
                                         mock.server_port], 'gongbu')
         api = Gongbu(rt, listen, token)
         wait_ready(service, lambda: api.request('/readyz'))
-        yield api, mock
-        # Close the provider log only after the sender has stopped sending.
-        resources.close()
-        append(rt.output / 'provider.jsonl', dict(event='closed', requests=mock.sequence, at=now()))
+        catalog = api.request('/v2/execution-targets')
+        save(rt.output / 'targets.json', catalog)
+        api.targets = {target['model']: target['target_id'] for target in catalog['targets']}
+        try:
+            yield api, mock
+        finally:
+            # Close the capture after the sender and mock have stopped.
+            resources.close()
+            append(rt.output / 'provider.jsonl', dict(event='closed', requests=mock.sequence, at=now()))

@@ -3,8 +3,8 @@
 **All claims are about Hubu's own ledger and records, not provider invoices.**
 These bounded experiments run an unchanged released Hubu server, set it up
 through the public CLI, submit real HTTP requests, and verify saved public
-exports. The executor receipts are explicitly synthetic. No model subscription,
-provider key, provider invocation or paid workload is needed.
+exports. v0.3.2 adds real Gongbu execution with a loopback HTTP provider for
+EP01–05. Every balance and bill is synthetic. No subscription or provider key is needed.
 
 Each kit is one reproducible challenge against one of Hubu's six claims. The
 catalog in [`site/app/releases/claims.json`](../site/app/releases/claims.json)
@@ -68,9 +68,11 @@ xcode-select -p
 rustup run 1.94.1 cargo --version
 ```
 
-Only `hubu` and `hubu-server` are built. This component-focused build does not
-start or build Gongbu/Temporal. A broader workspace build may additionally
-require `protoc`; it is not part of this kit's two-binary command.
+For the v0.3.2 Gongbu kits, install the Protocol Buffers compiler and Temporal
+CLI on macOS with `brew install protobuf temporal`. Check `protoc --version`
+and `temporal --version`. The runner builds the Gongbu proof launcher and the
+Hubu binaries from the same source commit. Earlier releases build only the
+Hubu binaries.
 
 [bootstrap.py](bootstrap.py) reads the published GitHub release for the
 requested tag, which must be a stable (non-draft, non-prerelease) release whose
@@ -105,6 +107,10 @@ From a checkout of the **kits commit linked by the release card**:
 ./break-hubu/ep01-runaway/run.sh --release v0.2.5
 ./break-hubu/run-all.sh --release v0.2.5
 ```
+
+For v0.3.2, run `./break-hubu/run-all.sh --release v0.3.2`. Select one
+experiment with `--kits ep02-last-cent`. The release catalog selects the
+Gongbu runner for EP01–05. See the [fixture and evidence guide](gongbu/README.md).
 
 To measure the four budget-accounting challenges against v0.3.1, run:
 
@@ -156,7 +162,7 @@ configure and verify a 30-second lease through public executor guidance.
 
 The driver persists a fresh operation identity before each logical request and
 reuses the exact request body on ambiguous transport retries. A timeout or server
-error is never classified as a budget denial. EP04 uses ten OS processes, each
+error is never classified as a budget denial. Historical EP04 kits use ten OS processes, each
 sending ten requests; these are HTTP clients, not ten AI agents.
 
 ## Read the evidence
@@ -197,7 +203,7 @@ that a malicious bearer holder cannot raise a budget. Runtime/thread-bound
 account authority was a documented gap in that release;
 more narrowly scoped executor authority is also planned.
 
-The public catalog labels the fixture scope `executor:gongbu:image`. That is
+For the historical synthetic-executor kits, the public catalog labels the fixture scope `executor:gongbu:image`. That is
 stored execution-scope metadata here: the Python fixture performs the executor
 HTTP calls and **no Gongbu process runs**. These kits do not test Gongbu,
 Temporal, MCP transport, provider adapters, actual billing, task quality,

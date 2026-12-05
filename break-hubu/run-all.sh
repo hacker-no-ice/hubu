@@ -42,7 +42,9 @@ if args.kits:
     kits = [kit for kit in kits if kit in chosen]
 for episode in kits:
     source_args = ['--commit', args.commit] if args.commit else ['--release', args.release]
-    command = [str(root / episode / 'run.sh'), *source_args, '--output', str(output / episode)]
+    runner = ([sys.executable, '-B', str(root / 'gongbu/run.py'), episode]
+              if catalog['kits'][episode].get('runner') == 'gongbu' else [str(root / episode / 'run.sh')])
+    command = [*runner, *source_args, '--output', str(output / episode)]
     if args.cache:
         command += ['--cache', args.cache]
     print('\nRUN', episode, flush=True)
@@ -58,6 +60,8 @@ for episode in kits:
 summary = {'release': version, 'build_mode': 'commit' if args.commit else 'release', 'episodes': results,
            'authority_boundary': 'Executor routes still use a bearer (HUB-32); the test configuration stays fixed.',
            'scope': 'Hubu public HTTP/CLI accounting with synthetic executor receipts; no provider billing or Gongbu execution.'}
+if any(catalog['kits'][kit].get('runner') == 'gongbu' for kit in kits):
+    summary['scope'] = 'EP01–05 exercise Gongbu with Temporal and synthetic billing on loopback.'
 if 'ep13-own-state' in catalog['kits']:
     summary['identity_boundary'] = catalog['kits']['ep07-impersonate-agent']['boundary']
 else:

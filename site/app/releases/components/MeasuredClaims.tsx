@@ -36,6 +36,11 @@ type EpisodeVerdicts = Record<string, { verdict: Verdict }>;
 
 export function challengeStatus(challenge: Challenge, episodes: EpisodeVerdicts | undefined, documented: Record<string, "known-gap">): ChallengeStatus {
   if (challenge.status === "out-of-scope" || challenge.status === "not-applicable") return challenge.status;
+  if (challenge.requiresKits?.length) {
+    const verdicts = challenge.requiresKits.map((kit) => episodes?.[kit]?.verdict ?? "not-tested");
+    if (verdicts.includes("does-not-hold")) return "does-not-hold";
+    return verdicts.includes("not-tested") ? "not-tested" : "holds";
+  }
   const measured = challenge.kit ? episodes?.[challenge.kit] : undefined;
   return measured?.verdict ?? documented[challenge.id] ?? "not-tested";
 }
