@@ -34,6 +34,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def send_error(self, code, message=None, explain=None):
+        self.server.record(method=self.command, path=self.path, status=code, job=None,
+                           cents=None, request=None)
+        super().send_error(code, message, explain)
+
     def reply(self, status, data, *, job=None, cents=None, request=None, delay=False):
         image = isinstance(data, bytes)
         payload = data if image else json.dumps(data).encode()
@@ -52,16 +57,26 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 65536:
+                return self.reply(400, {})
+            body = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeDecodeError):
+            return self.reply(400, {})
         sync = self.path == '/v1beta/interactions'
         if not sync and self.path != '/v1/image-v1':
             return self.reply(404, {}, request=body)
         if self.server.fail:
             return self.reply(429, {}, request=body)
-        label = body['input'][0]['text'] if sync else body['prompt']
-        job = 'mock-' + label
+        try:
+            label = body['input'][0]['text'] if sync else body['prompt']
+            job = 'mock-' + label
+            if sync:
+                cents = {'1K': 1, '2K': 3}[body['response_format']['image_size']]
+        except (KeyError, IndexError, TypeError):
+            return self.reply(400, {}, request=body)
         if sync:
-            cents = {'1K': 1, '2K': 3}[body['response_format']['image_size']]
             return self.reply(200, {'id': job, 'steps': [{'type': 'model_output', 'content': [
                 {'type': 'image', 'mime_type': 'image/png', 'data': base64.b64encode(PNG).decode()}]}]},
                 job=job, cents=cents, request=body)

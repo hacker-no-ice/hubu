@@ -34,7 +34,7 @@ function Episode({ id, kit, challengeLabel, result, report }: { id: EpisodeId; k
     <div className="proof-observation"><p className="proof-kicker">{result.execution === "complete" ? "Observed outcome" : result.execution === "incomplete" ? "Incomplete experiment" : "Awaiting a run"}</p><p>{result.summary}</p></div>
     {result.metrics.length > 0 && <dl className="proof-metrics">{result.metrics.map((metric) => <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.value}</dd></div>)}</dl>}
     <p className="proof-caveat"><strong>Boundary.</strong> {result.caveat}</p>
-    <details className="proof-method"><summary><span>Setup, script & verification</span><span className="proof-expand" aria-hidden="true">+</span></summary><div className="proof-method-body"><h3>Setup</h3><p>{kit.setup}</p><h3>Script</h3><ol>{kit.steps.map((step) => <li key={step}>{step}</li>)}</ol><pre><code>{`./break-hubu/${id}/run.sh --release ${report.release}`}</code></pre><a href={`${repository}/tree/${sourceRef}/break-hubu/${id}`}>Read the complete kit ↗</a><h3>Verification</h3><p>{kit.verify}</p><p>The verifier reads HTTP and CLI output from your run using exact integer amounts. It does not read SQLite or import Hubu’s implementation.</p></div></details>
+    <details className="proof-method"><summary><span>Setup, script & verification</span><span className="proof-expand" aria-hidden="true">+</span></summary><div className="proof-method-body"><h3>Setup</h3><p>{kit.setup}</p><h3>Script</h3><ol>{kit.steps.map((step) => <li key={step}>{step}</li>)}</ol><pre><code>{`./break-hubu/run-all.sh --release ${report.release} --kits ${id}`}</code></pre><a href={`${repository}/tree/${sourceRef}/break-hubu/${kit.runner ?? id}`}>Read the complete kit ↗</a><h3>Verification</h3><p>{kit.verify}</p><p>The verifier reads HTTP and CLI output from your run using exact integer amounts. It does not read SQLite or import Hubu’s implementation.</p></div></details>
   </section>;
 }
 
@@ -42,6 +42,7 @@ export function ReleaseAnalysis({ report }: { report: ReleaseReport }) {
   const { claims, challenges, kits } = catalogFor(report.release);
   const measured = Object.entries(kits).filter(([id]) => report.episodes[id]);
   // The first analysis documents identity and bearer authority without a kit.
+  const gongbu = measured.some(([, kit]) => kit.runner === "gongbu");
   const documentary = report.release === "v0.2.4" && !report.episodes["ep07-impersonate-agent"];
   const supplements = report.supplements ?? [];
   const identityNumber = String(measured.length + 1).padStart(2, "0");
@@ -64,7 +65,7 @@ export function ReleaseAnalysis({ report }: { report: ReleaseReport }) {
           {report.release === "v0.3.0" && <p className="proof-index-note"><a className="proof-text-link" href="/releases/v0.3.0#live-verification-title">Read the live macOS approval checks ↗</a></p>}
           {documentary && <p className="proof-index-note"><a className="proof-text-link" href="#identity">Agent identity and bearer authority (C3, C5) ↘</a> remain documented limitations in this release.</p>}
         </section>
-        <aside className="proof-scope"><div><span className="proof-kicker">What runs</span><p>Real released Hubu CLI + HTTP server.<br />Fresh SQLite. Synthetic external executor.</p></div><div><span className="proof-kicker">Outside this card</span><p>Gongbu, Temporal, MCP transport, provider adapters, and actual provider billing.</p></div></aside>
+        <aside className="proof-scope"><div><span className="proof-kicker">What runs</span><p>Real released Hubu CLI + HTTP server.<br />{gongbu ? "Fresh SQLite. EP01–05 run Gongbu, Temporal and a loopback provider." : "Fresh SQLite. Synthetic external executor."}</p></div><div><span className="proof-kicker">Outside this card</span><p>{gongbu ? "Live providers, provider credential custody and MCP transport." : "Gongbu, Temporal, MCP transport, provider adapters, and actual provider billing."}</p></div></aside>
         {measured.map(([id, kit]) => {
           const challenge = challenges.find((item) => item.kit === id);
           const title = claims.find((claim) => claim.id === challenge?.claim)?.title;

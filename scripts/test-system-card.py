@@ -238,6 +238,24 @@ class ClaimsCatalog(unittest.TestCase):
                 for field in ("number", "title", "short", "question", "statement", "setup", "steps", "verify", "boundary"):
                     self.assertTrue(text[field], f"{kit}.{field}")
 
+    def test_gongbu_challenge_requires_all_four_release_measurements(self):
+        renderer = load_renderer()
+        catalog = renderer.load_catalog(ROOT, "v0.3.2")
+        challenges = {row["id"]: row for row in catalog["challenges"]}
+        self.assertEqual(challenges["C1.5"]["status"], "not-applicable")
+        aggregate = challenges["C1.6"]
+        kits = aggregate["requiresKits"]
+        self.assertEqual(kits, [challenges[f"C1.{i}"]["kit"] for i in range(1, 5)])
+        self.assertTrue(all(catalog["kits"][kit]["runner"] == "gongbu" for kit in kits))
+        report = {"episodes": {kit: {"verdict": "holds-with-caveat"} for kit in kits}}
+        self.assertEqual(renderer.claim_tier("C1", catalog, report)["tier"], "verified")
+        del report["episodes"][kits[-1]]
+        self.assertEqual(renderer.challenge_status(aggregate, report), "not-tested")
+        report["episodes"][kits[0]]["verdict"] = "does-not-hold"
+        self.assertEqual(renderer.challenge_status(aggregate, report), "does-not-hold")
+        legacy = renderer.load_catalog(ROOT, "v0.3.1")
+        self.assertFalse(any(kit.get("runner") == "gongbu" for kit in legacy["kits"].values()))
+
     def test_tier_rule(self):
         renderer = load_renderer()
         catalog = {"claims": [{"id": "C9"}], "challenges": [
