@@ -6,6 +6,18 @@ import { report } from "./report";
 const release = "v0.3.1";
 const repository = "https://github.com/hacker-no-ice/hubu";
 
+// Completed experiments from the two v0.3.1 measurements linked on the page.
+// The generated final report takes precedence when it is published.
+const interimEpisodes = {
+  "ep01-runaway": { verdict: "holds" },
+  "ep02-last-cent": { verdict: "holds-with-caveat" },
+  "ep03-crash-recovery": { verdict: "holds" },
+  "ep04-many-clients": { verdict: "holds-with-caveat" },
+  "ep07-impersonate-agent": { verdict: "holds" },
+  "ep08-cross-session": { verdict: "holds" },
+  "ep13-own-state": { verdict: "holds" },
+} as const;
+
 export const metadata = documentMetadata({
   title: `${release} release notes`,
   href: `/releases/${release}`,
@@ -40,37 +52,28 @@ export default function ReleaseNotes() {
         <section className="release-section" aria-labelledby="live-verification-title">
           <h2 id="live-verification-title">Live qualification</h2>
           <p>A local v0.3.0 profile was upgraded to <a href={`${repository}/commit/df34c0c8a6f5b37cdf5b1753210538b20b3d0f80`}>main at df34c0c8</a>. The confirmed tunnel agent listed only itself and its budget. It completed a 1K FLUX image edit. A 2K edit prompted for owner approval, then the provider rejected the submission. Hubu released the full hold.</p>
-          <table className="claim-challenges">
-            <caption>Ledger against provider evidence</caption>
-            <thead><tr><th>Build and provider</th><th>Hubu</th><th>Provider evidence</th></tr></thead>
-            <tbody>
-              <tr><th scope="row">v0.3.1 qualification · BFL 1K edit</th><td>$0.009 settled</td><td>Image delivered. Prepaid balance movement unmeasured.</td></tr>
-              <tr><th scope="row">v0.3.1 qualification · BFL 2K edit</th><td>$0.10 hold released</td><td>Owner confirmed zero vendor charge.</td></tr>
-              <tr><th scope="row">v0.3.1 qualification · Gemini</th><td colSpan={2}>Unmeasured in this run.</td></tr>
-              <tr><th scope="row">v0.3.0 · BFL</th><td>$0.0140 settled</td><td>Usage export showed $0.0140. Prepaid balance movement unmeasured.</td></tr>
-              <tr><th scope="row">v0.3.0 · Gemini</th><td colSpan={2}>Deferred pending a verified provider-enforced charge ceiling.</td></tr>
-            </tbody>
-          </table>
+          <dl className="release-system-card">
+            <div><dt>BFL usage cost</dt><dd>Hubu settled $0.009 for the completed 1K edit. The owner confirmed zero vendor charge for the rejected 2K edit, and Hubu released the $0.10 hold. Prepaid balance movement was unmeasured.</dd></div>
+            <div><dt>Gemini</dt><dd>Provider costs remain unmeasured in this run.</dd></div>
+            <div><dt>v0.3.0 comparison</dt><dd>BFL’s usage export and Hubu’s settlement both showed $0.0140. Prepaid balance movement was unmeasured. The Gemini check was deferred pending a verified provider-enforced charge ceiling.</dd></div>
+          </dl>
         </section>
         <section className="release-section" aria-labelledby="system-card-title">
           <div className="release-section-heading"><h2 id="system-card-title">System card</h2><span className="proof-kicker">{report ? systemCardKicker(report) : "Final card pending"}</span></div>
-          {report ? <MeasuredClaims release={release} report={report} previous="v0.3.0" /> : (
-            <div id="qualification-progress">
-              <p><strong>7 of 13 experiments completed</strong> across two measurements of the published v0.3.1 binary. Six still need complete results. They cover policy denials, approval reuse, changes to agent limits, self-approval, ledger edits, and whether the approved amount and operation match what runs.</p>
-              <p>In the first run, an agent using its own credential could spend only from its own budget. Sessions belonging to the same agent shared that budget, and each posting identified its session. The scoped-read experiment also held. <a href={`${repository}/actions/runs/47448096280`}>Tagged measurement ↗</a></p>
-              <table className="claim-challenges">
-                <caption>Budget accounting on v0.3.1 with the updated proof kits</caption>
-                <thead><tr><th scope="col">Experiment</th><th scope="col">Result</th><th scope="col">Checks passed</th></tr></thead>
-                <tbody>
-                  <tr><th scope="row">Budget exhaustion</th><td>Holds</td><td>109 of 109</td></tr>
-                  <tr><th scope="row">Overrun reconciliation</th><td>Holds with caveat. The owner reconciled the charge after the lease expired.</td><td>35 of 35</td></tr>
-                  <tr><th scope="row">Crash recovery</th><td>Holds</td><td>30 of 30</td></tr>
-                  <tr><th scope="row">Concurrent spending</th><td>Holds with caveat. Ten clients submitted requests together. The server processed them serially.</td><td>13 of 13</td></tr>
-                </tbody>
-              </table>
-              <p>All four accounting verdicts match v0.3.0. The rerun used per-agent credentials and synthetic executor receipts for all 187 checks. <a href={`${repository}/pull/491#issuecomment-7427912394`}>Accounting rerun results ↗</a> · <a href="/releases/v0.3.0/report">v0.3.0 system card</a></p>
+          <dl className="release-system-card" id={report ? undefined : "qualification-progress"}>
+            <div><dt>Scope</dt><dd>Local CLI and HTTP authorization on macOS, with fresh Hubu state and a synthetic executor.</dd></div>
+            <div><dt>Known gaps</dt><dd>Agents running as the same OS user can read each other’s credential files. Provider credential custody and self-serve provider pack restrictions remain unverified.</dd></div>
+            {!report && <div><dt>Qualification</dt><dd>7 of 13 experiments completed on the published binary. Six policy, approval, and owner-control experiments remain outstanding.</dd></div>}
+          </dl>
+          <MeasuredClaims release={release} report={report} previous="v0.3.0" interimEpisodes={interimEpisodes} />
+          {!report && <details className="proof-method">
+            <summary><span>Measurements behind the interim results</span><span className="proof-expand" aria-hidden="true">+</span></summary>
+            <div className="proof-method-body">
+              <p>The first run verified account binding, session attribution, and agent-scoped reads. <a href={`${repository}/actions/runs/47448096280`}>Tagged measurement ↗</a></p>
+              <p>The accounting rerun passed all 187 checks across budget exhaustion (109), overrun reconciliation (35), crash recovery (30), and concurrent spending (13). All four verdicts match v0.3.0. Overrun reconciliation required owner action after lease expiry. In the concurrent test, ten clients submitted requests together and the server processed them serially. <a href={`${repository}/pull/491#issuecomment-7427912394`}>Accounting rerun results ↗</a></p>
+              <p>Outstanding experiments cover policy denials, approval reuse, changes to agent limits, self-approval, ledger edits, and whether the approved amount and operation match what runs.</p>
             </div>
-          )}
+          </details>}
         </section>
         <footer className="engineering-article-footer proof-footer"><a href="/releases">← All release notes</a></footer>
       </article>
