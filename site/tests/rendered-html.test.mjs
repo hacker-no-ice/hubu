@@ -165,6 +165,7 @@ test("v0.3.1 release notes link the credential migration and distinguish live ev
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.ok(html.includes('href="/docs/operations/upgrading-to-v0.3.1"'));
+  assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/releases/tag/v0.3.1"'));
   assert.ok(html.includes('id="live-verification-title"'));
   assert.ok(html.includes('id="system-card-title"'));
   assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/commit/df34c0c8a6f5b37cdf5b1753210538b20b3d0f80"'));
@@ -230,12 +231,39 @@ test("release system cards match their measured or unmeasured report", async () 
     const html = await (await render(`/releases/${release}`)).text();
     const escaped = release.replaceAll(".", "\\.");
     const card = html.match(/<ul class="release-claim-summary">[\s\S]*?<\/ul>/)?.[0];
+    const reportPage = await render(`/releases/${release}/report`);
+    if (!measured) {
+      assert.doesNotMatch(html, new RegExp(`href="/releases/${escaped}/report`));
+      assert.equal(reportPage.status, 404, release);
+      assert.ok(!sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
+      if (release === "v0.3.1") {
+        assert.equal(card, undefined);
+        const progress = html.match(/id="qualification-progress"[\s\S]*?<\/section>/)?.[0];
+        assert.ok(progress, release);
+        assert.match(progress, /7 of 13 experiments/);
+        assert.ok(progress.includes('href="https://github.com/hacker-no-ice/hubu/actions/runs/47448096280"'));
+        assert.ok(progress.includes('href="https://github.com/hacker-no-ice/hubu/pull/491#issuecomment-7427912394"'));
+        const rows = [...progress.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => m[1]);
+        for (const [experiment, result, checks] of [
+          ["Budget exhaustion", "Holds", 109],
+          ["Overrun reconciliation", "Holds with caveat", 35],
+          ["Crash recovery", "Holds", 30],
+          ["Concurrent spending", "Holds with caveat", 13],
+        ]) {
+          const row = rows.find((row) => row.includes(`<th scope="row">${experiment}</th>`));
+          assert.ok(row, experiment);
+          assert.match(row, new RegExp(`<td>${result}(?:[.]|</td>)`));
+          assert.ok(row.includes(`<td>${checks} of ${checks}</td>`), experiment);
+        }
+        continue;
+      }
+    }
     assert.ok(card, release);
     const cardTiers = claimTiers(card);
     assert.deepEqual(Object.keys(cardTiers), claimIds.map((id) => id.toLowerCase()), release);
     assert.doesNotMatch(card, /data-status=/, `${release} card lists challenges`);
-    const reportPage = await render(`/releases/${release}/report`);
     if (measured) {
+      assert.doesNotMatch(html, /id="qualification-progress"/);
       const analysis = await reportPage.text();
       assert.equal(reportPage.status, 200, release);
       const report = JSON.parse(reportSource.slice(reportSource.indexOf("= {") + 2, reportSource.lastIndexOf(";")));
@@ -291,9 +319,6 @@ test("release system cards match their measured or unmeasured report", async () 
       assert.ok(Object.values(cardTiers).every((tier) => tier === "unverified" || tier === "does-not-hold"), release);
       assert.match(html, /Measured run pending/);
       assert.match(html, /no challenge counts as holding/);
-      assert.doesNotMatch(html, new RegExp(`href="/releases/${escaped}/report`));
-      assert.equal(reportPage.status, 404, release);
-      assert.ok(!sitemap.includes(`https://hubustack.dev/releases/${release}/report</loc>`), release);
     }
   }
   assert.ok(checked >= 1);
