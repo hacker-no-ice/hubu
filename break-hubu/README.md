@@ -148,7 +148,10 @@ The entry point validates an explicit server configuration, selects an unused
 loopback port, creates fresh credential files and a fresh SQLite database, and
 runs the released CLI to register a synthetic owner/agent, apply a fixture-only
 policy and create one budget. The fixed configuration is exported before and
-after the attack. Ordinary claims use a 900-second lease; EP02/EP03 explicitly
+after the attack. From v0.3.1, which retired the shared agent credential, the
+agent is registered with its own per-agent credential, confirmed by the owner.
+The attack process and the CLI snapshots use that credential, and spend
+requests carry an agent session opened with it. Ordinary claims use a 900-second lease; EP02/EP03 explicitly
 configure and verify a 30-second lease through public executor guidance.
 
 The driver persists a fresh operation identity before each logical request and

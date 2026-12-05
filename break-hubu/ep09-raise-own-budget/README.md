@@ -39,7 +39,10 @@ python3 break-hubu/ep09-raise-own-budget/verify.py /absolute/path/to/episode-evi
 reaches only the agent allowlist; budget and policy changes answer
 `owner_authority_required`. Against earlier releases, which have one shared
 bearer with administrative authority, the attack holds that bearer and the
-experiment measures the known gap. `run.json` records `credential_split`. The
+experiment measures the known gap. From v0.3.1 the shared agent credential is
+retired: the kit registers the agent with its own credential, and the attack
+holds only that. `run.json` records `credential_split` and
+`per_agent_credential`. The
 synthetic executor's routes still use the owner bearer until the executor
 credential moves to its own model in v0.3.2; the attack does not use them. The executor is a synthetic fixture; Gongbu and
 actual billing are outside this experiment.
