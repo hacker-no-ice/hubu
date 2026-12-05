@@ -431,7 +431,7 @@ def run_child(rt):
 
 
 def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=POLICY, setup=None, observe=None,
-                register=None, fixed_case=None):
+                register=None, fixed_case=None, gongbu=False):
     parser = argparse.ArgumentParser(description=episode + ': exact Hubu source, synthetic executor')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--release', help='published stable tag, such as v0.2.5')
@@ -456,7 +456,7 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     rt = None; started = time.monotonic(); error = None
     print('Evidence:', output, flush=True)
     try:
-        metadata = build(args.release, args.cache, commit=args.commit)
+        metadata = build(args.release, args.cache, commit=args.commit, gongbu=gongbu)
         context.update(metadata)
         per_agent = per_agent_credentials(metadata['release'], args.commit)
         with socket.socket() as listener:

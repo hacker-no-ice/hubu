@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import urllib.request
 
 REPOSITORY = 'https://github.com/hacker-no-ice/hubu.git'
@@ -46,7 +47,7 @@ def candidate_version(commit):
     return 'v' + version.group(1)
 
 
-def build(release, cache=None, *, commit=None):
+def build(release, cache=None, *, commit=None, gongbu=False):
     if (release is None) == (commit is None):
         raise ValueError('Choose exactly one of --release and --commit')
     if release is not None and not STABLE_TAG.fullmatch(release):
@@ -57,8 +58,8 @@ def build(release, cache=None, *, commit=None):
     with (cache / 'build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if commit is not None:
-            return _build(candidate_version(commit), cache / f'commit-{commit}', commit=commit)
-        return _build(release, cache / release)
+            return _build(candidate_version(commit), cache / f'commit-{commit}', commit=commit, gongbu=gongbu)
+        return _build(release, cache / release, gongbu=gongbu)
 
 
 def published_release(release):
@@ -80,7 +81,7 @@ def pinned_commit(published, release):
     return commits.pop()
 
 
-def _build(release, cache, *, commit=None):
+def _build(release, cache, *, commit=None, gongbu=False):
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     source, target = cache / 'source', cache / 'target'
     log = cache / 'build.log'
@@ -129,7 +130,15 @@ def _build(release, cache, *, commit=None):
                GONGBU_PRODUCT_VERSION=release, GONGBU_SOURCE_COMMIT=commit)
     command = ['rustup', 'run', toolchain, 'cargo', 'build', '--release', '--locked',
                '--target-dir', str(target), '--bin', 'hubu', '--bin', 'hubu-server']
+    started = time.monotonic()
     run(command, source)
+    hubu_seconds = time.monotonic() - started
+    extra = {}
+    if gongbu:
+        proof_command = command[:command.index('--bin')] + ['-p', 'gongbu-api', '--example', 'gongbu-proof']
+        started = time.monotonic()
+        run(proof_command, source)
+        extra.update(gongbu_build_command=proof_command, gongbu_build_seconds=time.monotonic() - started)
     versions = {}
     for name in ('hubu', 'hubu-server'):
         versions[name] = json.loads(subprocess.check_output([str(target / 'release' / name), '--version'], env=env))
@@ -141,7 +150,14 @@ def _build(release, cache, *, commit=None):
                                f'these kits support {sorted(SUPPORTED_CONTRACTS)}')
     if versions['hubu'] != versions['hubu-server']:
         raise RuntimeError('hubu and hubu-server report different identities')
-    return {'release': release, 'source_commit': commit, 'source_directory': str(source),
+    if gongbu:
+        proof = target / 'release/examples/gongbu-proof'
+        info = json.loads(subprocess.check_output([proof, '--version'], env=env))
+        if (info['source_commit'], info['product_version'], info['hubu_executor_contract']) != (
+                commit, release, versions['hubu']['executor_contract']):
+            raise RuntimeError('Gongbu proof binary identity does not match Hubu')
+        versions['gongbu-proof'] = info
+    return {**extra, 'hubu_build_seconds': hubu_seconds, 'release': release, 'source_commit': commit, 'source_directory': str(source),
             'binary_directory': str(target / 'release'), 'binary_versions': versions,
             'executor_contract': versions['hubu']['executor_contract'],
             'toolchain': toolchain, 'build_command': command, 'build_log': str(log),
@@ -153,6 +169,11 @@ def _build(release, cache, *, commit=None):
 def catalog_version(release, commit=None):
     # Between releases the manifest can still carry the previous stable version.
     # Select the per-agent methodology for a rehearsal of the new credential API.
+    if commit and release == 'v0.3.1' and subprocess.run(
+        ['git', '-C', str(ROOT), 'cat-file', '-e', commit + ':crates/gongbu-api/examples/gongbu-proof/main.rs'],
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0:
+        return 'v0.3.2'
     if commit and release == 'v0.3.0' and subprocess.run(
         ['git', '-C', str(ROOT), 'cat-file', '-e', commit + ':crates/hubu-api/src/agent_credentials.rs'],
         stderr=subprocess.DEVNULL,
