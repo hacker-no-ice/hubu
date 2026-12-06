@@ -6,6 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug)]
 struct Options {
+    owner: bool,
     once: bool,
     currency: String,
     compact: bool,
@@ -27,8 +28,11 @@ fn options(mut args: Vec<String>) -> Result<Options> {
         .unwrap_or_else(|| "usd".into())
         .to_ascii_lowercase();
     let _: Currency = currency.parse()?;
+    // A value such as `--agent --owner` is a display filter, not a mode switch.
+    let owner = take_flag(&mut args, "--owner");
     ensure_no_args(args)?;
     Ok(Options {
+        owner,
         once,
         currency,
         compact,
@@ -38,7 +42,19 @@ fn options(mut args: Vec<String>) -> Result<Options> {
 }
 pub(super) fn command(context: &CliContext, mut args: Vec<String>) -> Result<()> {
     if take_help(&mut args) {
-        println!("Watch authoritative agent budgets and recent decisions (read-only)\n\nUsage:\n  hubu watch [--compact] [--events 1..10] [--agent NAME|ID] [--once] [--currency USD]\n\nRefreshes about once per second; Ctrl-C exits. Default: 5 recent decisions.\nEach bar shows the operation budget (or tightest current cap), never a sum.\n--compact shows bars only; --agent filters the snapshot locally.\nUse --once for scripts.");
+        println!(
+            "Watch authoritative agent budgets and recent decisions (read-only)
+
+Usage:
+  hubu watch [--owner] [--compact] [--events 1..10] [--agent NAME|ID] [--once] [--currency USD]
+
+By default, watch uses the agent credential to show its own account.
+--owner uses the owner credential to show all of the owner's agents.
+Refreshes about once per second. Press Ctrl-C to exit. Default: 5 recent decisions.
+Each bar shows the operation budget (or tightest current cap), never a sum.
+--compact shows bars only. --agent filters the snapshot locally.
+Use --once for scripts."
+        );
         return Ok(());
     }
     let opts = options(args)?;
@@ -52,18 +68,23 @@ pub(super) fn command(context: &CliContext, mut args: Vec<String>) -> Result<()>
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let token = target.agent_token()?;
+    let token = if opts.owner {
+        target.owner_token()?.context(
+            "hubu watch --owner requires an owner credential; for a manual target set HUBU_AUTH_TOKEN_FILE or HUBU_AUTH_TOKEN",
+        )?
+    } else {
+        target.agent_token()
+            .context("hubu watch requires an agent credential; for an owner-wide view use `hubu watch --owner`")?
+    };
     let mut url = reqwest::Url::parse(&format!("{}/watch", target.base_url.trim_end_matches('/')))?;
     url.query_pairs_mut()
         .append_pair("currency", &opts.currency);
     let mut previous: Option<Value> = None;
     loop {
         let started = Instant::now();
-        let mut request = client.get(url.clone());
-        if let Some(token) = &token {
-            request = request.bearer_auth(token);
-        }
-        let snapshot = request
+        let snapshot = client
+            .get(url.clone())
+            .bearer_auth(&token)
             .send()
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json::<Value>());
@@ -87,6 +108,9 @@ pub(super) fn command(context: &CliContext, mut args: Vec<String>) -> Result<()>
                 )?;
                 previous = Some(snapshot);
                 output
+            }
+            Err(error) if matches!(error.status().map(|s| s.as_u16()), Some(401 | 403)) => {
+                return Err(error.without_url().into());
             }
             Err(_) if !opts.once => match &previous {
                 Some(s) => {
@@ -746,6 +770,9 @@ mod tests {
     #[test]
     fn flags_validate_range_and_display_only_filter() {
         assert_eq!(options(vec![]).unwrap().events, 5);
+        let filtered = options(vec!["--agent".into(), "--owner".into()]).unwrap();
+        assert_eq!(filtered.agent.as_deref(), Some("--owner"));
+        assert!(!filtered.owner);
         for n in ["0", "11", "bad"] {
             assert!(options(vec!["--events".into(), n.into()]).is_err());
         }
