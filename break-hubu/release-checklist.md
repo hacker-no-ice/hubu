@@ -113,3 +113,16 @@ copy to check that it remains usable.
 The workflow needs the repository setting that allows GitHub Actions to create
 pull requests. The renderer refuses to replace an existing measured report or
 card.
+
+## v0.3.2 Gongbu proof timing
+
+The previous macOS measurement job took 6 min 16 s, including 5 min 11 s
+for all 13 proof kits. The measurement job has a 90-minute limit.
+[v0.3.1 System card job](https://github.com/hacker-no-ice/hubu/actions/runs/47471562384/job/145524683817)
+
+A local macOS rehearsal with an empty Cargo target directory and cached registry
+sources took 24.6 s to build Hubu and another 57.3 s to build Gongbu. The five
+successful cases took 103 s in total using the warm build cache, including two
+30-second claim expirations. These measurements cover the new path only.
+
+<!-- v0.3.2-system-card-timing --> Published-tag macOS timing is pending. The full System card run records its kit duration, Gongbu build time and five-case run time here in the card PR.
