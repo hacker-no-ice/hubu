@@ -41,6 +41,7 @@ pub enum ProviderSubmission {
 pub enum ActivityError {
     Proven(String),
     ProvenWithEvidence {
+        submission_diagnostic: Option<Box<crate::provider::bfl_rejection::SubmissionRejection>>,
         code: String,
         request_id: Option<String>,
         operation_id: Option<String>,
@@ -600,8 +601,16 @@ impl ExecutionWorkflow<'_> {
                 code,
                 request_id,
                 operation_id,
+                submission_diagnostic,
             }) => {
                 let mut failure = attempt_failure("failed", &code, completed_at);
+                // Optional provider-controlled metadata must never prevent a
+                // proven submission rejection from releasing the claim.
+                let request_id = request_id.filter(|id| {
+                    submission_diagnostic.is_none() || self.repository.can_retain_identifier(id)
+                });
+                failure.failure_message_redacted =
+                    submission_diagnostic.map(|detail| detail.to_string());
                 failure.provider_request_id = request_id;
                 failure.provider_operation_id = operation_id;
                 self.repository
@@ -1323,6 +1332,7 @@ fn bind_poll_result_to_checkpoint(
                 code,
                 request_id,
                 operation_id,
+                submission_diagnostic: None,
             })
         }
         Err(ActivityError::Ambiguous(code) | ActivityError::AmbiguousWithEvidence { code, .. }) => {
@@ -2919,6 +2929,7 @@ mod tests {
         let h = Hubu::default();
         let p = Provider::default();
         p.error.replace(Some(ActivityError::ProvenWithEvidence {
+            submission_diagnostic: None,
             code: "provider_rejected".into(),
             request_id: Some("request-rejected".into()),
             operation_id: Some("operation-rejected".into()),
@@ -3167,6 +3178,7 @@ mod tests {
         ));
 
         let provider_rejection = ActivityError::ProvenWithEvidence {
+            submission_diagnostic: None,
             code: "provider_rejected".into(),
             request_id: Some("https://unsafe.invalid/request".into()),
             operation_id: Some("https://unsafe.invalid/operation".into()),
@@ -3174,6 +3186,7 @@ mod tests {
         assert!(matches!(
             bind_poll_result_to_checkpoint(Err(provider_rejection), &operation),
             Err(ActivityError::ProvenWithEvidence {
+                submission_diagnostic: None,
                 code,
                 request_id: Some(request_id),
                 operation_id: Some(operation_id),

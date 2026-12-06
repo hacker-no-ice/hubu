@@ -15,8 +15,8 @@ use super::{
         ProviderTransportObserver, INPUT_ARTIFACT_UNAVAILABLE,
     },
     http_kernel::{
-        read_bounded, shared_client, ArtifactDownloadPolicy, CredentialForwarding,
-        InvocationDeadline,
+        read_bounded, read_json_bounded, shared_client, ArtifactDownloadPolicy,
+        CredentialForwarding, InvocationDeadline,
     },
     pack::{ArtifactFetchError, ArtifactSource, Evidence, Pack, ProviderResponse},
     targets::ProviderConfigVersion,
@@ -43,7 +43,7 @@ pub struct TransportResponse {
     pub status: u16,
     /// Lowercase header names.
     pub headers: BTreeMap<String, String>,
-    /// The parsed JSON body; `Null` for a 4xx rejection.
+    /// The parsed JSON body, or null when a rejection body was skipped or unreadable.
     pub body: Value,
 }
 
@@ -110,7 +110,10 @@ impl<T: SyncTransport + ?Sized> SyncTransport for Arc<T> {
     }
 }
 
-pub struct ReqwestSyncTransport;
+#[derive(Default)]
+pub struct ReqwestSyncTransport {
+    pub(super) read_submission_rejection: bool,
+}
 
 impl SyncTransport for ReqwestSyncTransport {
     fn post_json(
@@ -129,7 +132,7 @@ impl SyncTransport for ReqwestSyncTransport {
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        read_response(request.json(body).send())
+        read_response(request.json(body).send(), self.read_submission_rejection)
     }
 
     fn get_json(
@@ -147,7 +150,7 @@ impl SyncTransport for ReqwestSyncTransport {
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        read_response(request.send())
+        read_response(request.send(), false)
     }
 
     fn download(
@@ -171,6 +174,7 @@ impl SyncTransport for ReqwestSyncTransport {
 /// is an unknown outcome.
 fn read_response(
     sent: reqwest::Result<reqwest::blocking::Response>,
+    read_rejection: bool,
 ) -> Result<TransportResponse, TransportFailure> {
     let mut response = sent.map_err(|_| TransportFailure::UnknownOutcome { request_id: None })?;
     let status = response.status().as_u16();
@@ -185,10 +189,17 @@ fn read_response(
         })
         .collect::<BTreeMap<_, _>>();
     if (400..500).contains(&status) {
+        // A definitive rejection stays definitive even if its optional detail
+        // is missing, malformed, truncated or too large.
+        let body = if read_rejection {
+            read_json_bounded(&mut response, 16 * 1024).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         return Ok(TransportResponse {
             status,
             headers,
-            body: Value::Null,
+            body,
         });
     }
     // Keep the provider's request ID as evidence even when the body can't be
@@ -232,7 +243,7 @@ impl SyncFixedEngine<ReqwestSyncTransport> {
         Self::new(
             pack.clone(),
             &target.model,
-            ReqwestSyncTransport,
+            ReqwestSyncTransport::default(),
             max_artifact_bytes,
         )
     }
@@ -477,11 +488,12 @@ mod tests {
     ];
     const MAX_ARTIFACT: u64 = 1024;
 
-    fn response_read_failure(
+    fn http_fixture(
         status: u16,
         body: Vec<u8>,
         declared_length: usize,
-    ) -> TransportFailure {
+        read_rejection: bool,
+    ) -> Result<TransportResponse, TransportFailure> {
         use std::{
             io::{Read, Write},
             net::TcpListener,
@@ -525,9 +537,40 @@ mod tests {
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
-        let result = read_response(client.get(format!("http://{address}/result")).send());
+        let result = read_response(
+            client.get(format!("http://{address}/result")).send(),
+            read_rejection,
+        );
         server.join().unwrap();
-        result.unwrap_err()
+        result
+    }
+
+    fn response_read_failure(status: u16, body: Vec<u8>, length: usize) -> TransportFailure {
+        http_fixture(status, body, length, false).unwrap_err()
+    }
+
+    #[test]
+    fn submission_rejection_body_is_optional_and_bounded_on_the_wire() {
+        let body = br#"{"detail":[{"type":"value_error","loc":["body","images"]}]}"#;
+        let result = http_fixture(422, body.to_vec(), body.len(), true).unwrap();
+        assert_eq!(result.status, 422);
+        assert_eq!(result.body["detail"][0]["type"], "value_error");
+        assert!(http_fixture(422, body.to_vec(), body.len(), false)
+            .unwrap()
+            .body
+            .is_null());
+        let mut large = vec![b' '; 16 * 1024];
+        large.extend_from_slice(body);
+        for (bytes, length) in [
+            (vec![], 0),
+            (b"not-json".to_vec(), 8),
+            (body.to_vec(), body.len() + 9),
+            (large.clone(), large.len()),
+        ] {
+            let result = http_fixture(413, bytes, length, true).unwrap();
+            assert_eq!(result.status, 413);
+            assert!(result.body.is_null());
+        }
     }
 
     #[test]
@@ -910,16 +953,25 @@ mod tests {
     #[test]
     fn engine_binds_only_sync_fixed_packs_and_known_models() {
         let pack = Arc::new(Pack::from_toml_str(URL_PACK).unwrap());
-        assert!(SyncFixedEngine::new(pack.clone(), "image-v2", ReqwestSyncTransport, 1).is_err());
-        assert!(SyncFixedEngine::new(pack.clone(), "image-v1", ReqwestSyncTransport, 0).is_err());
+        assert!(
+            SyncFixedEngine::new(pack.clone(), "image-v2", ReqwestSyncTransport::default(), 1)
+                .is_err()
+        );
+        assert!(
+            SyncFixedEngine::new(pack.clone(), "image-v1", ReqwestSyncTransport::default(), 0)
+                .is_err()
+        );
         let metered_pack = Pack::from_toml_str(
             &URL_PACK.replace("archetype = \"sync_fixed\"", "archetype = \"metered\""),
         )
         .unwrap();
-        assert!(
-            SyncFixedEngine::new(Arc::new(metered_pack), "image-v1", ReqwestSyncTransport, 1)
-                .is_err()
-        );
+        assert!(SyncFixedEngine::new(
+            Arc::new(metered_pack),
+            "image-v1",
+            ReqwestSyncTransport::default(),
+            1
+        )
+        .is_err());
     }
 
     #[test]
