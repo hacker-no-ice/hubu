@@ -50,7 +50,7 @@ def run(owner):
     episode = owner.context['episode'][:4]
     agent = Runtime(dict(owner.context, auth_file=owner.context['agent_file']))
     agent.agent_session()
-    with stack(owner, async_cents=3 if episode == 'ep02' else 1, pause=episode == 'ep03') as (api, mock):
+    with stack(owner, billing_multiplier=3 if episode == 'ep02' else 1, pause=episode == 'ep03') as (api, mock):
         def request(label, amount, size='1k'):
             authorization = agent.authorize(label, amount)
             if authorization['body']['decision'] == 'allow':

@@ -27,7 +27,11 @@ and credential custody are outside these measurements.
 | EP05 | The client requests a three-cent operation under a two-cent policy cap, then submits an allowed one-cent control through the same path. The mock must receive only the control. |
 
 The provider records the request path, synthetic body, response status, job ID
-and billed cents in `provider.jsonl`. The closing record counts all exchanges.
+and billed cents in `provider.jsonl`. Set `billing_multiplier` on `stack()`
+or `Provider()` to a positive whole number. Each bill records the quoted
+cents, multiplier and billed cents. The default is 1×. EP02 uses 3×, so the
+async pack reports three cents against its one-cent quote. The sync pack
+settles from its fixed price, and its mock bill is available in the log. The closing record counts all exchanges.
 `gongbu.jsonl` records admissions and terminal responses. The verifier links
 the mock job IDs to the receipt digests in Hubu's public ledger exports. It
 also checks budget arithmetic, startup and fault checkpoints, and denials.

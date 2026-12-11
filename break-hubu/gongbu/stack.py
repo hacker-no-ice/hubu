@@ -89,9 +89,9 @@ class Gongbu:
 
 
 @contextmanager
-def stack(rt, *, async_cents=1, pause=False):
+def stack(rt, *, billing_multiplier=1, pause=False):
     with ExitStack() as resources:
-        mock = resources.enter_context(Provider(rt.output / 'provider.jsonl', async_cents=async_cents, pause=pause))
+        mock = resources.enter_context(Provider(rt.output / 'provider.jsonl', billing_multiplier=billing_multiplier, pause=pause))
         thread = threading.Thread(target=mock.serve_forever, daemon=True)
         thread.start()
         resources.callback(thread.join)
