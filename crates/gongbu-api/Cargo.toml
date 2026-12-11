@@ -16,6 +16,8 @@ publish = false
 local-fixture-canary = []
 
 [dependencies]
+stack-bootstrap.workspace = true
+zeroize.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 thiserror.workspace = true

@@ -40,11 +40,29 @@ pub(super) fn route(mut request: HttpRequest, state: &ServerState) -> HttpRespon
     if let Some(response) = retired_shared_response(&request, state) {
         return response;
     }
+    if effective_route_access(&request) != RouteAccess::Executor
+        && request
+            .headers
+            .get("authorization")
+            .and_then(|h| h.split_once(' '))
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("hubu-executor"))
+    {
+        log_event(
+            "warn",
+            "http_request_credential_refused",
+            json!({"error_code":"executor_credential_invalid"}),
+        );
+        return executor_refusal().response();
+    }
     if is_public_route(&request) {
         // Public routes read no account data.
         return dispatch_route(request, state, &ReadScope::Owner);
     }
-    let principal = match authenticate_request(&request, state) {
+    let principal = authenticate_request(&request, state);
+    if let Some(mut header) = request.headers.remove("authorization") {
+        zeroize::Zeroize::zeroize(&mut header);
+    }
+    let principal = match principal {
         Ok(principal) => principal,
         Err(error) => {
             if let Some(refusal) = error.downcast_ref::<agent_credentials::CredentialRefusal>() {
@@ -157,6 +175,15 @@ pub(super) fn route(mut request: HttpRequest, state: &ServerState) -> HttpRespon
         }
     }
     let client = match class {
+        CredentialClass::Executor => {
+            if is_operational_probe(&request) {
+                return HttpResponse {
+                    status: 200,
+                    body: json!({"status":"ok"}),
+                };
+            }
+            return dispatch_route(request, state, &scope);
+        }
         CredentialClass::Agent | CredentialClass::Registration => OwnerClient::Agent,
         CredentialClass::Owner => OwnerClient::from_header(
             request

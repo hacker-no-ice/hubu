@@ -12,7 +12,6 @@ use std::fs;
 
 pub const MANAGED_CREDENTIAL_DIR_ENV: &str = "GONGBU_MANAGED_CREDENTIAL_DIR";
 pub const MANAGED_STACK_SERVICE: &str = "hubu.managed-stack.v1";
-pub const MANAGED_HUBU_ACCOUNT: &str = "hubu-executor";
 pub const MANAGED_CALLER_ACCOUNT: &str = "gongbu-caller";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,7 +155,6 @@ impl ManagedStackSecrets {
 impl SecretProvider for ManagedStackSecrets {
     fn resolve(&self, reference: &SecretReference) -> Result<ProviderSecret> {
         let name = match (reference.service(), reference.account()) {
-            (MANAGED_STACK_SERVICE, MANAGED_HUBU_ACCOUNT) => "hubu-executor",
             (MANAGED_STACK_SERVICE, MANAGED_CALLER_ACCOUNT) => "caller",
             _ => return Err(SecretError::Unavailable),
         };
@@ -327,10 +325,18 @@ mod tests {
             fs::set_permissions(root.path().join(name), fs::Permissions::from_mode(0o600)).unwrap();
         }
         let provider = ManagedStackSecrets::from_root(root.path().to_path_buf()).unwrap();
-        let hubu = provider
-            .resolve(&SecretReference::new(MANAGED_STACK_SERVICE, MANAGED_HUBU_ACCOUNT).unwrap())
-            .unwrap();
-        assert_eq!(hubu.expose(), b"hubu-secret");
+        assert!(provider
+            .resolve(&SecretReference::new(MANAGED_STACK_SERVICE, "hubu-executor").unwrap())
+            .is_err());
+        assert_eq!(
+            provider
+                .resolve(
+                    &SecretReference::new(MANAGED_STACK_SERVICE, MANAGED_CALLER_ACCOUNT).unwrap()
+                )
+                .unwrap()
+                .expose(),
+            b"caller-secret"
+        );
         assert!(provider
             .resolve(&SecretReference::new(MANAGED_STACK_SERVICE, "provider").unwrap())
             .is_err());

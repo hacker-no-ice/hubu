@@ -46,7 +46,7 @@ async function main() {
     const port = await listen(socket);
     await new Promise((done) => socket.close(done));
     const serverUrl = `http://${loopback}:${port}`;
-    server = spawn(join(bin, 'hubu-server'), [`${loopback}:${port}`], { cwd: directory, env, stdio: ['ignore', 'ignore', 'inherit'] });
+    server = spawn('python3', [join(__dirname, 'fixture_bootstrap.py'), join(bin, 'hubu-server'), `${loopback}:${port}`], { cwd: directory, env, stdio: ['ignore', 'ignore', 'inherit'] });
     const serverRequest = async (path, body) => {
       const response = await fetch(serverUrl + path, {
         method: body ? 'POST' : 'GET',

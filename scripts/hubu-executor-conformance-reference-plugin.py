@@ -1,19 +1,9 @@
 #!/usr/bin/env python3
-"""Reference external executor for the Hubu executor conformance runner.
-
-This is the smallest possible executor-side plugin. It speaks the
-``hubu-executor-conformance-plugin-v1`` JSON-lines protocol on stdin/stdout and
-performs each executor operation against Hubu with its own normal bearer from
-``HUBU_CONFORMANCE_EXECUTOR_TOKEN``. A real executor replaces ``perform`` with
-calls through its own Hubu client while keeping the same observed responses.
-
-It never receives or uses the human reconciliation capability.
-"""
+"""Bundled test fixture. The isolated server's current executor token arrives on stdin."""
 
 from __future__ import annotations
 
 import json
-import os
 import sys
 import urllib.error
 import urllib.parse
@@ -27,13 +17,11 @@ def perform(base_url: str, bearer: str, message: dict) -> dict:
     url = base_url.rstrip("/") + message["path"]
     if message.get("query"):
         url += "?" + urllib.parse.urlencode(message["query"])
-    headers = {"Authorization": f"Bearer {bearer}", "Accept": "application/json"}
+    headers = {"Authorization": f"Hubu-Executor {bearer}", "Accept": "application/json"}
     data = None
     if message.get("body") is not None:
         data = json.dumps(message["body"]).encode()
         headers["Content-Type"] = "application/json"
-    # Executors never ask the owner to confirm anything (v0.3.0): an owner
-    # action from an executor fails with owner_presence_required.
     headers["X-Hubu-No-Prompt"] = "1"
     if message.get("reconciliation_capability") == "executor_bearer":
         # Conformance probe: an executor presenting its own bearer as the
@@ -50,7 +38,6 @@ def perform(base_url: str, bearer: str, message: dict) -> dict:
 
 
 def main() -> int:
-    bearer = os.environ.get("HUBU_CONFORMANCE_EXECUTOR_TOKEN", "hubu_conformance_normal_bearer")
     base_url = None
     for line in sys.stdin:
         message = json.loads(line)
@@ -61,7 +48,7 @@ def main() -> int:
                 base_url = message["base_url"]
                 reply = {"type": "ready", "executor": "reference-python"}
         elif message["type"] == "invoke":
-            reply = perform(base_url, bearer, message)
+            reply = perform(base_url, message.pop("executor_token"), message)
         elif message["type"] == "shutdown":
             print(json.dumps({"type": "bye"}), flush=True)
             return 0

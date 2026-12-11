@@ -830,14 +830,19 @@ fn start_missing_components(
 ) -> Result<()> {
     validate_start_prerequisites(profile, stack)?;
     prepare_managed_credential_storage(profile, manifest)?;
+    let (hubu, gongbu) = stack_bootstrap::generate()?;
+    // Decide once. Never fill a missing partner with material from another run.
+    let starting = state.processes.is_empty();
     let mut started = Vec::<StartedProcess>::new();
     let mut preserve_started_on_error = false;
     let result = (|| {
         if stack.hubu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed)
-            && !doctor::inspect_profile(profile).component_ready("hubu")
+            && starting
         {
             refuse_duplicate_owned_spawn(&state, "hubu-server")?;
-            let process = spawn_component(profile, manifest, "hubu-server")?;
+            let process =
+                spawn_component(profile, manifest, "hubu-server", |pipe| hubu.write(pipe))?;
+            drop(hubu);
             state
                 .processes
                 .insert("hubu-server".into(), process.record.clone());
@@ -854,14 +859,17 @@ fn start_missing_components(
         }
 
         if stack.gongbu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed)
-            && !doctor::inspect_profile(profile).component_ready("gongbu")
+            && starting
         {
             refuse_duplicate_owned_spawn(&state, "gongbu-server")?;
             if !doctor::inspect_profile(profile).component_ready("hubu") {
                 bail!("Hubu did not pass its dependency gate before Gongbu startup");
             }
             bootstrap_managed_gongbu_credentials(profile, manifest)?;
-            let process = spawn_component(profile, manifest, "gongbu-server")?;
+            let process = spawn_component(profile, manifest, "gongbu-server", |pipe| {
+                gongbu.write(pipe)
+            })?;
+            drop(gongbu);
             state
                 .processes
                 .insert("gongbu-server".into(), process.record.clone());
@@ -974,8 +982,6 @@ fn bootstrap_managed_gongbu_credentials(profile: &Path, manifest: &ActiveManifes
     let mut child = Command::new(&binary)
         .args(["credentials", "bootstrap-managed", "--config"])
         .arg(generation.join("gongbu-server.json"))
-        .arg("--hubu-token-file")
-        .arg(&paths.hubu_auth)
         .arg("--caller-token-file")
         .arg(
             paths
@@ -1014,10 +1020,8 @@ fn validate_start_prerequisites(profile: &Path, stack: &StackSource) -> Result<(
     if !gongbu_managed {
         return Ok(());
     }
-    if stack.hubu.as_ref().and_then(|value| value.ownership) == Some(Ownership::External)
-        && !report.component_ready("hubu")
-    {
-        bail!("external Hubu dependency is not ready; no managed process was started");
+    if stack.hubu.as_ref().and_then(|value| value.ownership) != Some(Ownership::Managed) {
+        bail!("the managed executor requires managed Hubu for per-start credentials. Start the pair together");
     }
     if stack.temporal.as_ref().and_then(|value| value.mode) == Some(TemporalMode::External)
         && !report.check_passed("temporal_reachable")
@@ -1144,6 +1148,7 @@ fn spawn_component(
     profile: &Path,
     manifest: &ActiveManifest,
     component: &str,
+    bootstrap: impl FnOnce(std::process::ChildStdin) -> std::io::Result<()>,
 ) -> Result<StartedProcess> {
     let generation = active_generation_path(&profile.join("generated"), manifest)?;
     let (config_name, default_log_name) = match component {
@@ -1176,7 +1181,7 @@ fn spawn_component(
     command
         .args(["serve", "--config"])
         .arg(&config)
-        .stdin(Stdio::null());
+        .stdin(Stdio::piped());
     if component == "gongbu-server" {
         let (paths, _) = active_credential_paths(profile, manifest)?;
         if paths.managed_gongbu_handoff {
@@ -1204,6 +1209,9 @@ fn spawn_component(
     }
     for name in [
         "HUBU_AUTH_TOKEN",
+        "HUBU_AUTH_TOKEN_FILE",
+        "HUBU_AGENT_TOKEN",
+        "HUBU_AGENT_TOKEN_FILE",
         "HUBU_APPROVAL_TOKEN",
         "HUBU_RECONCILIATION_TOKEN",
         "HUBU_DB_PATH",
@@ -1220,6 +1228,11 @@ fn spawn_component(
     let mut child = command
         .spawn()
         .with_context(|| format!("start `{component}` from `{}`", binary.display()))?;
+    if let Err(error) = bootstrap(child.stdin.take().expect("piped bootstrap stdin")) {
+        let _ = terminate_child_group(&mut child);
+        return Err(error)
+            .context("bootstrap_invalid: report to the owner and restart the stack together");
+    }
     let identity_deadline = Instant::now() + Duration::from_secs(2);
     let identity = loop {
         if let Some(identity) = process_identity(child.id()) {
@@ -1470,6 +1483,9 @@ fn required_restart_plan(
     }
     if keys.contains("hubu-server") && state.processes.contains_key("gongbu-server") {
         keys.insert("gongbu-server".into());
+    }
+    if keys.contains("gongbu-server") && state.processes.contains_key("hubu-server") {
+        keys.insert("hubu-server".into());
     }
     let order = ["gongbu-server", "hubu-server"];
     Ok(order

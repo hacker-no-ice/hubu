@@ -32,9 +32,8 @@ Decisions-only is a future advanced concept and is not currently supported.
 We do not infer decisions-only behavior when Gongbu is unavailable, and
 authorization continues to reserve budget until executor settlement or release.
 
-As an advanced integration, you can implement the
-[versioned executor contract](external-executor.md) with your own executor.
-This is not a third starting stack mode.
+Only the managed Gongbu receives the [executor credential](external-executor.md).
+Custom executors are unsupported in v0.3.2.
 
 ## How do approvals work in my agent client?
 

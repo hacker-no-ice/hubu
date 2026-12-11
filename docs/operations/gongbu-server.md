@@ -1,8 +1,8 @@
 # Gongbu server operations
 
-> **Advanced:** most operators run Gongbu through the managed local stack
-> (`hubu stack`); this page covers running `gongbu-server` by hand. See the
-> [local stack quick start](../local-stack.md).
+Start Hubu and Gongbu together with `hubu stack start`. The launcher supplies
+each service with a different startup message over its own stdin pipe.
+See the [local stack quick start](../local-stack.md).
 
 `gongbu-server` is the supported persistent local execution-plane runtime. It
 owns the Gongbu API, SQLite database, artifact store, Temporal worker, and—in
@@ -25,21 +25,14 @@ come from one compatible, release-stamped lineage. The exact-tag source
 installer is the recommended initial-user macOS path.
 
 All state, catalog, artifact, and managed Temporal paths must be absolute. Raw
-tokens and provider keys never belong in JSON. Provider and explicit service
-overrides use Gongbu-owned secret coordinates. A launcher-managed stack instead
-uses fixed internal service references backed by private profile state; those
-locations are derived and never become operator JSON or TOML input. Schema
-version 3 selects no execution account or agent: the authenticated caller
-capability identifies the installation/service and contains no execution
-identity claim.
-
-`gongbu-server credentials bootstrap-managed` is a launcher-internal interface,
-not a human setup command. After the final Hubu process is ready, it reads the
-Hubu capability from a file descriptor-safe private path, proves that capability
-against a protected Hubu route, and creates or reuses Gongbu's caller and Hubu
-handoff state with private permissions. Repeated calls are idempotent, conflicts
-fail closed, and output is categorical; secret values never enter arguments,
-configuration, output, or logs.
+tokens and provider keys never belong in JSON. The launcher-internal
+`gongbu-server credentials bootstrap-managed` command creates or reuses the
+private caller file. Gongbu receives the executor secret, stack run ID and
+Ed25519 verification key in memory. The old `hubu.credential_reference` field
+is retired. Missing, malformed or misdirected frames fail with
+`bootstrap_invalid` before the service becomes available. Gongbu accepts only a loopback Hubu endpoint
+and requires an empty `allowlisted_hosts` list. It checks protected access
+before resolving provider credentials.
 
 Use `providers: {"mode":"disabled"}` for dependency or configuration work that
 must not permit provider traffic. Live mode requires an exact target, complete
@@ -143,10 +136,10 @@ dependency:
 target/release/gongbu-server validate-config --config /absolute/path/gongbu.json
 ```
 
-Start the independently configured Hubu service first, then Gongbu:
+Start the selected managed profile, then check service readiness:
 
 ```sh
-target/release/gongbu-server serve --config /absolute/path/gongbu.json
+hubu stack start
 curl -fsS http://127.0.0.1:8788/livez
 curl -fsS http://127.0.0.1:8788/readyz
 curl -fsS http://127.0.0.1:8788/version
@@ -235,7 +228,7 @@ Use these recovery dispositions when inspecting an interrupted execution:
   operation checkpoint committed, preserve the execution for reconciliation.
   Do not create a new operation key, resubmit the generation, or release the
   claim.
-- If the checkpoint committed, restart Gongbu normally. The worker resumes GET
+- If the checkpoint committed, stop and start the stack. The worker resumes GET
   polling for that same operation under the original deadline, with the same
   `ProviderAttempt` and no second Hubu financial mutation.
 

@@ -433,7 +433,11 @@ fn registration_credential_reaches_only_registration() {
         );
         assert_eq!(
             (response.status, error_code(&response)),
-            (403, "registration_credential_scope"),
+            if route_access(method, sample) == RouteAccess::Executor {
+                (401, "executor_credential_invalid")
+            } else {
+                (403, "registration_credential_scope")
+            },
             "{method} {sample}: {:?}",
             response.body
         );

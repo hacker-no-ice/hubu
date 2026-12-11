@@ -29,6 +29,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from fixture_bootstrap import FixtureBootstrap
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -113,7 +115,8 @@ class Hubu:
         for name in ("HUBU_AUTH_TOKEN_FILE", "HUBU_RECONCILIATION_TOKEN_FILE"):
             env.pop(name, None)
         self.log = open(self.directory / "hubu-server.log", "w")
-        self.process = subprocess.Popen(
+        self.bootstrap = FixtureBootstrap()
+        self.process = self.bootstrap.start(
             [str(binary), self.address], env=env, stdout=self.log, stderr=subprocess.STDOUT
         )
         deadline = time.monotonic() + 20
@@ -142,7 +145,7 @@ class Hubu:
             url += "?" + urllib.parse.urlencode(query)
         request_headers = {"Accept": "application/json", **(headers or {})}
         if bearer:
-            request_headers["Authorization"] = f"Bearer {bearer}"
+            request_headers["Authorization"] = self.bootstrap.authorization(path, body, bearer)
         data = None
         if body is not None:
             data = json.dumps(body).encode()

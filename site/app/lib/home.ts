@@ -87,7 +87,7 @@ export const navPanels: NavPanel[] = [
       { heading: "Boundaries", links: [
         { title: "Gongbu execution", href: "/docs/gongbu-execution", description: "The default executor" },
         { title: "Spend executor contract", href: "/docs/spend-executor-contract", description: "The versioned boundary" },
-        { title: "Use your own executor", href: "/docs/external-executor" },
+        { title: "Executor support", href: "/docs/external-executor" },
         { title: "Executor conformance", href: "/docs/executor-conformance" },
       ] },
     ],

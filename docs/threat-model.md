@@ -103,6 +103,16 @@ With these in place, an agent with a shell can still request spend within its
 policy and budget, but it can't register, approve, raise a budget or loosen a
 policy without you at the Mac.
 
+### Per-start executor credential in the v0.3.2 candidate
+
+The launcher sends the secret to Gongbu over a private pipe and only its hash
+to Hubu. A new stack start rotates it. Neither the owner bearer nor a per-agent
+credential can claim, settle or release as Gongbu. Human reconciliation still
+requires evidence and owner confirmation. A same-user process with access to
+the caller file can still contact Gongbu. The executor credential authenticates
+Gongbu to Hubu. It does not authenticate Hubu to Gongbu or protect process
+memory, a replaced binary, or a compromised operating system.
+
 ### Per-agent credentials in the v0.3.1 candidate
 
 An agent can’t spend from another agent’s budget with its own credential.

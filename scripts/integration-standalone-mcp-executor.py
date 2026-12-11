@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Qualify Hubu-only MCP authorization with an external executor (HUB-206).
+"""Qualify Hubu-only MCP authorization with a fixture executor (HUB-206).
 
 Starts a real ``hubu-server`` and the ``hubu-unified-mcp`` stdio router with
 Gongbu deliberately unconfigured. An agent authorizes through MCP; a minimal
-external executor then consumes only the authorization continuation through
+fixture executor then consumes only the authorization continuation through
 Hubu's ``hubu-spend-executor-v4.5`` HTTP API, never the private operation key
 or agent. The script asserts that ``hubu_operation_status`` follows Hubu's
 authoritative authorization record at every stage and fails closed when Hubu is
@@ -28,6 +28,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+from fixture_bootstrap import FixtureBootstrap
 from pathlib import Path
 
 import fixture_agent
@@ -155,9 +157,14 @@ class HubuServer:
         self.process = None
         self.start()
 
+    def request(self, method, path, body=None, headers=None):
+        auth = self.bootstrap.authorization(path, body, NORMAL_BEARER)
+        return http(self.base, method, path, body, {"Authorization": auth, **(headers or {})})
+
     def start(self) -> None:
         with open(self.log, "a") as log:
-            self.process = subprocess.Popen([str(self.binary), self.address], env=self.env, stdout=log, stderr=subprocess.STDOUT)
+            self.bootstrap = FixtureBootstrap()
+            self.process = self.bootstrap.start([str(self.binary), self.address], env=self.env, stdout=log, stderr=subprocess.STDOUT)
         for _ in range(200):
             try:
                 if http(self.base, "GET", "/health")[0] == 200:
@@ -255,8 +262,8 @@ def assert_no_private_identity(route: str, body) -> None:
     )
 
 
-class ExternalExecutor:
-    """A non-Gongbu executor holding only the continuation it was handed."""
+class FixtureExecutor:
+    """In-process stand-in with the per-start test executor credential."""
 
     def __init__(self, hubu: HubuServer):
         self.hubu = hubu
@@ -264,7 +271,7 @@ class ExternalExecutor:
         self.claim_requests: dict[str, dict] = {}
 
     def claim(self, token: str) -> dict:
-        status, snapshot = http(self.hubu.base, "POST", "/spend/executor/resolve", {"spend_auth_token_id": token})
+        status, snapshot = self.hubu.request("POST", "/spend/executor/resolve", {"spend_auth_token_id": token})
         check(status == 200, f"resolve failed: {snapshot}")
         assert_no_private_identity("resolve", snapshot)
         request = {
@@ -274,26 +281,26 @@ class ExternalExecutor:
             "execution_scope": snapshot["execution_scope"],
         }
         self.claim_requests[token] = request
-        status, claim = http(self.hubu.base, "POST", "/spend/executor/claim", request)
+        status, claim = self.hubu.request("POST", "/spend/executor/claim", request)
         check(status == 200 and claim["status"] == "claimed", f"claim failed: {claim}")
         assert_no_private_identity("claim", claim)
         return claim
 
     def replay_claim(self, token: str) -> dict:
         """Recover a claim by replaying the persisted, identical claim request."""
-        status, claim = http(self.hubu.base, "POST", "/spend/executor/claim", self.claim_requests[token])
+        status, claim = self.hubu.request("POST", "/spend/executor/claim", self.claim_requests[token])
         check(status == 200, f"claim replay failed: {claim}")
         assert_no_private_identity("claim replay", claim)
         return claim
 
     def settle(self, claim_id: str) -> dict:
-        status, body = http(self.hubu.base, "POST", "/spend/executor/settle", {"claim_id": claim_id, "receipt": RECEIPT})
+        status, body = self.hubu.request("POST", "/spend/executor/settle", {"claim_id": claim_id, "receipt": RECEIPT})
         check(status == 200 and body["status"] == "settled", f"settle failed: {body}")
         assert_no_private_identity("settle", body)
         return body
 
     def release(self, claim_id: str) -> dict:
-        status, body = http(self.hubu.base, "POST", "/spend/executor/release", {"claim_id": claim_id})
+        status, body = self.hubu.request("POST", "/spend/executor/release", {"claim_id": claim_id})
         check(status == 200 and body["status"] == "released", f"release failed: {body}")
         assert_no_private_identity("release", body)
         return body
@@ -345,7 +352,7 @@ def run(hubu_bin: Path, mcp_bin: Path, root: Path) -> None:
     try:
         ids = provision(hubu)
         mcp = UnifiedMcp(mcp_bin, hubu, root)
-        executor = ExternalExecutor(hubu)
+        executor = FixtureExecutor(hubu)
 
         # allow → external claim → external settlement
         allowed = authorize(mcp, ids, 400, "standalone-allow")

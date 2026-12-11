@@ -338,7 +338,7 @@ fn run_success(
 
     let provider = DeterministicProvider::success();
     let hubu = FaultingProductionHubu::new(
-        workspace.base_url(),
+        workspace.hubu_client(),
         admission.repository.clone(),
         matches!(fault, Fault::DropSettlementResponse),
         false,
@@ -450,7 +450,7 @@ fn run_provider_failure(
     );
     let provider = DeterministicProvider::proven_failure();
     let hubu = FaultingProductionHubu::new(
-        workspace.base_url(),
+        workspace.hubu_client(),
         admission.repository.clone(),
         false,
         false,
@@ -516,7 +516,7 @@ fn run_ambiguous_claim_recovery(
     );
     let provider = DeterministicProvider::success();
     let hubu = FaultingProductionHubu::new(
-        workspace.base_url(),
+        workspace.hubu_client(),
         admission.repository.clone(),
         false,
         true,
@@ -815,16 +815,13 @@ struct FaultingProductionHubu {
 
 impl FaultingProductionHubu {
     fn new(
-        base_url: &str,
+        client: HubuClient,
         repository: Repository,
         drop_settlement: bool,
         drop_claim: bool,
     ) -> Self {
         Self {
-            inner: ProductionHubuActivities::new(
-                HubuClient::new(base_url).with_bearer_token(AUTH_TOKEN.as_bytes()),
-                repository,
-            ),
+            inner: ProductionHubuActivities::new(client, repository),
             drop_settlement_response: Cell::new(drop_settlement),
             drop_claim_response: Cell::new(drop_claim),
             first_claim_id: RefCell::new(None),
@@ -1023,6 +1020,7 @@ impl HubuAdmin {
 }
 
 struct TestWorkspace {
+    executor: HubuClient,
     directory: Option<TempDir>,
     server: Child,
     address: SocketAddr,
@@ -1067,10 +1065,14 @@ impl TestWorkspace {
             // Owner actions need owner presence (v0.3.0); never raise the
             // real Touch ID dialog from a test server.
             .env("HUBU_OWNER_PRESENCE_PROVIDER", "fixture")
+            .stdin(Stdio::piped())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()
             .expect("start real local hubu-server");
+        let (hubu, gongbu) = stack_bootstrap::generate().unwrap();
+        hubu.write(server.stdin.take().unwrap()).unwrap();
+        let executor = HubuClient::new(&base_url).with_bootstrap(gongbu);
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
@@ -1082,6 +1084,7 @@ impl TestWorkspace {
                 .is_ok_and(|response| response.status().is_success())
             {
                 return Self {
+                    executor,
                     directory: Some(directory),
                     server,
                     address,
@@ -1104,12 +1107,8 @@ impl TestWorkspace {
         self.directory.as_ref().unwrap().path()
     }
 
-    fn base_url(&self) -> &str {
-        &self.admin.base_url
-    }
-
     fn hubu_client(&self) -> HubuClient {
-        HubuClient::new(self.base_url()).with_bearer_token(AUTH_TOKEN.as_bytes())
+        self.executor.clone()
     }
 
     fn mark_success(&mut self) {
