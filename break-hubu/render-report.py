@@ -101,6 +101,12 @@ def documented_gaps(root, release):
 def challenge_status(challenge, report, documented=None):
     if challenge['status'] in UNCOUNTED_LABELS:
         return challenge['status']
+    if challenge.get('requiresKits'):
+        verdicts = [report['episodes'].get(kit, {}).get('verdict', 'not-tested') for kit in challenge['requiresKits']]
+        for verdict in ('does-not-hold', 'not-tested'):
+            if verdict in verdicts:
+                return verdict
+        return 'holds'
     episode = report['episodes'].get(challenge.get('kit') or '')
     if episode:
         return episode['verdict']
@@ -121,9 +127,22 @@ def claim_tier(claim_id, catalog, report, documented=None):
     return dict(tier=tier, held=held, total=len(in_scope), failed=in_scope.count('does-not-hold'))
 
 
-def episode_report(directory, episode, caveat):
+def episode_report(directory, episode, caveat, *, gongbu=False):
     evidence = Evidence(directory)
     result = read(directory / 'result.json') if (directory / 'result.json').exists() else {'verdict': 'not tested', 'execution': 'incomplete'}
+    if gongbu:
+        from gongbu.verify import verify
+        replay = verify(directory)
+        # A missing capture cannot support a saved pass. Preserve any observed contradiction.
+        verdicts = {result['verdict'], replay['verdict']}
+        if 'does not hold' in verdicts:
+            result['verdict'] = 'does not hold'
+        elif 'not tested' in verdicts or result.get('execution') != 'complete':
+            result['verdict'] = 'not tested'
+            result['execution'] = 'incomplete'
+        else:
+            result['verdict'] = replay['verdict']
+        result['checks'] = replay['checks']
     verdict = result['verdict'].replace(' ', '-')
     if verdict not in ('holds', 'holds-with-caveat', 'does-not-hold', 'not-tested'):
         raise ValueError('Unknown claim verdict')
@@ -190,10 +209,11 @@ def plain_card(report, catalog, documented=None):
         lines.append(f'| {catalog["kits"][episode]["title"]} (`{episode}`) | {VERDICT_LABELS[row["verdict"]]} | {row["summary"]} |')
     lines += ['', '## Boundaries', '']
     lines += [f'- **{catalog["kits"][episode]["title"]}:** {report["episodes"][episode]["caveat"]}' for episode in kits]
-    lines += ['', '## Known limits', '',
-              '- Fixture receipts control cost and timing. They do not establish real invoices, truthful',
-              '  executors, provider-side exactly-once execution or task quality. Gongbu, Temporal, MCP',
-              '  transport, provider adapters and actual provider billing are outside these kits.', '',
+    gongbu = any(catalog['kits'][kit].get('runner') == 'gongbu' for kit in kits)
+    scope = ('Gongbu and Temporal run against loopback provider packs. Live billing, MCP transport and '
+             'provider credential custody are outside this measurement.' if gongbu else
+             'Gongbu, Temporal, MCP transport, provider adapters and actual provider billing are outside these kits.')
+    lines += ['', '## Known limits', '', 'Fixture costs and timings are synthetic. ' + scope, '',
               '## Reproduce', '', 'Follow the [proof-kit prerequisites](../README.md).', '',
               '```sh', 'git clone https://github.com/hacker-no-ice/hubu.git', 'cd hubu', '```', '']
     lines += ['```sh', f'git checkout {report["kitsCommit"]}',
@@ -242,6 +262,11 @@ def main():
            or run.get('binary_versions', {}).get(binary, {}).get('product_version') != RELEASE
            for run in runs for binary in ('hubu', 'hubu-server')):
         parser.error('Captured CLI and server versions must match the released source')
+    for episode, run in zip(present, runs):
+        if catalog['kits'][episode].get('runner') == 'gongbu':
+            info = run.get('binary_versions', {}).get('gongbu-proof', {})
+            if (info.get('source_commit'), info.get('product_version')) != (SOURCE, RELEASE):
+                parser.error(f'{episode} requires matching Gongbu proof binary provenance')
     if len({run['kits_commit'] for run in runs}) != 1 or not re.fullmatch('[0-9a-f]{40}', runs[0]['kits_commit']):
         parser.error('All included episodes must use one exact kits commit')
     release_dir = root / 'site/app/releases' / RELEASE
@@ -273,7 +298,9 @@ def main():
         report = dict(release=RELEASE, sourceCommit=SOURCE, kitsCommit=runs[0]['kits_commit'],
                       recordedAt=recorded, episodes={})
     for episode in present:
-        report['episodes'][episode] = episode_report(args.evidence / episode, episode, catalog['kits'][episode]['boundary'])
+        kit = catalog['kits'][episode]
+        report['episodes'][episode] = episode_report(args.evidence / episode, episode, kit['boundary'],
+                                                     gongbu=kit.get('runner') == 'gongbu')
     report['episodes'] = {episode: report['episodes'][episode] for episode in catalog['kits'] if episode in report['episodes']}
     source = 'import type { ReleaseReport } from "../report-types";\nexport type { EpisodeId, EpisodeResult, Verdict } from "../report-types";\n\n'
     source += '// Generated from proof-kit results by break-hubu/render-report.py.\n'

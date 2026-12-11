@@ -3,8 +3,8 @@ import catalog from "./claims.json";
 import sharedCredential from "./shared-credential-c3.json";
 
 type Claim = (typeof catalog.claims)[number];
-export type Challenge = { id: string; claim: string; title: string; status: string; kit?: string; reason?: string };
-type Kit = { number: string; title: string; question: string; statement: string; setup: string; steps: string[]; verify: string; boundary: string; condition?: string };
+export type Challenge = { id: string; claim: string; title: string; status: string; kit?: string; requiresKits?: string[]; reason?: string };
+type Kit = { runner?: string; number: string; title: string; question: string; statement: string; setup: string; steps: string[]; verify: string; boundary: string; condition?: string };
 
 type Catalog = {
   claims: Claim[];
@@ -32,7 +32,12 @@ const assessments = data as Record<string, Partial<ReleaseAssessment> & { catalo
 
 export function assessmentFor(release: string): ReleaseAssessment {
   const assessment = assessments[release];
-  const overrides = assessments[assessment?.catalogFrom ?? release]?.catalog;
+  const base = assessment?.catalogFrom ? assessments[assessment.catalogFrom]?.catalog : undefined;
+  const local = assessment?.catalog;
+  const overrides = base && local ? {
+    ...base, ...local, claims: { ...base.claims, ...local.claims },
+    challenges: { ...base.challenges, ...local.challenges }, kits: { ...base.kits, ...local.kits },
+  } : local ?? base;
   const catalog = assessment?.sharedCredential ? {
     ...overrides,
     claims: { ...sharedCredential.claims, ...overrides?.claims },

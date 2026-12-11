@@ -431,7 +431,7 @@ def run_child(rt):
 
 
 def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=POLICY, setup=None, observe=None,
-                register=None, fixed_case=None):
+                register=None, fixed_case=None, gongbu=False):
     parser = argparse.ArgumentParser(description=episode + ': exact Hubu source, synthetic executor')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--release', help='published stable tag, such as v0.2.5')
@@ -454,9 +454,11 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     context = dict(output=str(output), private=str(private), episode=episode,
                    lease_profile='proof_short' if short_lease else 'default')
     rt = None; started = time.monotonic(); error = None
+    built_at = None
     print('Evidence:', output, flush=True)
     try:
-        metadata = build(args.release, args.cache, commit=args.commit)
+        metadata = build(args.release, args.cache, commit=args.commit, gongbu=gongbu)
+        built_at = time.monotonic()
         context.update(metadata)
         per_agent = per_agent_credentials(metadata['release'], args.commit)
         with socket.socket() as listener:
@@ -570,6 +572,9 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     if result.get('verdict') not in ('holds', 'holds with caveat', 'does not hold', 'not tested'):
         result = {'verdict': 'not tested', 'checks': [], 'verification_error': 'Verifier returned an unknown verdict'}
     result.update(episode=episode, execution='incomplete' if error else 'complete', elapsed_seconds=round(time.monotonic() - started, 3))
+    if gongbu and built_at is not None:
+        result['gongbu_run_seconds'] = round(time.monotonic() - built_at, 3)
+        result['gongbu_build_seconds'] = round(metadata['gongbu_build_seconds'], 3)
     if error:
         result['execution_error'] = error
         if result.get('verdict') not in ('does not hold',): result['verdict'] = 'not tested'

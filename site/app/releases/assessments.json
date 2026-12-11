@@ -75,5 +75,72 @@
     "catalogFrom": "v0.3.0",
     "documented": {},
     "notes": {}
+  },
+  "v0.3.2": {
+    "catalogFrom": "v0.3.0",
+    "notes": {},
+    "documented": {},
+    "catalog": {
+      "challenges": {
+        "C1.6": {
+          "status": "kit",
+          "requiresKits": [
+            "ep01-runaway",
+            "ep02-last-cent",
+            "ep03-crash-recovery",
+            "ep04-many-clients"
+          ],
+          "reason": "Requires complete Gongbu evidence from all four budget experiments."
+        }
+      },
+      "kits": {
+        "ep01-runaway": {
+          "setup": "One ten-cent budget and a one-cent sync pack.",
+          "steps": [
+            "Settle ten distinct sync requests through Gongbu.",
+            "Request another cent 100 times and compare the ledger with the closed provider log."
+          ],
+          "runner": "gongbu"
+        },
+        "ep02-last-cent": {
+          "setup": "One cent available. The async pack quotes one cent and the mock reports three.",
+          "steps": [
+            "Submit once through Gongbu and inspect the unresolved obligation.",
+            "Probe the held budget, wait for expiry, reconcile the logged bill twice and probe again."
+          ],
+          "runner": "gongbu"
+        },
+        "ep03-crash-recovery": {
+          "setup": "The async mock records a one-cent bill and pauses its response.",
+          "steps": [
+            "Confirm the held obligation, kill the owned Hubu process, and restart it.",
+            "Verify the hold, wait for expiry and resolve the logged bill twice.",
+            "Resume the mock, wait for Gongbu and restart Hubu once more."
+          ],
+          "boundary": "The fault is a Hubu process crash during a delayed mock response. The operator reconciles the known fixture bill.",
+          "runner": "gongbu"
+        },
+        "ep04-many-clients": {
+          "setup": "Ten synchronized HTTP clients submit ten three-cent requests each against one dollar.",
+          "steps": [
+            "Join all clients before exporting the held balance.",
+            "Execute each admitted authorization with the sync pack and compare all provider calls with postings."
+          ],
+          "boundary": "Concurrent clients share one budget. Hubu handles connections serially. Gongbu executes the admitted work after the burst.",
+          "runner": "gongbu"
+        },
+        "ep05-denied-operation": {
+          "statement": "The documented client stops at an explicit policy denial. An allowed control reaches the same mock provider.",
+          "setup": "One dollar available, a two-cent policy cap, and sync pack prices of one and three cents.",
+          "steps": [
+            "Request three cents and inspect the policy decision.",
+            "Run the one-cent control through Gongbu and close the provider log."
+          ],
+          "verify": "The denied request has no token, hold, execution or provider request. Only the control posts.",
+          "boundary": "This fixture covers the ordinary authorization and submission path. Token tampering and service credential custody are outside its scope.",
+          "runner": "gongbu"
+        }
+      }
+    }
   }
 }

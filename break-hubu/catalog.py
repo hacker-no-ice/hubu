@@ -9,6 +9,10 @@ def load_catalog(root, release=None):
     assessments = json.loads(assessments_path.read_text()) if assessments_path.exists() else {}
     assessment = assessments.get(release, {})
     overrides = assessments.get(assessment.get('catalogFrom', release), {}).get('catalog', {})
+    if assessment.get('catalogFrom') and 'catalog' in assessment:
+        local = assessment['catalog']
+        overrides = {**overrides, **local, **{key: {**overrides.get(key, {}), **local.get(key, {})}
+                                              for key in ('claims', 'challenges', 'kits')}}
     shared = (json.loads((directory / 'shared-credential-c3.json').read_text())
               if assessment.get('sharedCredential') else {})
     excluded_claims = set(overrides.get('excludeClaims', []))

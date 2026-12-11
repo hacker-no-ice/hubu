@@ -36,6 +36,7 @@ jobs:
       needed: ${{ steps.resolve.outputs.needed }}
       mode: ${{ steps.resolve.outputs.mode }}
       kits: ${{ steps.resolve.outputs.kits }}
+      gongbu: ${{ steps.resolve.outputs.gongbu }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,7 +72,7 @@ jobs:
           fi
           # A new card runs every catalog kit; a measured card only gains kits it
           # lacks (supplement mode never replaces a published result).
-          read -r mode kits < <(python3 - "${release}" <<'PY'
+          read -r mode kits gongbu < <(python3 - "${release}" <<'PY'
           import json, pathlib, sys
           sys.path.insert(0, 'break-hubu')
           from catalog import load_catalog
@@ -79,11 +80,13 @@ jobs:
           catalog = load_catalog(pathlib.Path.cwd(), release)
           report = pathlib.Path(f'site/app/releases/{release}/report.ts').read_text()
           if 'export const report = null as ReleaseReport | null;' in report:
-              print('full', ','.join(catalog['kits']))
+              mode, kits = 'full', list(catalog['kits'])
           else:
               measured = json.loads(report[report.index('= {') + 2:report.rindex(';')])['episodes']
               missing = [kit for kit in catalog['kits'] if kit not in measured]
-              print('supplement' if missing else 'none', ','.join(missing) or '-')
+              mode, kits = ('supplement' if missing else 'none'), missing
+          gongbu = any(catalog['kits'][kit].get('runner') == 'gongbu' for kit in kits)
+          print(mode, ','.join(kits) or '-', str(gongbu).lower())
           PY
           )
           needed=true
@@ -100,6 +103,7 @@ jobs:
             echo "needed=${needed}"
             echo "mode=${mode}"
             echo "kits=${kits}"
+            echo "gongbu=${gongbu}"
           } >> "${GITHUB_OUTPUT}"
 
   measure:
@@ -124,6 +128,14 @@ jobs:
           [[ -n "${toolchain}" ]]
           rustup toolchain install "${toolchain}" --profile minimal
 
+      - name: Install Gongbu proof prerequisites
+        if: needs.resolve.outputs.gongbu == 'true'
+        run: |
+          command -v protoc || brew install protobuf
+          command -v temporal || brew install temporal
+          protoc --version
+          temporal --version
+
       - name: Prepare evidence encryption
         run: |
           set -euo pipefail
@@ -143,6 +155,7 @@ jobs:
         run: |
           set +e -uo pipefail
           umask 077
+          started=$SECONDS
           ./break-hubu/run-all.sh --release "${RELEASE}" --kits "${KITS}" --output "${RUNNER_TEMP}/evidence" --cache "${RUNNER_TEMP}/build-cache" > "${RUNNER_TEMP}/proof-kit.log" 2>&1
           code=$?
           set -e
@@ -154,7 +167,35 @@ jobs:
             echo "Proof kits failed with exit ${code}" >&2
             exit "${code}"
           fi
+          echo "seconds=$((SECONDS - started))" >> "${GITHUB_OUTPUT}"
           echo "exit=${code}" >> "${GITHUB_OUTPUT}"
+
+      - name: Record the v0.3.2 kit timings
+        if: needs.resolve.outputs.release == 'v0.3.2' && needs.resolve.outputs.mode == 'full'
+        env:
+          KIT_SECONDS: ${{ steps.kits.outputs.seconds }}
+        run: |
+          python3 - "${RUNNER_TEMP}/evidence/summary.json" <<'PY'
+          import json, os, pathlib, sys
+          rows = json.loads(pathlib.Path(sys.argv[1]).read_text())['episodes']
+          proof = [r for r in rows if 'gongbu_run_seconds' in r]
+          timing = f"All kits took {os.environ['KIT_SECONDS']} s on macos-15."
+          if len(proof) == 5:
+              build = sum(r['gongbu_build_seconds'] for r in proof)
+              run = sum(r['gongbu_run_seconds'] for r in proof)
+              timing += f" Gongbu builds took {build:.1f} s and the five Gongbu cases took {run:.1f} s."
+          else:
+              timing += " Gongbu timing is incomplete."
+          url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          checklist = pathlib.Path('break-hubu/release-checklist.md')
+          marker = '<!-- v0.3.2-system-card-timing -->'
+          lines = checklist.read_text().splitlines()
+          index, = [i for i, line in enumerate(lines) if line.startswith(marker)]
+          lines[index] = f"{marker} {timing} [System card run]({url})"
+          checklist.write_text('\n'.join(lines) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              print(timing, file=out)
+          PY
 
       - name: Encrypt the evidence on the runner
         id: encrypt
@@ -208,7 +249,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/card"
-          git add -A "break-hubu/cards/${RELEASE}.md" "break-hubu/cards/${RELEASE}.json" "site/app/releases/${RELEASE}"
+          git add -A break-hubu/release-checklist.md "break-hubu/cards/${RELEASE}.md" "break-hubu/cards/${RELEASE}.json" "site/app/releases/${RELEASE}"
           git diff --cached --binary > "${RUNNER_TEMP}/card/card.patch"
           cp "break-hubu/cards/${RELEASE}.json" "${RUNNER_TEMP}/card/verdicts.json"
           if git status --porcelain --untracked-files=all | grep -qv '^[AM] '; then
