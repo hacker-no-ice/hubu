@@ -19,6 +19,13 @@ pub struct Redactor {
     marker: &'static str,
 }
 
+impl Drop for Redactor {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.exact.zeroize();
+    }
+}
+
 /// Ephemeral exact-match scanner used only inside Gongbu-owned attestations.
 ///
 /// The scanner accepts no caller-provided candidate. Its patterns are derived

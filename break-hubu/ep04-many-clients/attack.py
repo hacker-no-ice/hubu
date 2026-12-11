@@ -10,8 +10,9 @@ from runtime import Runtime, append, now, save
 from verify import verify
 
 
-def client(context, index, barrier, ready, results):
+def client(context, executor_token, index, barrier, ready, results):
     rt = Runtime(context)
+    rt.executor_token = executor_token
     ready.put(os.getpid())
     claims, error = [], None
     try:
@@ -33,7 +34,7 @@ def client(context, index, barrier, ready, results):
 def attack(rt):
     ctx = multiprocessing.get_context('spawn')
     barrier, ready, results = ctx.Event(), ctx.Queue(), ctx.Queue()
-    workers = [ctx.Process(target=client, args=(rt.context, i, barrier, ready, results)) for i in range(1, 11)]
+    workers = [ctx.Process(target=client, args=(rt.context, rt.executor_token, i, barrier, ready, results)) for i in range(1, 11)]
     responses = []
     try:
         for worker in workers: worker.start()

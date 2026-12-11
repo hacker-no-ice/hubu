@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/stack-bootstrap",
     "crates/gongbu-api",
     "crates/gongbu-build-info",
     "crates/hubu-api",
@@ -23,6 +24,8 @@ repository = "https://github.com/hacker-no-ice/hubu"
 rust-version = "1.89"
 
 [workspace.dependencies]
+stack-bootstrap = { path = "crates/stack-bootstrap" }
+zeroize = "1"
 getrandom = "0.4"
 anstyle = "1"
 anyhow = "1"

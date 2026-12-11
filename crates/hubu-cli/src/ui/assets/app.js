@@ -283,7 +283,7 @@ async function renderOverview(view) {
     hubu("/users"),
     hubu("/policies"),
     hubu("/user/spending-target"),
-    hubu("/spend/executor/reconciliation"),
+    hubu("/spend/claims/reconciliation"),
   ]);
   const s = summary.summary || {};
   const backlog = s.backlog || {};
@@ -748,7 +748,7 @@ async function renderDecisions(view) {
     if (resolution.value) data.records = data.records.filter((r) => r.currentError || (resolution.value === "pending"
       ? r.current?.claim.reconciliation_required : ["settled", "released"].includes(r.current?.claim.status)));
     if (!cursor) {
-      const pending = await hubu("/spend/executor/reconciliation");
+      const pending = await hubu("/spend/claims/reconciliation");
       drawDecisionSummary(summaryBox, data.summary || {}, pending.claims.length);
       clear(pendingBox).append(table([
         { label: "Expired claim", render: (c) => c.claim_id },
@@ -923,7 +923,7 @@ function reconciliationForm(claim, refresh = async () => {}) {
         submitting = true; submit.disabled = true;
         for (const control of form.elements) control.disabled = true;
         try {
-          const current = await hubu("/spend/executor/claim", { claim_id: claim.claim_id });
+          const current = await hubu("/spend/claims/show", { claim_id: claim.claim_id });
           if (!current.reconciliation_required) throw new Error(`Claim is no longer eligible: ${reconciliationLabel(current)}. Close this form and review its current details.`);
           await ownerPost(`/spend/executor/${payload.receipt ? "settle" : "release"}`, payload);
           toast("Reconciliation recorded. Accounting updated.");

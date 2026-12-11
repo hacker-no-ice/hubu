@@ -7,21 +7,9 @@ legacy v4.4 corpus) against the public HTTP contract of a real
 ``hubu-server`` process. It never imports Hubu code or
 opens Hubu storage.
 
-Two target modes are supported:
-
-* ``--server-bin PATH`` starts an isolated ``hubu-server`` with the corpus
-  lease profile and restarts it for process-restart fault injection.
-* ``--base-url URL`` attaches to an already running, dedicated Hubu instance.
-  Restart scenarios require ``--restart-command``; otherwise they are skipped
-  and the run fails unless ``--allow-skips`` is given.
-
-Executor-side operations (resolve, claim, settle, release, claim inspection
-and executor reconciliation attempts) go through a pluggable executor side.
-The built-in side sends the corpus request directly. ``--executor-command``
-instead starts an external executor that speaks the JSON-lines plugin protocol
-described in ``docs/executor-conformance.md``.
-
-Only the Python standard library is used so any executor project can run it.
+Use --server-bin to start an isolated Hubu process. The test harness
+generates a fresh executor credential on each start. Only the built-in
+fixture and the bundled Python reference fixture use it.
 """
 
 from __future__ import annotations
@@ -34,7 +22,6 @@ import http.server
 import os
 import queue
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -45,6 +32,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from fixture_bootstrap import FixtureBootstrap
 from pathlib import Path
 from typing import Any
 
@@ -214,19 +203,6 @@ def http_request(
 # Hubu targets
 
 
-class Target:
-    base_url: str
-
-    def restart(self) -> None:
-        raise ScenarioSkipped("target cannot restart Hubu (pass --restart-command)")
-
-    def stop(self) -> None:
-        pass
-
-    def diagnostics(self) -> str:
-        return ""
-
-
 def wait_until_ready(base_url: str, alive=lambda: True, timeout: float = 20.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -242,7 +218,7 @@ def wait_until_ready(base_url: str, alive=lambda: True, timeout: float = 20.0) -
     raise ConformanceFailure(f"Hubu at {base_url} did not become ready")
 
 
-class ManagedServer(Target):
+class ManagedServer:
     """A real hubu-server process owned by the runner."""
 
     def __init__(self, binary: Path, corpus: dict[str, Any], auth: str, reconciliation: str, keep: bool):
@@ -271,7 +247,8 @@ class ManagedServer(Target):
 
     def start(self) -> None:
         log = open(self.log_path, "a")
-        self.process = subprocess.Popen(
+        self.bootstrap = FixtureBootstrap()
+        self.process = self.bootstrap.start(
             [str(self.binary), self.address],
             env=self.env,
             stdout=log,
@@ -309,19 +286,6 @@ class ManagedServer(Target):
         return "\n".join(lines[-40:])
 
 
-class AttachedServer(Target):
-    def __init__(self, base_url: str, restart_command: str | None):
-        self.base_url = base_url.rstrip("/")
-        self.restart_command = restart_command
-        wait_until_ready(self.base_url)
-
-    def restart(self) -> None:
-        if not self.restart_command:
-            super().restart()
-        subprocess.run(self.restart_command, shell=True, check=True)
-        wait_until_ready(self.base_url, timeout=60)
-
-
 # ---------------------------------------------------------------------------
 # Fault injection at the executor's HTTP boundary
 
@@ -336,7 +300,7 @@ class FaultProxy:
     must use its recovery path; it never sees the successful response.
     """
 
-    def __init__(self, target: "Target"):
+    def __init__(self, target: "ManagedServer"):
         self.target = target
         self.lock = threading.Lock()
         self.armed = False
@@ -426,21 +390,20 @@ class BuiltinHttpExecutor(ExecutorSide):
 
     name = "builtin-http"
 
-    def __init__(self, base_url: str, bearer: str):
+    def __init__(self, base_url: str, server: ManagedServer):
         self.base_url = base_url
-        self.bearer = bearer
+        self.server = server
 
     def invoke(self, message: dict[str, Any]) -> tuple[int, Any]:
-        # Executors never ask the owner to confirm anything (v0.3.0): an owner
-        # action from an executor fails with owner_presence_required.
-        headers = {NO_PROMPT_HEADER: "1"}
+        token = self.server.bootstrap.secret.hex()
+        headers = {NO_PROMPT_HEADER: "1", "Authorization": f"Hubu-Executor {token}"}
         if message.get("reconciliation_capability") == "executor_bearer":
-            headers[RECONCILIATION_HEADER] = self.bearer
+            headers[RECONCILIATION_HEADER] = token
         return http_request(
             self.base_url,
             message["method"],
             message["path"],
-            bearer=self.bearer,
+            bearer=None,
             body=message.get("body"),
             query=message.get("query"),
             headers=headers,
@@ -450,9 +413,10 @@ class BuiltinHttpExecutor(ExecutorSide):
 class PluginExecutor(ExecutorSide):
     """External executor speaking the JSON-lines plugin protocol."""
 
-    def __init__(self, command: str, base_url: str, contract: str):
+    def __init__(self, server: ManagedServer, base_url: str, contract: str):
+        self.server = server
         self.process = subprocess.Popen(
-            shlex.split(command),
+            [sys.executable, str(ROOT / "scripts/hubu-executor-conformance-reference-plugin.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -494,7 +458,7 @@ class PluginExecutor(ExecutorSide):
             raise ConformanceFailure(f"executor plugin sent invalid JSON: {line[:200]!r}") from None
 
     def invoke(self, message: dict[str, Any]) -> tuple[int, Any]:
-        reply = self._exchange(dict(message, type="invoke"))
+        reply = self._exchange(dict(message, type="invoke", executor_token=self.server.bootstrap.secret.hex()))
         if "transport_error" in reply:
             raise TransportLost(reply["transport_error"])
         return reply["status"], reply.get("body")
@@ -519,7 +483,7 @@ class Runner:
     def __init__(
         self,
         corpus: dict[str, Any],
-        target: Target,
+        target: ManagedServer,
         proxy: FaultProxy,
         executor: ExecutorSide,
         args: argparse.Namespace,
@@ -727,7 +691,8 @@ class Runner:
                     self.target.base_url,
                     "GET",
                     self.corpus["operations"]["inspect_claim"]["path"],
-                    bearer=self.auth,
+                    bearer=None,
+                    headers={"Authorization": "Hubu-Executor " + self.target.bootstrap.secret.hex()},
                     query={"claim_id": claim_id},
                 )
                 if status == 200 and claim.get("reconciliation_required") is True:
@@ -886,17 +851,14 @@ def validate_corpus(corpus: dict[str, Any]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    target = parser.add_mutually_exclusive_group()
-    target.add_argument("--server-bin", type=Path, help="start and manage an isolated hubu-server")
-    target.add_argument("--base-url", help="attach to a running, dedicated Hubu instance")
+    parser.add_argument("--server-bin", type=Path, help="start and manage an isolated hubu-server")
     parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
     parser.add_argument("--auth-token", default=os.environ.get("HUBU_CONFORMANCE_AUTH_TOKEN", "hubu_conformance_normal_bearer"))
     parser.add_argument(
         "--reconciliation-token",
         default=os.environ.get("HUBU_CONFORMANCE_RECONCILIATION_TOKEN", "hubu_conformance_human_capability"),
     )
-    parser.add_argument("--restart-command", help="shell command that restarts an attached Hubu target")
-    parser.add_argument("--executor-command", help="external executor plugin command (JSON-lines protocol)")
+    parser.add_argument("--reference-plugin", action="store_true", help="run the bundled reference fixture")
     parser.add_argument("--scenario", action="append", help="run only this scenario id (repeatable)")
     parser.add_argument("--run-id", default="run", help="suffix that keeps agent names unique on reused targets")
     parser.add_argument("--transcript", type=Path, help="write the observed request/response transcript as JSON")
@@ -912,24 +874,19 @@ def main() -> int:
         for scenario in corpus["scenarios"]:
             print(f"{scenario['id']}  {scenario['title']}")
         return 0
-    if not (args.server_bin or args.base_url):
-        parser.error("one of --server-bin or --base-url is required")
+    if not args.server_bin:
+        parser.error("--server-bin is required for per-start credentials")
     if args.auth_token == args.reconciliation_token:
         parser.error("the human reconciliation capability must differ from the normal bearer")
 
-    managed: ManagedServer | None = None
-    if args.server_bin:
-        managed = ManagedServer(args.server_bin, corpus, args.auth_token, args.reconciliation_token, args.keep_state)
-        hubu: Target = managed
-    else:
-        hubu = AttachedServer(args.base_url, args.restart_command)
+    hubu = ManagedServer(args.server_bin, corpus, args.auth_token, args.reconciliation_token, args.keep_state)
 
     proxy = FaultProxy(hubu)
     executor: ExecutorSide
-    if args.executor_command:
-        executor = PluginExecutor(args.executor_command, proxy.base_url, corpus["protocol_version"])
+    if args.reference_plugin:
+        executor = PluginExecutor(hubu, proxy.base_url, corpus["protocol_version"])
     else:
-        executor = BuiltinHttpExecutor(proxy.base_url, args.auth_token)
+        executor = BuiltinHttpExecutor(proxy.base_url, hubu)
 
     runner = Runner(corpus, hubu, proxy, executor, args)
     success = False
@@ -952,8 +909,7 @@ def main() -> int:
         hubu.stop()
         if args.transcript:
             args.transcript.write_text(json.dumps(runner.transcript, indent=2))
-        if managed:
-            managed.cleanup(success)
+        hubu.cleanup(success)
     return 0 if success else 1
 
 

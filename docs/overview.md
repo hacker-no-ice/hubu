@@ -28,7 +28,7 @@ control of payment keys, provider credentials, or unrestricted budgets.
 
 ## Advanced integrations
 
-Custom executors can implement the [versioned executor contract](external-executor.md).
+Only the managed Gongbu receives [executor credentials](external-executor.md).
 This is an advanced integration point, rather than a starting stack mode.
 Decisions-only is a future advanced concept and is not currently supported.
 Both supported modes retain reservation-and-settlement accounting through Gongbu.
@@ -117,7 +117,7 @@ protocol rather than a single agent harness.
 - [Operate supported live providers →](operations/live-providers.md)
 - [Understand policy, budgets, and spend lifecycle →](spend-lifecycle.md)
 - [See how Gongbu executes authorized work →](gongbu-execution.md)
-- [Use Hubu with your own executor →](external-executor.md)
+- [Executor support →](external-executor.md)
 - [Integrate through unified MCP →](unified-mcp.md)
 - [Understand the agent threat model →](threat-model.md)
 

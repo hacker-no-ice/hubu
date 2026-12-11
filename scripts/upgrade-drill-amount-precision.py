@@ -37,6 +37,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+
+from fixture_bootstrap import FixtureBootstrap
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +102,9 @@ class Server:
             env.pop(name, None)
         self.log_path = workdir / f"{label}.log"
         self.log = open(self.log_path, "w")
-        self.process = subprocess.Popen([str(binary), address], env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        self.bootstrap = None if label == "old" else FixtureBootstrap()
+        launch = self.bootstrap.start if self.bootstrap else subprocess.Popen
+        self.process = launch([str(binary), address], env=env, stdout=self.log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             check(self.process.poll() is None, f"{label} server exited: {self.log_path.read_text()[-2000:]}")
@@ -113,7 +117,8 @@ class Server:
         raise DrillFailure(f"{label} server did not become ready")
 
     def request(self, method: str, path: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, Any]:
-        request_headers = {"Accept": "application/json", "Authorization": f"Bearer {AUTH}", **(headers or {})}
+        auth = self.bootstrap.authorization(path, body, AUTH) if self.bootstrap else f"Bearer {AUTH}"
+        request_headers = {"Accept": "application/json", "Authorization": auth, **(headers or {})}
         data = None
         if body is not None:
             data = json.dumps(body).encode()

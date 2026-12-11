@@ -13,6 +13,8 @@ categories = ["finance", "web-programming::http-server"]
 publish = false
 
 [dependencies]
+stack-bootstrap.workspace = true
+zeroize.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 hubu-common.workspace = true

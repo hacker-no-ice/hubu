@@ -233,17 +233,13 @@ Detailed external-executor rules are defined by the
 
 ## External execution
 
-Gongbu and other external executors resolve the authorization without
-claiming it, validate it against their own operator-controlled target and
-price, persist their execution, claim before any irreversible provider work,
-and then settle with exact cost and frozen pricing evidence, route an overrun
-or ambiguous outcome to reconciliation, or release after confirmed
-non-billing. The normative step-by-step protocol is the
-[spend executor contract flow](spend-executor-contract.md#flow); Gongbu's
-implementation is described in
-[Gongbu execution](gongbu-execution.md#admission-and-execution-flow), and
-integrators can follow
-[use Hubu with your own executor](external-executor.md).
+Gongbu resolves the authorization, validates its target and price, persists
+the execution, and claims before irreversible work. It settles with exact cost
+and frozen pricing evidence, routes an overrun or ambiguous outcome to
+reconciliation, or releases after confirmed non-billing. See the
+[executor contract flow](spend-executor-contract.md#flow),
+[Gongbu execution](gongbu-execution.md#admission-and-execution-flow)
+and [executor support](external-executor.md).
 
 Provider credentials, provider retries, artifacts, and provider pricing remain
 owned by the executor. Sharing a Rust workspace does not turn this wire

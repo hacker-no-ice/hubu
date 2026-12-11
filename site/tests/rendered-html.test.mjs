@@ -456,7 +456,7 @@ test("home page presents two supported modes with Gongbu and links what works to
   assert.match(html, /Both start Gongbu by default/);
   assert.match(html, /Decisions-only is a future advanced concept and is not supported/);
   assert.doesNotMatch(html, /<code>hubu-only<\/code>/);
-  assert.match(html, /href="\/docs\/external-executor">Advanced: custom executors/);
+  assert.match(html, /href="\/docs\/external-executor">Executor support/);
   assert.match(html, /<section class="works-today" aria-labelledby="works-today-title">/);
   assert.match(html, /<strong>macOS<\/strong> source install from a release tag/);
   assert.match(html, /<strong>Gemini and the FLUX suite<\/strong> live providers: FLUX\.2 \[pro\], \[max\], \[flex\], \[klein\] and FLUX 3 Image, with edit/);
@@ -1051,8 +1051,8 @@ test("keeps managed credential locations out of the first-run profile", async ()
   assert.doesNotMatch(`${localStack}\n${readme}`, /temporary Hubu process|pre-provision(?:ing)? workaround/i);
   assert.match(localStack, /needs no provider\s+credentials/);
   assert.doesNotMatch(localStack, /^\[files\]$|hubu_auth|\.auth-token/m);
-  assert.match(credentials, /final managed `hubu-server` creates or\s+reuses those capabilities/i);
-  assert.match(credentials, /Gongbu-owned bootstrap/i);
+  assert.match(credentials, /pipes a fresh executor credential to Gongbu and its SHA-256 hash to Hubu/i);
+  assert.match(credentials, /Neither service reads an executor credential from the profile/i);
 });
 
 test("promotes complete mode-specific stack examples", async () => {
@@ -1212,7 +1212,7 @@ test("leads the architecture page with a five-step single-request walkthrough", 
   assert.match(walkthrough, /which authenticates to Hubu on its behalf/);
   assert.doesNotMatch(walkthrough, /carrying only its Hubu credential/);
   assert.match(walkthrough, /run by Gongbu, the first-party executor/);
-  assert.match(walkthrough, /<a href="\/docs\/external-executor">Your own executor<\/a>/);
+  assert.match(walkthrough, /<a href="\/docs\/external-executor">executor credential<\/a>/);
   assert.doesNotMatch(walkthrough, /Every billable call follows|Provider keys live only in Gongbu/);
 
   const jumpLinks = [...html.matchAll(/<nav class="hero-meta"[\s\S]*?<\/nav>/g)][0][0];

@@ -115,7 +115,6 @@ pub struct HubuConfig {
     pub allowlisted_hosts: Vec<String>,
     pub expected_product_version: String,
     pub expected_executor_contract: String,
-    pub credential_reference: SecretReferenceConfig,
     pub startup_policy: StartupPolicy,
     pub startup_timeout_ms: u64,
 }
@@ -346,7 +345,6 @@ impl ServerConfig {
         }
         validate_duration(self.hubu.startup_timeout_ms, "Hubu startup timeout")?;
         validate_hubu_endpoint(&self.hubu.endpoint, &self.hubu.allowlisted_hosts)?;
-        self.hubu.credential_reference.validated()?;
         self.authentication
             .bearer_credential_reference
             .validated()?;
@@ -544,8 +542,10 @@ fn validate_hubu_endpoint(endpoint: &str, allowlisted: &[String]) -> Result<(), 
         || host
             .parse::<IpAddr>()
             .is_ok_and(|address| address.is_loopback());
-    if !loopback && !allowlisted.iter().any(|allowed| allowed == host) {
-        return Err(invalid("Hubu endpoint host is not loopback or allowlisted"));
+    if !loopback || !allowlisted.is_empty() {
+        return Err(invalid(
+            "the executor requires a loopback Hubu endpoint without external host overrides",
+        ));
     }
     Ok(())
 }
@@ -592,11 +592,18 @@ pub fn validate_runtime_inputs(config_path: impl AsRef<Path>) -> Result<ServerCo
 }
 
 pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
+    let bootstrap = stack_bootstrap::Gongbu::from_stdin().inspect_err(|_| {
+        eprintln!("bootstrap_invalid: report to the owner and restart the stack together");
+    })?;
     let mut startup = StartupLifecycleGuard::armed();
     config.validate()?;
     prepare_state_paths(&config)?;
     normalize_paths(&mut config)?;
 
+    // Authenticate the pair before resolving any caller or provider credential.
+    let hubu_secret = bootstrap.executor_token();
+    let hubu_client = HubuClient::new(&config.hubu.endpoint).with_bootstrap(bootstrap);
+    wait_for_hubu_compatibility(&config.hubu, &hubu_client).await?;
     let bootstrap_secrets = startup_bootstrap_secret_provider()?;
     let provider_secrets = startup_provider_secret_provider(config.providers.mode)?;
     let caller_secret = bootstrap_secrets
@@ -607,14 +614,10 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
                 .validated()?,
         )
         .map_err(|_| invalid("caller capability credential is unavailable"))?;
-    let hubu_secret = bootstrap_secrets
-        .resolve(&config.hubu.credential_reference.validated()?)
-        .map_err(|_| invalid("Hubu scoped credential is unavailable"))?;
-
-    let mut redaction_values = vec![
+    let mut redaction_values = zeroize::Zeroizing::new(vec![
         caller_secret.expose().to_vec(),
-        hubu_secret.expose().to_vec(),
-    ];
+        hubu_secret.as_bytes().to_vec(),
+    ]);
     let mut providers = validated_provider_catalog(&config)?;
     for target in providers
         .targets()
@@ -653,9 +656,6 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
         .map(|references| ReferenceLibrary::open(&references.root, limits))
         .transpose()
         .map_err(|_| invalid("reference_images.root must be an existing directory"))?;
-    let hubu_client =
-        HubuClient::new(&config.hubu.endpoint).with_bearer_token(hubu_secret.expose().to_vec());
-    wait_for_hubu_compatibility(&config.hubu, &hubu_client).await?;
     let health_client = hubu_client.clone();
     let expected_hubu_version = config.hubu.expected_product_version.clone();
     let expected_hubu_contract = config.hubu.expected_executor_contract.clone();
@@ -697,9 +697,7 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
     let authenticator = Arc::new(CapabilityAuthenticator::new(caller_secret.expose())?);
     drop(caller_secret);
     drop(hubu_secret);
-    for value in &mut redaction_values {
-        value.fill(0);
-    }
+    drop(redaction_values);
 
     // Every required dependency has passed preflight. The application starts
     // and proves its worker poller before accepting from this listener.
@@ -944,7 +942,6 @@ fn validate_provider_credential_separation(
     config: &ServerConfig,
     targets: &ProviderTargetConfig,
 ) -> Result<(), ServerError> {
-    let hubu = config.hubu.credential_reference.validated()?;
     let caller = config
         .authentication
         .bearer_credential_reference
@@ -953,9 +950,9 @@ fn validate_provider_credential_separation(
         let provider = target
             .secret_reference()
             .map_err(|_| invalid("provider credential reference is invalid"))?;
-        if provider == hubu || provider == caller {
+        if provider == caller {
             return Err(invalid(
-                "provider credentials must be isolated from Hubu and Gongbu caller credentials",
+                "provider credentials must be isolated from Gongbu caller credentials",
             ));
         }
     }
@@ -1250,10 +1247,6 @@ mod tests {
                 allowlisted_hosts: vec![],
                 expected_product_version: "0.1.0".into(),
                 expected_executor_contract: gongbu_build_info::HUBU_EXECUTOR_CONTRACT.into(),
-                credential_reference: SecretReferenceConfig {
-                    service: "gongbu.hubu".into(),
-                    account: "local".into(),
-                },
                 startup_policy: StartupPolicy::Exit,
                 startup_timeout_ms: 1_000,
             },
@@ -1588,8 +1581,16 @@ mod tests {
             .iter_mut()
             .find(|target| target["provider"] == "flux")
             .unwrap();
-        flux["secret_service"] = serde_json::json!(value.hubu.credential_reference.service.clone());
-        flux["secret_account"] = serde_json::json!(value.hubu.credential_reference.account.clone());
+        flux["secret_service"] = serde_json::json!(value
+            .authentication
+            .bearer_credential_reference
+            .service
+            .clone());
+        flux["secret_account"] = serde_json::json!(value
+            .authentication
+            .bearer_credential_reference
+            .account
+            .clone());
         fs::write(
             value.providers.target_catalog_path.as_ref().unwrap(),
             serde_json::to_vec(&bootstrap_collision).unwrap(),
@@ -1727,6 +1728,8 @@ mod tests {
         let mut value = config(root.path());
         value.hubu.endpoint = "http://example.com:8787".into();
         assert!(value.validate().is_err());
+        value.hubu.allowlisted_hosts.push("example.com".into());
+        assert!(value.validate().is_err());
     }
 
     #[test]
@@ -1761,13 +1764,18 @@ mod tests {
                     .and_then(|line| line.split_whitespace().nth(1))
                     .unwrap();
                 let (status, body) = match path {
-                    "/health" => ("200 OK", r#"{"status":"ok"}"#),
+                    "/health" => {
+                        assert!(!request.contains("Authorization:"));
+                        ("200 OK", r#"{"status":"ok"}"#)
+                    }
                     "/version" => (
                         "200 OK",
                         r#"{"product_version":"0.1.0","executor_contract":"hubu-executor.v1","executor_receipt_cost_basis_v1":true}"#,
                     ),
-                    "/agents?operational_probe=gongbu_credential_check" => {
-                        assert!(request.contains("Authorization: Bearer wrong-credential\r\n"));
+                    "/spend/executor/reconciliation?operational_probe=gongbu_credential_check" => {
+                        assert!(
+                            request.contains("Authorization: Hubu-Executor wrong-credential\r\n")
+                        );
                         ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
                     }
                     _ => unreachable!(),
@@ -1781,7 +1789,7 @@ mod tests {
             }
         });
         let client = HubuClient::new(format!("http://{address}"))
-            .with_bearer_token(b"wrong-credential".to_vec());
+            .with_executor_token(b"wrong-credential".to_vec());
 
         assert!(!hubu_is_compatible(&client, "0.1.0", "hubu-executor.v1"));
         server.join().unwrap();

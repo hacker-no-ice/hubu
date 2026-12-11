@@ -35,7 +35,7 @@ where
 pub fn post_json_authenticated<T, R>(
     url: &str,
     body: &T,
-    bearer_token: Option<&[u8]>,
+    executor_token: Option<&[u8]>,
 ) -> Result<R, HttpClientError>
 where
     T: Serialize,
@@ -43,7 +43,7 @@ where
 {
     let target = HttpTarget::parse(url)?;
     let body = serde_json::to_string(body)?;
-    let authorization = authorization_header(bearer_token)?;
+    let authorization = zeroize::Zeroizing::new(authorization_header(executor_token)?);
     let mut stream = TcpStream::connect((target.host.as_str(), target.port))?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -52,7 +52,7 @@ where
         "POST {} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         target.path,
         target.host_header(),
-        authorization,
+        authorization.as_str(),
         body.len(),
         body
     )?;
@@ -80,13 +80,13 @@ where
 
 pub fn get_json_authenticated<R>(
     url: &str,
-    bearer_token: Option<&[u8]>,
+    executor_token: Option<&[u8]>,
 ) -> Result<R, HttpClientError>
 where
     R: for<'de> Deserialize<'de>,
 {
     let target = HttpTarget::parse(url)?;
-    let authorization = authorization_header(bearer_token)?;
+    let authorization = zeroize::Zeroizing::new(authorization_header(executor_token)?);
     let mut stream = TcpStream::connect((target.host.as_str(), target.port))?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -95,7 +95,7 @@ where
         "GET {} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
         target.path,
         target.host_header(),
-        authorization,
+        authorization.as_str(),
     )?;
     stream.flush()?;
     stream.shutdown(Shutdown::Write)?;
@@ -117,7 +117,7 @@ fn authorization_header(token: Option<&[u8]>) -> Result<String, HttpClientError>
         return Ok(String::new());
     };
     let token = std::str::from_utf8(token).map_err(|_| HttpClientError::InvalidUrl {
-        url: "invalid bearer token".into(),
+        url: "invalid executor token".into(),
     })?;
     if token.is_empty()
         || token
@@ -125,10 +125,10 @@ fn authorization_header(token: Option<&[u8]>) -> Result<String, HttpClientError>
             .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
     {
         return Err(HttpClientError::InvalidUrl {
-            url: "invalid bearer token".into(),
+            url: "invalid executor token".into(),
         });
     }
-    Ok(format!("Authorization: Bearer {token}\r\n"))
+    Ok(format!("Authorization: Hubu-Executor {token}\r\n"))
 }
 
 fn split_head_and_body(raw: &str) -> (&str, &str) {
@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn authenticated_requests_send_one_bearer_header() {
+    fn authenticated_requests_send_one_executor_header() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let request = Arc::new(Mutex::new(String::new()));
@@ -248,7 +248,7 @@ mod tests {
             request
                 .lock()
                 .unwrap()
-                .matches("Authorization: Bearer secret-token")
+                .matches("Authorization: Hubu-Executor secret-token")
                 .count(),
             1
         );

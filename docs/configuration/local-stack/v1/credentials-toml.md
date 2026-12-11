@@ -11,16 +11,10 @@ mapping.
 schema_version = 1
 ```
 
-Hubu selects private profile-owned locations for its authentication, approval,
-and reconciliation capabilities. The final managed `hubu-server` creates or
-reuses those capabilities during `stack start`; there is no preliminary server.
-After Hubu is ready, a Gongbu-owned bootstrap creates or reuses its internal
-Hubu handoff and caller capabilities before Gongbu starts. Users do not choose,
-copy, or configure those locations.
-
-The current managed implementation stores these capabilities in private files
-under profile state. That is an internal compatibility detail, not a promise
-that the managed contract will remain file-based.
+The managed stack retains the owner bearer in Hubu's private profile and
+the MCP caller credential in Gongbu's caller file. At each start, the launcher
+pipes a fresh executor credential to Gongbu and its SHA-256 hash to Hubu.
+Neither service reads an executor credential from the profile.
 
 > Never paste a bearer token, API key, approval capability, reconciliation
 > capability, or credential-file content into this file.
@@ -62,8 +56,8 @@ before first start and created by the final Hubu process.
 
 ### `files.hubu_auth`
 
-Required when Hubu is external. This is the owner credential: the bearer the
-Hubu CLI presents for owner actions and the bearer executor routes still accept.
+This is the bearer the Hubu CLI presents for owner actions. Executor routes
+reject this credential.
 It is never handed to the unified MCP. For a managed Hubu it is normally
 omitted and derived internally.
 
@@ -136,27 +130,16 @@ owns secret loading and provider use.
 
 ## Reserved managed-Gongbu override references
 
-The standard managed profile omits both reserved tables. The renderer derives
-fixed internal references and the launcher invokes Gongbu's managed bootstrap.
-
-Declaring either reserved table opts into the advanced externally provisioned
-Gongbu path. In that mode both tables and `files.gongbu_caller` are required,
-the launcher does not perform the managed handoff, and Gongbu resolves the
-opaque references through its normal secret backend.
+The standard managed profile omits both reserved tables.
 
 ### `opaque.gongbu_hubu`
 
-Names the capability Gongbu uses to call Hubu's executor lifecycle interface.
-
-```toml
-[opaque.gongbu_hubu]
-service = "gongbu.hubu"
-account = "local-stack"
-```
+Retired in v0.3.2. Remove this table before rendering. The executor credential
+comes exclusively from the startup pipe. External executors are unsupported.
 
 ### `opaque.gongbu_caller`
 
-Names the server-side capability Gongbu expects from its installation caller.
+An advanced override requires `files.gongbu_caller` too. It names the server-side capability Gongbu expects from its installation caller.
 It and `files.gongbu_caller` are references on opposite sides of the same
 authentication boundary. The renderer does not prove that their underlying
 values match.
@@ -204,10 +187,9 @@ enabling live mode.
 
 ## Rotation
 
-Managed credentials are not rotated by editing their hidden paths. The current
-start sequence creates or reuses them and fails closed if Gongbu handoff state
-conflicts. A future managed rotation or non-file storage change can replace
-that internal mechanism without adding locations to the source profile.
+Stop and start the whole stack to rotate the executor credential. The caller
+file remains stable. If either service dies, stop the surviving service with
+`hubu stack stop`, then run `hubu stack start`.
 
 For an advanced external file reference, do not overwrite a value in place:
 
@@ -228,7 +210,7 @@ copy secret values into TOML.
   location selection.
 - Pasting a token after `hubu_auth =` instead of an absolute file path.
 - Reusing one capability for authentication, approval, and reconciliation.
-- Configuring only one of the two reserved Gongbu override references.
+- Configuring the retired `opaque.gongbu_hubu` reference.
 - Assuming `files.gongbu_caller` and `opaque.gongbu_caller` are interchangeable.
 - Referring to `[opaque.provider_image]` as
   `credential = "opaque.provider_image"`; use `credential = "provider_image"`.

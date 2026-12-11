@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-const HELP: &str = "hubu-server\n\nUSAGE:\n    hubu-server\n    hubu-server serve --config /absolute/path/hubu-launch.json\n    hubu-server validate-config --config /absolute/path/hubu-launch.json\n    hubu-server --version";
+const HELP: &str = "hubu-server\n\nUse hubu stack start to supply the required one-shot startup pipe.\n\nUSAGE:\n    hubu-server\n    hubu-server serve --config /absolute/path/hubu-launch.json\n    hubu-server validate-config --config /absolute/path/hubu-launch.json\n    hubu-server --version";
 
 fn main() {
     if let Err(error) = run() {

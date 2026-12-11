@@ -1,0 +1,293 @@
+//! Wire contract shared by the launcher and its two children. No service code.
+//! One fixed-length frame: magic, recipient, run ID, secret/hash, Ed25519
+//! seed/public key, then EOF. No serde diagnostics containing secret bytes.
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use sha2::{Digest, Sha256};
+use std::io::{self, Read, Write};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+const VERSION: &[u8] = b"hubu-bootstrap/v1";
+const HUBU: u8 = 1;
+const GONGBU: u8 = 2;
+type Secret = Zeroizing<[u8; 32]>;
+
+pub struct Hubu {
+    pub run_id: [u8; 16],
+    executor_hash: Secret,
+    pub signing_seed: Secret,
+}
+
+pub struct Gongbu {
+    pub run_id: [u8; 16],
+    executor_secret: Secret,
+    pub verify_key: [u8; 32],
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "bootstrap_invalid: report to the owner and restart the stack together",
+    )
+}
+
+fn random(bytes: &mut [u8]) -> io::Result<()> {
+    getrandom::fill(bytes).map_err(|_| invalid())
+}
+
+/// Generate fresh material for exactly one pair of services.
+pub fn generate() -> io::Result<(Hubu, Gongbu)> {
+    let mut run_id = [0; 16];
+    let mut executor_secret = Secret::default();
+    let mut signing_seed = Secret::default();
+    random(&mut run_id)?;
+    random(&mut *executor_secret)?;
+    random(&mut *signing_seed)?;
+    let signer = Ed25519KeyPair::from_seed_unchecked(&*signing_seed).map_err(|_| invalid())?;
+    let verify_key = signer
+        .public_key()
+        .as_ref()
+        .try_into()
+        .map_err(|_| invalid())?;
+    let executor_hash = Secret::new(Sha256::digest(executor_secret.as_slice()).into());
+    Ok((
+        Hubu {
+            run_id,
+            executor_hash,
+            signing_seed,
+        },
+        Gongbu {
+            run_id,
+            executor_secret,
+            verify_key,
+        },
+    ))
+}
+
+impl Hubu {
+    /// A lowercase hexadecimal encoding keeps the binary secret out of HTTP parsing.
+    pub fn accepts(&self, value: &str) -> bool {
+        if value.len() != 64 {
+            return false;
+        }
+        let mut secret = Secret::default();
+        for (out, pair) in secret.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+            let digit = |c| match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                _ => None,
+            };
+            let (Some(high), Some(low)) = (digit(pair[0]), digit(pair[1])) else {
+                return false;
+            };
+            *out = high << 4 | low;
+        }
+        bool::from(
+            self.executor_hash
+                .as_slice()
+                .ct_eq(&Sha256::digest(secret.as_slice())),
+        )
+    }
+
+    pub fn write(&self, writer: impl Write) -> io::Result<()> {
+        write_frame(
+            writer,
+            HUBU,
+            &self.run_id,
+            &self.executor_hash,
+            &self.signing_seed,
+        )
+    }
+
+    pub fn from_stdin() -> io::Result<Self> {
+        let (run_id, executor_hash, signing_seed) = read_frame(pipe()?, HUBU)?;
+        Ok(Self {
+            run_id,
+            executor_hash,
+            signing_seed,
+        })
+    }
+}
+
+impl Gongbu {
+    pub fn executor_token(&self) -> Zeroizing<String> {
+        use std::fmt::Write;
+        let mut token = Zeroizing::new(String::with_capacity(64));
+        for byte in self.executor_secret.iter() {
+            write!(&mut *token, "{byte:02x}").expect("write to string");
+        }
+        token
+    }
+
+    pub fn write(&self, writer: impl Write) -> io::Result<()> {
+        write_frame(
+            writer,
+            GONGBU,
+            &self.run_id,
+            &self.executor_secret,
+            &self.verify_key,
+        )
+    }
+
+    pub fn from_stdin() -> io::Result<Self> {
+        let (run_id, executor_secret, verify_key) = read_frame(pipe()?, GONGBU)?;
+        Ok(Self {
+            run_id,
+            executor_secret,
+            verify_key: *verify_key,
+        })
+    }
+}
+
+fn write_frame(
+    mut writer: impl Write,
+    role: u8,
+    id: &[u8; 16],
+    credential: &[u8; 32],
+    key: &[u8; 32],
+) -> io::Result<()> {
+    for bytes in [VERSION, &[role], id, credential, key] {
+        writer.write_all(bytes)?;
+    }
+    writer.flush()
+}
+
+#[cfg(unix)]
+struct StartupPipe {
+    file: std::fs::File,
+    deadline: std::time::Instant,
+}
+
+#[cfg(unix)]
+impl Read for StartupPipe {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use std::os::fd::AsRawFd;
+        // Refuse a missing message or a writer that never terminates the frame.
+        let remaining = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        let mut fd = libc::pollfd {
+            fd: self.file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: fd is valid for the call and the one-element array is writable.
+        if unsafe { libc::poll(&mut fd, 1, remaining.as_millis() as i32) } <= 0 {
+            return Err(invalid());
+        }
+        self.file.read(buffer)
+    }
+}
+
+#[cfg(unix)]
+fn pipe() -> io::Result<StartupPipe> {
+    use std::os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::FileTypeExt,
+    };
+    // Duplicate the pipe before replacing stdin with /dev/null. This avoids
+    // leaving fd 0 free for an unrelated socket or file opened by the service.
+    let stdin = io::stdin();
+    let file = std::fs::File::from(stdin.as_fd().try_clone_to_owned().map_err(|_| invalid())?);
+    if !file
+        .metadata()
+        .map_err(|_| invalid())?
+        .file_type()
+        .is_fifo()
+    {
+        return Err(invalid());
+    }
+    let null = std::fs::File::open("/dev/null").map_err(|_| invalid())?;
+    // SAFETY: the source descriptor is held by null and fd 0 is stdin.
+    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
+        return Err(invalid());
+    }
+    Ok(StartupPipe {
+        file,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    })
+}
+
+#[cfg(not(unix))]
+fn pipe() -> io::Result<std::fs::File> {
+    Err(invalid())
+}
+
+fn read_frame(mut reader: impl Read, role: u8) -> io::Result<([u8; 16], Secret, Secret)> {
+    let mut magic = [0; VERSION.len()];
+    let mut recipient = [0];
+    let mut run_id = [0; 16];
+    let mut credential = Secret::default();
+    let mut key = Secret::default();
+    for field in [
+        &mut magic[..],
+        &mut recipient,
+        &mut run_id,
+        &mut *credential,
+        &mut *key,
+    ] {
+        reader.read_exact(field).map_err(|_| invalid())?;
+    }
+    if magic != VERSION
+        || recipient != [role]
+        || run_id == [0; 16]
+        || *credential == [0; 32]
+        || *key == [0; 32]
+        || reader.read(&mut [0]).map_err(|_| invalid())? != 0
+    {
+        return Err(invalid());
+    }
+    Ok((run_id, credential, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_exact_and_role_bound() {
+        let (hubu, gongbu) = generate().unwrap();
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        hubu.write(&mut first).unwrap();
+        gongbu.write(&mut second).unwrap();
+        for (frame, role) in [(&first, HUBU), (&second, GONGBU)] {
+            let (id, credential, key) = read_frame(frame.as_slice(), role).unwrap();
+            assert_eq!(id, hubu.run_id);
+            assert!(!credential.iter().all(|&b| b == 0));
+            assert!(!key.iter().all(|&b| b == 0));
+            assert!(read_frame(frame.as_slice(), 3 - role).is_err());
+            for n in 0..frame.len() {
+                assert!(read_frame(&frame[..n], role).is_err());
+            }
+            let mut wrong = frame.clone();
+            wrong[0] ^= 1;
+            assert!(read_frame(wrong.as_slice(), role).is_err());
+            assert!(read_frame(
+                [frame.as_slice(), frame.as_slice()].concat().as_slice(),
+                role
+            )
+            .is_err());
+        }
+        assert!(!first
+            .windows(32)
+            .any(|w| w == gongbu.executor_secret.as_slice()));
+        assert!(!second
+            .windows(32)
+            .any(|w| w == hubu.signing_seed.as_slice()));
+    }
+
+    #[test]
+    fn rotation_revokes_the_previous_executor() {
+        let (hubu, gongbu) = generate().unwrap();
+        let (next, new_gongbu) = generate().unwrap();
+        let token = gongbu.executor_token();
+        assert!(hubu.accepts(&token));
+        assert!(!hubu.accepts(&token[..63]));
+        assert!(!hubu.accepts(&"z".repeat(64)));
+        assert!(!next.accepts(&token));
+        assert!(next.accepts(&new_gongbu.executor_token()));
+        assert_ne!(hubu.run_id, next.run_id);
+        assert_ne!(gongbu.verify_key, new_gongbu.verify_key);
+    }
+}

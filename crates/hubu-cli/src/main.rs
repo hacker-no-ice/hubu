@@ -2187,10 +2187,7 @@ fn spend_authorize(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
 fn spend_claim_status(base_url: &CliContext, mut args: Vec<String>) -> Result<()> {
     let claim_id = take_required(&mut args, "--claim-id")?;
     ensure_no_args(args)?;
-    let response = get_owner_json(
-        base_url,
-        &format!("/spend/executor/claim?claim_id={claim_id}"),
-    )?;
+    let response = get_owner_json(base_url, &format!("/spend/claims/show?claim_id={claim_id}"))?;
     print_executor_claim(&response)
 }
 
@@ -2448,7 +2445,7 @@ fn spend_reconcile(base_url: &CliContext, args: Vec<String>) -> Result<()> {
 
 fn spend_reconcile_list(base_url: &CliContext, args: Vec<String>) -> Result<()> {
     ensure_no_args(args)?;
-    let response = get_owner_json(base_url, "/spend/executor/reconciliation")?;
+    let response = get_owner_json(base_url, "/spend/claims/reconciliation")?;
     let claims = response
         .get("claims")
         .and_then(Value::as_array)

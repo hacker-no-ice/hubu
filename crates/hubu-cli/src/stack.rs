@@ -27,7 +27,6 @@ const PROFILE_REGISTRY_FILE: &str = "stack-profiles.json";
 const LIVE_SPEND_ACKNOWLEDGEMENT: &str = "I_ACKNOWLEDGE_LIVE_PROVIDER_SPEND";
 const DECISIONS_ONLY_UNSUPPORTED: &str = "decisions-only (legacy hubu-only) is not supported; create a separate sandbox profile, or explicitly configure a new live profile with Gongbu and approved providers; existing profiles are not migrated automatically";
 const MANAGED_GONGBU_SECRET_SERVICE: &str = "hubu.managed-stack.v1";
-const MANAGED_GONGBU_HUBU_ACCOUNT: &str = "hubu-executor";
 const MANAGED_GONGBU_CALLER_ACCOUNT: &str = "gongbu-caller";
 const PROVIDER_CONTRACTS_DOCUMENT: &str =
     include_str!("../../../contracts/provider-contracts-v1.json");
@@ -274,7 +273,6 @@ fn managed_gongbu_credential_root(profile: &Path) -> PathBuf {
 
 fn uses_managed_gongbu_handoff(stack: &StackSource, credentials: &CredentialsSource) -> bool {
     stack.gongbu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed)
-        && !credentials.opaque.contains_key("gongbu_hubu")
         && !credentials.opaque.contains_key("gongbu_caller")
 }
 
@@ -285,35 +283,25 @@ fn managed_gongbu_reference(account: &str) -> OpaqueReference {
     }
 }
 
-fn gongbu_bootstrap_references(
+fn gongbu_caller_reference(
     stack: &StackSource,
     credentials: &CredentialsSource,
-) -> Result<(OpaqueReference, OpaqueReference)> {
-    if uses_managed_gongbu_handoff(stack, credentials) {
-        return Ok((
-            managed_gongbu_reference(MANAGED_GONGBU_HUBU_ACCOUNT),
-            managed_gongbu_reference(MANAGED_GONGBU_CALLER_ACCOUNT),
-        ));
+) -> Result<OpaqueReference> {
+    if credentials.opaque.contains_key("gongbu_hubu") {
+        bail!("remove obsolete credentials.toml:opaque.gongbu_hubu. The launcher provides the executor credential at startup");
     }
-    let hubu = credentials
-        .opaque
-        .get("gongbu_hubu")
-        .cloned()
-        .ok_or_else(|| anyhow!("credentials.toml:opaque.gongbu_hubu is required"))?;
+    if uses_managed_gongbu_handoff(stack, credentials) {
+        return Ok(managed_gongbu_reference(MANAGED_GONGBU_CALLER_ACCOUNT));
+    }
     let caller = credentials
         .opaque
         .get("gongbu_caller")
         .cloned()
         .ok_or_else(|| anyhow!("credentials.toml:opaque.gongbu_caller is required"))?;
-    if [&hubu, &caller]
-        .iter()
-        .any(|reference| reference.service.as_deref() == Some(MANAGED_GONGBU_SECRET_SERVICE))
-    {
-        bail!(
-            "credentials.toml explicit Gongbu overrides cannot use the reserved managed-stack secret service"
-        );
+    if caller.service.as_deref() == Some(MANAGED_GONGBU_SECRET_SERVICE) {
+        bail!("credentials.toml explicit Gongbu overrides cannot use the reserved managed-stack secret service");
     }
-    Ok((hubu, caller))
+    Ok(caller)
 }
 
 fn resolve_credential_paths(
@@ -1047,12 +1035,9 @@ fn active_credential_paths(
     {
         verify_generated_file(&generation, manifest, "gongbu-server.json")?;
         let config: Value = read_json(&generation.join("gongbu-server.json"))?;
-        let hubu_reference = &config["hubu"]["credential_reference"];
         let caller_reference = &config["authentication"]["bearer_credential_reference"];
-        managed_gongbu_handoff = hubu_reference["service"].as_str()
+        managed_gongbu_handoff = caller_reference["service"].as_str()
             == Some(MANAGED_GONGBU_SECRET_SERVICE)
-            && hubu_reference["account"].as_str() == Some(MANAGED_GONGBU_HUBU_ACCOUNT)
-            && caller_reference["service"].as_str() == Some(MANAGED_GONGBU_SECRET_SERVICE)
             && caller_reference["account"].as_str() == Some(MANAGED_GONGBU_CALLER_ACCOUNT);
         startup_timeout_ms = config["hubu"]["startup_timeout_ms"]
             .as_u64()
@@ -1948,7 +1933,7 @@ fn render_generation(
     if gongbu.and_then(|value| value.ownership) == Some(Ownership::Managed) {
         let gongbu = gongbu.expect("checked");
         let gongbu_server = gongbu_server.expect("selected managed binary");
-        let (gongbu_hubu, gongbu_caller) = gongbu_bootstrap_references(stack, credentials)?;
+        let gongbu_caller = gongbu_caller_reference(stack, credentials)?;
         let temporal = render_temporal(stack.temporal.as_ref().expect("checked"))?;
         let gongbu_version = provenances
             .iter()
@@ -1970,7 +1955,6 @@ fn render_generation(
                 "allowlisted_hosts": [],
                 "expected_product_version": gongbu_version.product_version,
                 "expected_executor_contract": gongbu_version.executor_contract,
-                "credential_reference": &gongbu_hubu,
                 "startup_policy": stack.runtime.hubu_startup_policy,
                 "startup_timeout_ms": stack.runtime.hubu_startup_timeout_ms,
             },
@@ -3334,26 +3318,13 @@ fn missing_fields(
         missing.push("credentials.toml:files.hubu_auth".into());
     }
     let gongbu_ownership = stack.gongbu.as_ref().and_then(|value| value.ownership);
-    let has_gongbu_hubu_reference = credentials.opaque.contains_key("gongbu_hubu");
-    let has_gongbu_caller_reference = credentials.opaque.contains_key("gongbu_caller");
-    let explicit_gongbu_bootstrap = has_gongbu_hubu_reference || has_gongbu_caller_reference;
     if (gongbu_ownership == Some(Ownership::External)
-        || (gongbu_ownership == Some(Ownership::Managed) && explicit_gongbu_bootstrap))
+        || credentials.opaque.contains_key("gongbu_caller"))
         && files
             .and_then(|value| value.gongbu_caller.as_ref())
             .is_none()
     {
         missing.push("credentials.toml:files.gongbu_caller".into());
-    }
-    if gongbu_ownership == Some(Ownership::Managed) && explicit_gongbu_bootstrap {
-        for (key, present) in [
-            ("gongbu_hubu", has_gongbu_hubu_reference),
-            ("gongbu_caller", has_gongbu_caller_reference),
-        ] {
-            if !present {
-                missing.push(format!("credentials.toml:opaque.{key}"));
-            }
-        }
     }
     for (key, reference) in &credentials.opaque {
         if reference.service.as_deref().is_none_or(str::is_empty) {
@@ -4187,14 +4158,8 @@ schema_version = 1
 # v0.3.0 files.hubu_agent is accepted only to recognize a retired credential.
 # gongbu_caller = "/absolute/path/to/gongbu.caller-token"
 
-# Advanced Gongbu bootstrap overrides are resolved by Gongbu, not by rendering.
-# [opaque.gongbu_hubu]
-# service = "<keychain service>"
-# account = "<keychain account>"
-
-# [opaque.gongbu_caller]
-# service = "<keychain service>"
-# account = "<keychain account>"
+# The launcher pipes the per-start executor secret directly to Gongbu.
+# The caller file remains available to the MCP across restarts.
 
 # Add one section per live provider credential, then reference its key from
 # providers.toml, for example [opaque.provider_image].
@@ -6089,9 +6054,6 @@ hubu_agent = {}
 hubu_approval = {}
 hubu_reconciliation = {}
 gongbu_caller = {}
-[opaque.gongbu_hubu]
-service = "hubu-test"
-account = "gongbu-hubu"
 [opaque.gongbu_caller]
 service = "hubu-test"
 account = "gongbu-caller"
