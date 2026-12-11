@@ -10,3 +10,4 @@ the spec wins and the issue is updated.
 | --- | --- |
 | v0.3.0 | [Owner and agent separation](v0.3.0-owner-agent-separation.md) |
 | v0.3.1 | [Agent identity](v0.3.1-agent-identity.md) |
+| v0.3.2 | [Key custody and Gongbu proof](v0.3.2-key-custody-gongbu-proof.md) |
