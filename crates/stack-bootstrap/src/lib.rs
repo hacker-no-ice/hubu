@@ -1,6 +1,8 @@
 //! Wire contract shared by the launcher and its two children. No service code.
 //! One fixed-length frame: magic, recipient, run ID, secret/hash, Ed25519
 //! seed/public key, then EOF. No serde diagnostics containing secret bytes.
+pub mod grant;
+
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};

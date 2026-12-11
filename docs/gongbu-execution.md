@@ -29,7 +29,7 @@ Gongbu owns:
 - execution recovery.
 
 The components communicate over
-[`hubu-spend-executor-v4.5`](spend-executor-contract.md).
+[`hubu-spend-executor-v5`](spend-executor-contract.md).
 
 ## Admission and execution flow
 
@@ -58,7 +58,7 @@ For a new execution, Gongbu then:
    before scheduling work.
 5. Starts the stable Temporal workflow
    `gongbu-execution-{execution_id}` on the `gongbu-executions` task queue.
-6. Claims the Hubu authorization from the durable workflow.
+6. Claims the Hubu authorization from the durable workflow, verifies the signed grant and records single use.
 7. Creates exactly one `ProviderAttempt` before irreversible provider
    transmission.
 8. For new asynchronous histories, uses Temporal's patch-protected
@@ -78,7 +78,17 @@ For a new execution, Gongbu then:
    to reconciliation with its evidence intact, or releases confirmed
    non-billable work.
 
-Resolving authorization never claims it. Preview APIs are optional UX and are
+Resolving authorization never claims it. Gongbu sends the frozen target and a
+digest of the priced execution when claiming. It checks the
+[signed grant](spend-executor-contract.md#signed-claim-grants) against the
+startup key, run ID, time and saved admission snapshot before accessing a
+provider secret for the execution. In its own SQLite database, Gongbu binds
+each token to one execution and records submission once. It rechecks the
+grant on both submission and resumed polling. If the stack has rotated keys,
+unfinished provider traffic requires reconciliation. Settlement and release
+can still use the stored claim ID and the new executor credential.
+
+Preview APIs are optional UX and are
 never authority for admission or price. Gongbu recomputes from its active
 catalog immediately before persistence.
 
@@ -127,7 +137,7 @@ provider-attempt identity, Hubu claim, and Temporal workflow ID remain stable
 across recovery. New asynchronous workflow histories cross a Temporal patch
 before running `submit_provider` and then `poll_provider_operation`; histories
 that predate the patch retain their deterministic synchronous activity path.
-Restarting or replaying the new path reuses the same `ProviderAttempt` and safe
+Same-run recovery on the new path reuses the same `ProviderAttempt` and safe
 SQLite operation checkpoint instead of creating a second provider call or
 financial mutation.
 
@@ -137,14 +147,15 @@ boundary, Gongbu must establish the operation checkpoint before it can safely
 continue. An interruption immediately before that checkpoint is ambiguous even
 if the generation POST may have succeeded, so Gongbu records compact safe
 reconciliation evidence and neither resubmits nor releases the claim. An
-interruption immediately after the checkpoint resumes status GET polling for
-the same operation and never resets the original absolute deadline.
+interruption immediately after the checkpoint can resume status GET polling
+for the same operation while the grant still verifies. It never resets the
+original absolute deadline.
 
 An ambiguous provider or settlement outcome becomes
 `reconciliation_required`. Gongbu does not blindly retry the provider call or
 release Hubu's hold merely because a response was lost. Gongbu claims with
 the execution's persisted Hubu authorization token and settles or releases by
-the Hubu `claim_id`, following the v4.4 executor request identity rules in the
+the Hubu `claim_id`, following the v5 executor request identity rules in the
 [spend executor contract](spend-executor-contract.md), including replaying the identical claim to recover a lost `claim_id`.
 Gongbu never receives or sends Hubu's private operation key: it identifies each
 new execution by Hubu's `decision_id` (`hubu-decision:<id>`), which also seeds
@@ -235,7 +246,7 @@ exact provider cost to budget micro-units is defined in
 Admission requires Hubu's exact authorization to be the frozen estimate, or,
 for callers that still authorize whole cents, that estimate rounded up to a
 cent (0.045 or 0.05 for a 4.5-cent image). Any other amount is refused before a
-claim. Gongbu claims with contract `hubu-spend-executor-v4.5` and the exact
+claim. Gongbu claims with contract `hubu-spend-executor-v5` and the exact
 amount, and settlement never exceeds the exact estimate or the authorization,
 so a whole-cent authorization releases its remainder.
 

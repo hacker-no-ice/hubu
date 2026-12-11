@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS hubu_authorization_snapshots(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hubu_authorization_token
  ON hubu_authorization_snapshots(spend_auth_token_id);
+-- Keep the single-use marker even if execution history is pruned.
+CREATE TABLE IF NOT EXISTS hubu_claim_grants(
+    spend_auth_token_id TEXT PRIMARY KEY NOT NULL,
+    execution_id TEXT UNIQUE NOT NULL,
+    signed_json TEXT NOT NULL CHECK(json_valid(signed_json)),
+    submitted INTEGER NOT NULL DEFAULT 0 CHECK(submitted IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS provider_attempts(
     provider_attempt_id TEXT PRIMARY KEY,
     execution_id TEXT NOT NULL REFERENCES executions ON DELETE CASCADE,

@@ -9,6 +9,7 @@ mod owner_routes;
 mod read_scope;
 use owner_routes::{owner_presence_records, route};
 use read_scope::ReadScope;
+use stack_bootstrap::grant::{self, Grant, SignedGrant};
 use std::{
     collections::{BTreeMap, HashMap},
     env,
@@ -28,9 +29,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use hubu_common::{
-    build::{
-        build_info, EXECUTOR_CONTRACT, LEGACY_EXECUTOR_CONTRACT, SUPPORTED_EXECUTOR_CONTRACTS,
-    },
+    build::{build_info, EXECUTOR_CONTRACT, SUPPORTED_EXECUTOR_CONTRACTS},
     execution_scope::{
         resolve_execution_scope, ExecutionScope, ExecutionScopeSelector, ScopeIdentity,
         EXECUTION_SCOPE_SCHEMA_VERSION, EXECUTION_SCOPE_TARGET_SCHEMA_VERSION,
@@ -236,6 +235,9 @@ static TEST_BOOTSTRAP: std::sync::LazyLock<(Arc<stack_bootstrap::Hubu>, stack_bo
     });
 
 struct ServerState {
+    // Only this run may replay an active grant. Durable claims outlive this
+    // cache and can still be finalized, but never mint fresh authority.
+    grants: Mutex<HashMap<String, (DateTime<Utc>, SignedGrant)>>,
     bootstrap: Arc<stack_bootstrap::Hubu>,
     auth: LocalAuth,
     users: Mutex<UserManager>,
@@ -392,6 +394,7 @@ impl ServerState {
         let governance = Arc::new(Mutex::new(governance));
         let budgets = budgets.with_repository(Arc::clone(&governance));
         let state = Self {
+            grants: Mutex::default(),
             bootstrap,
             auth,
             users: Mutex::new(users),
@@ -1368,8 +1371,6 @@ struct PolicyConditionHttpResponse {
 
 #[derive(Debug, Deserialize)]
 struct ExecutorSpendHttpRequest {
-    /// The executor contract the request speaks. Absent means
-    /// `hubu-spend-executor-v4.4`, whose amounts are whole cents.
     #[serde(default)]
     contract_version: Option<String>,
     /// Optional assertion of the authorization's currency. Hubu always uses
@@ -1379,7 +1380,7 @@ struct ExecutorSpendHttpRequest {
     spend_auth_token_id: String,
     agent_id: Option<String>,
     account_id: Option<String>,
-    /// v4.5: the exact authorized amount with an explicit scale.
+    /// v5: the exact authorized amount with an explicit scale.
     #[serde(default)]
     amount: Option<ExecutorAmountHttpRequest>,
     /// v4.4: the authorization rounded up to a whole cent.
@@ -1390,7 +1391,7 @@ struct ExecutorSpendHttpRequest {
     task_id: Option<String>,
 }
 
-/// A v4.5 executor amount: `units` of 10^-`scale` of `currency`. Executors
+/// A v5 executor amount: `units` of 10^-`scale` of `currency`. Executors
 /// may echo the money object resolve returned, so its informational
 /// `display` is accepted and ignored.
 #[derive(Debug, Deserialize)]
@@ -1404,35 +1405,15 @@ struct ExecutorAmountHttpRequest {
     _display: Option<String>,
 }
 
-/// An executor request's amount, normalized from its contract version.
 #[derive(Debug, Clone, Copy)]
-enum ExecutorWireAmount {
-    /// v4.4: the authorization rounded up to a whole cent.
-    LegacyCents(i64),
-    /// v4.5: the exact authorization.
-    Exact { amount: Amount, currency: Currency },
+struct ExecutorWireAmount {
+    amount: Amount,
+    currency: Currency,
 }
 
 impl ExecutorSpendHttpRequest {
-    /// Read the amount the way the request's contract version defines it.
     fn wire_amount(&self) -> Result<ExecutorWireAmount> {
         match self.contract_version.as_deref() {
-            None | Some(LEGACY_EXECUTOR_CONTRACT) => {
-                if self.amount.is_some() {
-                    return Err(anyhow!(
-                        "the exact amount object requires contract_version \"{EXECUTOR_CONTRACT}\"; {LEGACY_EXECUTOR_CONTRACT} requests send amount_cents"
-                    ));
-                }
-                let cents = self.amount_cents.ok_or_else(|| {
-                    anyhow!(
-                        "{LEGACY_EXECUTOR_CONTRACT} executor requests must include amount_cents"
-                    )
-                })?;
-                if cents <= 0 {
-                    return Err(anyhow!("executor spend amount must be positive"));
-                }
-                Ok(ExecutorWireAmount::LegacyCents(cents))
-            }
             Some(EXECUTOR_CONTRACT) => {
                 if self.amount_cents.is_some() {
                     return Err(anyhow!(
@@ -1470,11 +1451,14 @@ impl ExecutorSpendHttpRequest {
                     .to_ascii_lowercase()
                     .parse::<Currency>()
                     .map_err(|error| anyhow!(error))?;
-                Ok(ExecutorWireAmount::Exact {
+                Ok(ExecutorWireAmount {
                     amount: Amount::from_units(units),
                     currency,
                 })
             }
+            None => Err(anyhow!(
+                "executor request requires contract_version {EXECUTOR_CONTRACT}"
+            )),
             Some(other) => Err(anyhow!(
                 "unsupported executor contract_version {other:?}; supported versions: {}",
                 SUPPORTED_EXECUTOR_CONTRACTS.join(", ")
@@ -1490,13 +1474,18 @@ impl ExecutorSpendHttpRequest {
         account_id: String,
     ) -> Self {
         Self {
-            contract_version: None,
+            contract_version: Some(EXECUTOR_CONTRACT.into()),
             currency: Some(decision.request.currency.to_string()),
             spend_auth_token_id,
             agent_id: Some(agent_id),
             account_id: Some(account_id),
-            amount: None,
-            amount_cents: Some(decision.request.amount.legacy_cents_ceil()),
+            amount: Some(ExecutorAmountHttpRequest {
+                units: decision.request.amount.units().to_string(),
+                scale: Some(ACCOUNTING_SCALE),
+                currency: decision.request.currency.to_string(),
+                _display: None,
+            }),
+            amount_cents: None,
             merchant: decision.request.merchant.clone(),
             execution_scope: decision.request.execution_scope.clone(),
             task_id: decision.request.task_id.clone(),
@@ -1512,6 +1501,8 @@ struct ExecutorSpendResolveHttpRequest {
 
 #[derive(Debug, Deserialize)]
 struct ExecutorSpendClaimHttpRequest {
+    target: Option<String>,
+    cost_hash: Option<String>,
     #[serde(flatten)]
     spend: ExecutorSpendHttpRequest,
 }
@@ -1607,7 +1598,7 @@ struct ExecutorSpendHttpResponse {
     decision_id: String,
     account_id: String,
     agent_id: String,
-    /// The exact authorized amount (v4.5).
+    /// The exact authorized amount (v5).
     amount: MoneyHttpResponse,
     /// The authorization rounded up to a whole cent (v4.4).
     amount_cents: i64,
@@ -1623,6 +1614,8 @@ struct ExecutorSpendHttpResponse {
 
 #[derive(Debug, Serialize)]
 struct ExecutorSpendClaimHttpResponse {
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    signed: Option<SignedGrant>,
     claim_id: String,
     lease_profile: String,
     status: String,
@@ -2735,7 +2728,7 @@ fn spend_executor_guidance(state: &ServerState) -> Value {
             "currencies": ["usd", "usdc"],
             "exact": "an amount object {units, scale, currency}: units is an integer string of 10^-scale of currency; executors send scale 6 and never use floating point",
             "contract_version": format!("validate and claim requests send contract_version \"{EXECUTOR_CONTRACT}\" with the exact amount that resolve returned"),
-            "legacy": format!("a request without contract_version is {LEGACY_EXECUTOR_CONTRACT}: it sends amount_cents, the authorization rounded up to a whole cent, and is accepted during the transition"),
+            "legacy": "missing or earlier versions are rejected",
             "rejected": [
                 "a missing or unsupported amount.scale",
                 "an unknown contract_version",
@@ -2859,7 +2852,6 @@ fn spend_executor_guidance(state: &ServerState) -> Value {
         },
         "validate_request": {
             "required": ["spend_auth_token_id", "account_id", "contract_version", "amount.units", "amount.scale", "amount.currency"],
-            "legacy_v4_4_required": ["spend_auth_token_id", "account_id", "amount_cents"],
             "rejected": ["operation_key", "agent_id"],
             "note": "read-only scope inspection; it never authorizes irreversible work"
         },
@@ -2870,13 +2862,9 @@ fn spend_executor_guidance(state: &ServerState) -> Value {
                 "contract_version",
                 "amount.units",
                 "amount.scale",
-                "amount.currency"
+                "amount.currency", "target", "cost_hash"
             ],
-            "legacy_v4_4_required": [
-                "spend_auth_token_id",
-                "account_id",
-                "amount_cents"
-            ],
+            "grant": "hubu-claim-grant/v1 with a hex Ed25519 signature over compact, recursively sorted JSON. Verify before provider access. Only this run's active claim can return a grant.",
             "optional": [
                 "currency (assertion only; must equal the authorization's currency)",
                 "execution_scope",
@@ -2934,7 +2922,7 @@ fn spend_executor_guidance(state: &ServerState) -> Value {
             "operation_key is platform-assigned, immutable, and scoped to the authorized agent; authorization retries must use the same spend scope",
             "task_id is an optional trusted external correlation and reason is independent human-readable authorization context; neither must equal operation_key",
             "Hubu resolves task_id and reason from the authorization snapshot for executor and reconciliation evidence; a supplied executor task_id is only a compatibility assertion and must match",
-            "account_id, the exact amount and currency (or, for v4.4, its whole-cent projection), complete canonical execution_scope, and legacy merchant must match the original authorized spend",
+            "account_id, the exact amount and currency, complete canonical execution_scope, and legacy merchant must match the original authorized spend",
             "typed execution_scope identifiers resolve against Hubu's trusted catalog; unknown or ambiguous identifiers are rejected",
             "provider, executor, capability, and billing_merchant are independently policy-addressable stable identities",
             "execution_scope schema_version 2 adds the target model and requested image_size; both are policy-addressable and the executor rejects an authorization whose values differ from the execution it runs",
@@ -5331,7 +5319,21 @@ fn claim_executor_spend(
             .map_err(|_| anyhow!("spend manager lock poisoned"))?;
         apply_authoritative_executor_identity(&mut resolved, &spend)?
     };
+    let target = request
+        .target
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow!("executor claim requires target"))?;
+    let cost_hash = request
+        .cost_hash
+        .filter(|hash| grant::is_hex(hash, 32))
+        .ok_or_else(|| anyhow!("executor claim requires cost_hash (lowercase SHA-256 hex)"))?;
     let authorization = resolved.payment_validation_request();
+    // Serialize issuance with retries so even a concurrent lost-response
+    // replay gets the original nonce, deadline, target and cost binding.
+    let mut grants = state
+        .grants
+        .lock()
+        .map_err(|_| anyhow!("grant cache lock poisoned"))?;
     let claim_state = {
         let mut spend_manager = state
             .spend
@@ -5356,7 +5358,49 @@ fn claim_executor_spend(
         )?
     };
     let spend = executor_spend_response(&executor_spend_from_claim_state(&claim_state, state)?);
-    executor_claim_response(&claim_state.claim, spend, state)
+    let mut response = executor_claim_response(&claim_state.claim, spend, state)?;
+    let now = Utc::now();
+    grants.retain(|_, (expiry, _)| *expiry > now);
+    if response.status == "claimed" {
+        let spend = &response.spend;
+        let hash = grant::scope_hash(&spend.execution_scope, &cost_hash);
+        if claim_state.idempotent_replay {
+            if let Some((_, original)) = grants.get(&response.claim_id) {
+                if original.grant.target != target || original.grant.scope_hash != hash {
+                    return Err(anyhow!(
+                        "executor claim target or cost_hash differs from original claim"
+                    ));
+                }
+                response.signed = Some(original.clone());
+            }
+        } else {
+            let expires = claim_state
+                .claim
+                .expires_at
+                .min(claim_state.claim.claimed_at + chrono::Duration::minutes(10));
+            let signed = state.bootstrap.sign_grant(Grant {
+                grant_version: String::new(),
+                stack_run_id: String::new(),
+                nonce: String::new(),
+                spend_auth_token_id: spend.spend_auth_token_id.clone(),
+                claim_id: response.claim_id.clone(),
+                account_id: spend.account_id.clone(),
+                agent_id: spend.agent_id.clone(),
+                operation_key: format!("hubu-decision:{}", spend.decision_id),
+                target,
+                max_amount: grant::Amount {
+                    units: spend.amount.units.clone(),
+                    scale: spend.amount.scale,
+                    currency: spend.amount.currency.clone(),
+                },
+                scope_hash: hash,
+                expires_at: expires.to_rfc3339(),
+            })?;
+            grants.insert(response.claim_id.clone(), (expires, signed.clone()));
+            response.signed = Some(signed);
+        }
+    }
+    Ok(response)
 }
 
 /// Backend-only cancellation. The private operation key is an operation-scoped
@@ -5694,11 +5738,8 @@ struct ResolvedExecutorSpend {
     request: ExecutorSpendHttpRequest,
     /// The request's amount as its contract version defines it.
     wire_amount: ExecutorWireAmount,
-    /// The exact authorized amount, set once the request's cent projection
-    /// has been checked against the authoritative authorization.
+    /// Set after matching the exact amount and currency of the authorization.
     authorized_amount: Option<Amount>,
-    /// The authorization's currency, set from the authoritative decision.
-    authorized_currency: Option<Currency>,
     account_pub_id: String,
     agent_pub_id: String,
     token_id: SpendAuthTokenId,
@@ -5714,21 +5755,8 @@ impl ResolvedExecutorSpend {
             owner_user_id: self.owner_user_id.clone(),
             agent_id: self.agent_id.clone(),
             agent_account_id: self.agent_account_id.clone(),
-            // A v4.4 wire carries cents. Validate with the exact authorized
-            // amount once it is known; otherwise an amount beyond the
-            // accounting range saturates and can never match.
-            amount: self
-                .authorized_amount
-                .unwrap_or_else(|| match self.wire_amount {
-                    ExecutorWireAmount::LegacyCents(cents) => {
-                        Amount::from_legacy_cents(cents).unwrap_or(Amount::from_units(i64::MAX))
-                    }
-                    ExecutorWireAmount::Exact { amount, .. } => amount,
-                }),
-            currency: self.authorized_currency.unwrap_or(match self.wire_amount {
-                ExecutorWireAmount::LegacyCents(_) => Currency::Usd,
-                ExecutorWireAmount::Exact { currency, .. } => currency,
-            }),
+            amount: self.wire_amount.amount,
+            currency: self.wire_amount.currency,
             merchant: self.request.merchant.clone(),
             execution_scope: self.request.execution_scope.clone(),
             task_id: self.request.task_id.clone(),
@@ -5775,19 +5803,9 @@ fn apply_authoritative_executor_identity(
         ));
     }
     resolved.request.task_id = decision.request.task_id.clone();
-    // v4.4 executors see the authorization rounded up to a cent; accept
-    // exactly that projection and validate with the exact amount. v4.5
-    // executors send the exact amount and currency. The mismatch error is the
-    // executor contract's existing wording.
-    let matches_authorization = match resolved.wire_amount {
-        ExecutorWireAmount::LegacyCents(cents) => {
-            cents == decision.request.amount.legacy_cents_ceil()
-        }
-        ExecutorWireAmount::Exact { amount, currency } => {
-            amount == decision.request.amount && currency == decision.request.currency
-        }
-    };
-    if !matches_authorization {
+    if resolved.wire_amount.amount != decision.request.amount
+        || resolved.wire_amount.currency != decision.request.currency
+    {
         return Err(hubu_core::spend::SpendError::PaymentRequestMismatch.into());
     }
     if let Some(asserted) = resolved.request.currency.as_deref() {
@@ -5801,7 +5819,6 @@ fn apply_authoritative_executor_identity(
         }
     }
     resolved.authorized_amount = Some(decision.request.amount);
-    resolved.authorized_currency = Some(decision.request.currency);
     Ok((
         decision.operation_key.clone(),
         decision.request.reason.clone(),
@@ -5864,7 +5881,6 @@ fn resolve_executor_spend_request(
         request,
         wire_amount,
         authorized_amount: None,
-        authorized_currency: None,
         account_pub_id,
         agent_pub_id,
         token_id,
@@ -6037,6 +6053,7 @@ fn executor_claim_response(
         None
     };
     Ok(ExecutorSpendClaimHttpResponse {
+        signed: None,
         claim_id: claim.id.to_string(),
         lease_profile: claim.lease_profile.clone(),
         status: executor_claim_status_name(&claim.status).to_string(),
@@ -8258,10 +8275,7 @@ lease_profiles:
             response.body["product_version"],
             build_info().product_version
         );
-        assert_eq!(
-            response.body["executor_contract"],
-            "hubu-spend-executor-v4.5"
-        );
+        assert_eq!(response.body["executor_contract"], "hubu-spend-executor-v5");
         assert!(response.body["source_commit"]
             .as_str()
             .is_some_and(|value| !value.is_empty()));
@@ -10651,13 +10665,10 @@ lease_profiles:
             let response = route(public_request("GET", path), &state);
 
             assert_eq!(response.status, 200);
-            assert_eq!(
-                response.body["protocol_version"],
-                "hubu-spend-executor-v4.5"
-            );
+            assert_eq!(response.body["protocol_version"], "hubu-spend-executor-v5");
             assert_eq!(
                 response.body["supported_protocol_versions"],
-                json!(["hubu-spend-executor-v4.5", "hubu-spend-executor-v4.4"])
+                json!(["hubu-spend-executor-v5"])
             );
             assert_eq!(response.body["amounts"]["accounting_scale"], 6);
             assert!(response.body["role_boundary"]["hubu"]
@@ -10774,7 +10785,7 @@ lease_profiles:
             json!({
                 "spend_auth_token_id": first.spend_auth_token_id,
                 "account_id": first.account_id,
-                "amount_cents": first.amount_cents,
+                "amount":first.amount,"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "merchant": first.merchant
             })
             .to_string(),
@@ -11118,8 +11129,7 @@ lease_profiles:
             json!({
                 "spend_auth_token_id": token,
                 "account_id": agent.account_id,
-                "amount_cents": 1,
-                "currency": currency,
+                "amount":{"units":"5000","currency":"usdc","scale":6},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"currency": currency,
                 "merchant": "gongbu.image"
             })
             .to_string()
@@ -11166,9 +11176,9 @@ lease_profiles:
     }
 
     #[test]
-    fn v4_4_and_v4_5_executors_claim_against_the_same_hubu() {
+    fn v5_requires_exact_amount_and_rejects_older_executors() {
         let path =
-            std::env::temp_dir().join(format!("hubu-api-executor-v45-{}.sqlite", UserId::new()));
+            std::env::temp_dir().join(format!("hubu-api-executor-v5-{}.sqlite", UserId::new()));
         let state = ServerState::new_with_db_path(&path).expect("server state should initialize");
         init(
             json!({"display_name": "Alice Example", "email": "alice@example.com"}).to_string(),
@@ -11176,7 +11186,7 @@ lease_profiles:
         )
         .unwrap();
         let agent = register_agent(
-            json!({"name": "v45-executor-agent", "version": "v1"}).to_string(),
+            json!({"name": "v5-executor-agent", "version": "v1"}).to_string(),
             &state,
         )
         .unwrap();
@@ -11202,7 +11212,7 @@ lease_profiles:
             assert_eq!(authorization.decision, "allow");
             authorization.auth_token_id.unwrap()
         };
-        let half_cent = authorize("v45-half-cent", "0.005");
+        let half_cent = authorize("v5-half-cent", "0.005");
         let legacy = authorize("v44-whole-cents", "1.25");
 
         let resolved = serde_json::to_value(
@@ -11219,46 +11229,46 @@ lease_profiles:
         );
         assert_eq!(resolved["amount_cents"], 1);
 
-        let v45 = |token: &str, amount: Value| {
+        let v5 = |token: &str, amount: Value| {
             json!({
                 "spend_auth_token_id": token,
                 "account_id": agent.account_id,
-                "contract_version": "hubu-spend-executor-v4.5",
+                "contract_version": "hubu-spend-executor-v5","target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "amount": amount,
                 "merchant": "gongbu.image"
             })
         };
         let exact = json!({"units": "5000", "scale": 6, "currency": "usd"});
-        let mut with_cents = v45(&half_cent, exact.clone());
+        let mut with_cents = v5(&half_cent, exact.clone());
         with_cents["amount_cents"] = json!(1);
-        let mut unknown_version = v45(&half_cent, exact.clone());
+        let mut unknown_version = v5(&half_cent, exact.clone());
         unknown_version["contract_version"] = json!("hubu-spend-executor-v9");
-        let mut v44_with_exact = v45(&half_cent, exact.clone());
+        let mut v44_with_exact = v5(&half_cent, exact.clone());
         v44_with_exact
             .as_object_mut()
             .unwrap()
             .remove("contract_version");
         for (body, expected) in [
             (
-                v45(&half_cent, json!({"units": "5000", "currency": "usd"})),
+                v5(&half_cent, json!({"units": "5000", "currency": "usd"})),
                 "amount.scale is required",
             ),
             (
-                v45(
+                v5(
                     &half_cent,
                     json!({"units": "1", "scale": 2, "currency": "usd"}),
                 ),
                 "amount.scale must be 6",
             ),
             (
-                v45(
+                v5(
                     &half_cent,
                     json!({"units": "-5000", "scale": 6, "currency": "usd"}),
                 ),
                 "non-negative integer string",
             ),
             (
-                v45(
+                v5(
                     &half_cent,
                     json!({"units": "0", "scale": 6, "currency": "usd"}),
                 ),
@@ -11268,14 +11278,14 @@ lease_profiles:
             (unknown_version, "unsupported executor contract_version"),
             (v44_with_exact, "requires contract_version"),
             (
-                v45(
+                v5(
                     &half_cent,
                     json!({"units": "5001", "scale": 6, "currency": "usd"}),
                 ),
                 "payment request does not match authorized spend",
             ),
             (
-                v45(
+                v5(
                     &half_cent,
                     json!({"units": "5000", "scale": 6, "currency": "usdc"}),
                 ),
@@ -11284,7 +11294,7 @@ lease_profiles:
             (
                 // The 1.25 authorization cannot be claimed as its 125-cent
                 // projection's neighbour in exact units either.
-                v45(
+                v5(
                     &legacy,
                     json!({"units": "1250001", "scale": 6, "currency": "usd"}),
                 ),
@@ -11295,14 +11305,13 @@ lease_profiles:
             assert!(error.to_string().contains(expected), "{expected}: {error}");
         }
 
-        // A v4.5 executor claims the exact half cent, echoing the money
+        // A v5 executor claims the exact half cent, echoing the money
         // object resolve returned (including its display).
-        let validated =
-            validate_executor_spend(v45(&half_cent, exact).to_string(), &state).unwrap();
+        let validated = validate_executor_spend(v5(&half_cent, exact).to_string(), &state).unwrap();
         assert_eq!(validated.status, "available");
         let claim = serde_json::to_value(
             claim_executor_spend(
-                v45(&half_cent, resolved["amount"].clone()).to_string(),
+                v5(&half_cent, resolved["amount"].clone()).to_string(),
                 &state,
             )
             .unwrap(),
@@ -11312,29 +11321,25 @@ lease_profiles:
         assert_eq!(claim["spend"]["amount"]["units"], "5000");
         assert_eq!(claim["spend"]["amount_cents"], 1);
 
-        // A v4.4 executor still claims with whole cents on the same Hubu.
-        let claim = serde_json::to_value(
-            claim_executor_spend(
-                json!({
-                    "spend_auth_token_id": legacy,
-                    "account_id": agent.account_id,
-                    "amount_cents": 125,
-                    "merchant": "gongbu.image"
-                })
-                .to_string(),
-                &state,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(claim["status"], "claimed");
-        assert_eq!(claim["spend"]["amount"]["units"], "1250000");
-        assert_eq!(claim["spend"]["amount_cents"], 125);
+        for version in ["hubu-spend-executor-v4.5", "hubu-spend-executor-v4.4"] {
+            let body = json!({"contract_version":version,"spend_auth_token_id":legacy,
+                "account_id":agent.account_id,"amount":{"units":"1250000","scale":6,"currency":"usd"},
+                "merchant":"gongbu.image"});
+            for err in [
+                validate_executor_spend(body.to_string(), &state).unwrap_err(),
+                claim_executor_spend(body.to_string(), &state).unwrap_err(),
+            ] {
+                assert!(err
+                    .to_string()
+                    .contains("unsupported executor contract_version"));
+                assert!(err.to_string().contains(EXECUTOR_CONTRACT));
+            }
+        }
         std::fs::remove_file(path).ok();
     }
 
     #[test]
-    fn executor_claims_a_sub_cent_authorization_from_its_cent_projection() {
+    fn executor_claims_a_sub_cent_authorization_only_at_exact_precision() {
         let (path, state, agent, authorization) = setup_executor_authorization("sub-cent-claim");
         let token_id: SpendAuthTokenId = authorization
             .auth_token_id
@@ -11351,19 +11356,19 @@ lease_profiles:
             decision.request.amount = "4.999995".parse().unwrap();
             *spend = SpendManager::from_records(vec![decision], vec![token]);
         }
-        let claim = |amount_cents: i64| {
+        let claim = |units: i64| {
             claim_executor_spend(
                 json!({
                     "spend_auth_token_id": token_id.to_string(),
                     "account_id": agent.account_id,
-                    "amount_cents": amount_cents,
+                    "amount":{"units":units.to_string(),"currency":"usd","scale":6},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                     "merchant": "gongbu.image"
                 })
                 .to_string(),
                 &state,
             )
         };
-        let mismatch = claim(499).unwrap_err();
+        let mismatch = claim(5000000).unwrap_err();
         assert!(
             mismatch
                 .to_string()
@@ -11371,7 +11376,7 @@ lease_profiles:
             "{mismatch}"
         );
         assert_eq!(
-            claim(500).expect("cent projection claims").status,
+            claim(4999995).expect("exact amount claims").status,
             "claimed"
         );
         std::fs::remove_file(path).ok();
@@ -11435,7 +11440,7 @@ lease_profiles:
         let request = json!({
             "spend_auth_token_id": token,
             "account_id": agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
             "task_id": "hubu-logo-demo",
         });
@@ -11519,7 +11524,7 @@ lease_profiles:
         let validate_request = json!({
             "spend_auth_token_id": token,
             "account_id": agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
             "task_id": "hubu-logo-demo",
         });
@@ -11547,7 +11552,7 @@ lease_profiles:
             json!({
                 "spend_auth_token_id": token,
                 "account_id": agent.account_id,
-                "amount_cents": 500,
+                "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "merchant": "gongbu.image",
                 "task_id": "spoofed-task"
             })
@@ -11561,7 +11566,7 @@ lease_profiles:
             json!({
                 "spend_auth_token_id": authorization.auth_token_id,
                 "account_id": agent.account_id,
-                "amount_cents": 500,
+                "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "merchant": "gongbu.image"
             })
             .to_string(),
@@ -11677,14 +11682,14 @@ lease_profiles:
         let first_claim_request = json!({
             "spend_auth_token_id": first_authorization.auth_token_id,
             "account_id": first_agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
             "task_id": "first-agent-task",
         });
         let second_claim_request = json!({
             "spend_auth_token_id": second_authorization.auth_token_id,
             "account_id": second_agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
             "task_id": "second-agent-task",
         });
@@ -11721,7 +11726,7 @@ lease_profiles:
         json!({
             "spend_auth_token_id": authorization.auth_token_id.clone().expect("token"),
             "account_id": agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
         })
     }
@@ -11736,13 +11741,20 @@ lease_profiles:
             .expect("a token-identified claim should not need the operation key");
         assert_eq!(claim.status, "claimed");
         assert_eq!(claim.spend.decision_id, authorization.decision_id);
-        assert!(serde_json::to_string(&claim)
+        assert_eq!(
+            claim.signed.as_ref().unwrap().grant.operation_key,
+            format!("hubu-decision:{}", authorization.decision_id)
+        );
+        assert!(!serde_json::to_string(&claim)
             .unwrap()
-            .find("operation_key")
-            .is_none());
+            .contains(&authorization.operation_key));
         let claim_replay = claim_executor_spend(claim_request.to_string(), &state)
             .expect("token-identified claim replay");
         assert_eq!(claim_replay.claim_id, claim.claim_id);
+        assert_eq!(claim_replay.signed, claim.signed);
+        let mut changed = claim_request.clone();
+        changed["cost_hash"] = json!("b".repeat(64));
+        assert!(claim_executor_spend(changed.to_string(), &state).is_err());
 
         let settled = settle_executor_spend(
             json!({"claim_id": claim.claim_id, "receipt": settlement_receipt_json(400)})
@@ -11946,7 +11958,7 @@ lease_profiles:
         let request = json!({
             "spend_auth_token_id": token,
             "account_id": agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
             "task_id": "hubu-logo-demo",
         });
@@ -11976,7 +11988,7 @@ lease_profiles:
         let validate_request = json!({
             "spend_auth_token_id": token,
             "account_id": agent.account_id,
-            "amount_cents": 500,
+            "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
             "merchant": "gongbu.image",
             "task_id": "hubu-logo-demo",
         });
@@ -12004,7 +12016,7 @@ lease_profiles:
                     .auth_token_id
                     .expect("authorization should issue a token"),
                 "account_id": agent.account_id,
-                "amount_cents": 500,
+                "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "merchant": "gongbu.image",
                 "task_id": "hubu-logo-demo",
             })
@@ -12144,7 +12156,7 @@ lease_profiles:
         let claim = claim_executor_spend(
             json!({
                 "spend_auth_token_id": authorization.auth_token_id.unwrap(),
-                "account_id": agent.account_id, "amount_cents": 500,
+                "account_id": agent.account_id, "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "merchant": "gongbu.image", "task_id": "hubu-logo-demo",
             })
             .to_string(),
@@ -12227,7 +12239,7 @@ lease_profiles:
                     .auth_token_id
                     .expect("authorization should issue a token"),
                 "account_id": agent.account_id,
-                "amount_cents": 500,
+                "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "merchant": "gongbu.image",
                 "task_id": "hubu-logo-demo",
             })
@@ -12335,7 +12347,7 @@ lease_profiles:
             json!({
                 "spend_auth_token_id":authorization.auth_token_id,
                 "account_id":agent.account_id,
-                "amount_cents":500,
+                "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "execution_scope":broadened,
                 "task_id":"typed image generation"
             })
@@ -12351,7 +12363,7 @@ lease_profiles:
             json!({
                 "spend_auth_token_id":authorization.auth_token_id,
                 "account_id":agent.account_id,
-                "amount_cents":500,
+                "amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                 "execution_scope":authorization.execution_scope,
                 "task_id":"typed image generation"
             })
@@ -12480,7 +12492,7 @@ lease_profiles:
                 json!({
                     "spend_auth_token_id": draft.auth_token_id,
                     "account_id": agent.account_id,
-                    "contract_version": "hubu-spend-executor-v4.5",
+                    "contract_version": "hubu-spend-executor-v5","target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),
                     "amount": {"units": "39000", "scale": 6, "currency": "usd"},
                     "execution_scope": scope
                 })

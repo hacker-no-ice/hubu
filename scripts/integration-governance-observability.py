@@ -2,8 +2,7 @@
 """Qualify governance answers through the owner HTTP API.
 
 All business records are synthetic and created through authenticated HTTP in a
-fresh temporary database. No Gongbu or provider is configured. v4.5 is the
-release target; explicit --expected-contract v4.4 runs provisional read proof.
+fresh temporary database. No Gongbu or provider is configured. The executor fixture uses signed v5 claims.
 """
 from __future__ import annotations
 
@@ -178,11 +177,7 @@ class Qualification:
         snapshot = self.http("POST", "/spend/executor/resolve", {"spend_auth_token_id": token})
         request = {"spend_auth_token_id": token, "account_id": snapshot["account_id"],
                    "currency": snapshot["currency"], "execution_scope": snapshot["execution_scope"]}
-        if self.contract == "v4.5":
-            request.update(contract_version="hubu-spend-executor-v4.5", amount={
-                key: snapshot["amount"][key] for key in ("units", "scale", "currency")})
-        else:
-            request["amount_cents"] = snapshot["amount_cents"]
+        request.update(contract_version="hubu-spend-executor-v5", amount=snapshot["amount"], **base.claim_binding())
         self.claim_requests[token] = request
         return self.http("POST", "/spend/executor/claim", request)
 
@@ -379,7 +374,7 @@ class Qualification:
         serialized = json.dumps(self.read_outputs)
         for value in [*self.private, "operation_key", "correlation", "source_evidence", "auth_token_id", "spend_auth_token_id", "provider_request_id", "reconciliation_evidence"]:
             check(value not in serialized, f"governance reads leaked private field/value {value[:80]!r}")
-        return {"contract": self.contract, "provisional": self.contract != "v4.5", "build": self.build,
+        return {"contract": self.contract, "provisional": False, "build": self.build,
                 "weekly_denials": {"filters": week, "summary": weekly, "supporting_records": denied_rows},
                 "human_interventions": {"summary": interventions, "supporting_records": intervention_rows}, "current_backlog": all_summary["backlog"],
                 "reconciliation_snapshots": recovery, "wide_totals": totals,
@@ -393,7 +388,7 @@ class Qualification:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hubu-server-bin", type=Path, required=True)
-    parser.add_argument("--expected-contract", choices=["v4.4", "v4.5"], default="v4.5")
+    parser.add_argument("--expected-contract", choices=["v5"], default="v5")
     parser.add_argument("--keep-state", action="store_true")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="hubu-governance-qualification-"))
@@ -413,7 +408,7 @@ def main() -> int:
         print(f"diagnostic state: {root}", file=sys.stderr)
     else:
         shutil.rmtree(root)
-    print(f"governance observability qualification passed ({args.expected_contract}{' provisional' if args.expected_contract == 'v4.4' else ''})")
+    print(f"governance observability qualification passed ({args.expected_contract})")
     return 0
 
 

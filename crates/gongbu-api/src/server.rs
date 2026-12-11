@@ -1820,7 +1820,7 @@ mod tests {
                     r#"{"status":"ok"}"#
                 } else {
                     assert_eq!(path, "/version");
-                    r#"{"product_version":"0.2.4","executor_contract":"hubu-spend-executor-v4.5"}"#
+                    r#"{"product_version":"0.2.4","executor_contract":"hubu-spend-executor-v5"}"#
                 };
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -1829,7 +1829,7 @@ mod tests {
         assert!(!hubu_is_compatible(
             &client,
             "0.2.4",
-            "hubu-spend-executor-v4.5"
+            "hubu-spend-executor-v5"
         ));
         server.join().unwrap();
     }

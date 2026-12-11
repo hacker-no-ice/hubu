@@ -2562,9 +2562,12 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "stack-bootstrap"
 version = "0.3.1"
 dependencies = [
+ "chrono",
  "getrandom 0.4.3",
  "libc",
  "ring",
+ "serde",
+ "serde_json",
  "sha2",
  "subtle",
  "zeroize",
