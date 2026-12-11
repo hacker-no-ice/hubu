@@ -6,6 +6,7 @@ if [[ "$#" -ne 3 ]]; then
   exit 2
 fi
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 archive_path="$1"
 product_version="$2"
 source_commit="$3"
@@ -70,8 +71,7 @@ fi
 
 target="$(jq -r '.target' "${package_dir}/PROVENANCE.json")"
 if [[ "${target}" == *-apple-darwin ]]; then
-  root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  "${root_dir}/scripts/sign-hubu-macos-binaries.sh" verify "${package_dir}"
+  "${script_dir}/sign-hubu-macos-binaries.sh" verify "${package_dir}"
 fi
 jq -e \
   --arg product_version "${product_version}" \
@@ -123,6 +123,7 @@ HUBU_DB_PATH="${smoke_dir}/hubu.sqlite3" \
 HUBU_AUTH_TOKEN_FILE="${smoke_dir}/hubu.auth-token" \
 HUBU_OWNER_PRESENCE_PROVIDER=fixture \
 HUBU_RECONCILIATION_TOKEN_FILE="${smoke_dir}/hubu.reconciliation-token" \
+  python3 "${script_dir}/fixture_bootstrap.py" \
   "${package_dir}/hubu-server" "127.0.0.1:${port}" >"${smoke_dir}/hubu-server.log" 2>&1 &
 server_pid="$!"
 
@@ -159,7 +160,7 @@ jq -e \
 printf '%s\n' 'archive-smoke-distinct-gongbu-capability' >"${smoke_dir}/gongbu.mcp-token"
 chmod 600 "${smoke_dir}/gongbu.mcp-token"
 
-python3 "$(dirname "${BASH_SOURCE[0]}")/fixture_agent.py" "http://127.0.0.1:${port}" \
+python3 "${script_dir}/fixture_agent.py" "http://127.0.0.1:${port}" \
   "${smoke_dir}/hubu.auth-token" "${smoke_dir}/archive-agent.token" \
   <<<'{"name":"archive-smoke","version":"v1"}'
 

@@ -55,6 +55,7 @@ run_default_server_check() {
       -u HUBU_RECONCILIATION_TOKEN \
       -u HUBU_RECONCILIATION_TOKEN_FILE \
       HUBU_DB_PATH="${CHECK_DIR}/${label}.sqlite3" \
+      python3 "${ROOT_DIR}/scripts/fixture_bootstrap.py" \
       "${ROOT_DIR}/target/debug/hubu-server" "127.0.0.1:0" \
       >"${CHECK_DIR}/${label}-server.log" 2>&1
   ) &
