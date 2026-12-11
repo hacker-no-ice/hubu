@@ -54,7 +54,30 @@ pub enum ActivityError {
     },
 }
 
+#[derive(Clone, Copy)]
+pub enum ProviderAccess {
+    Submit,
+    Poll,
+}
+
 pub trait HubuActivities {
+    /// Production verifies the durable signed grant again at both provider
+    /// boundaries, even after Temporal redelivery. Fixtures have no signer.
+    #[cfg(not(test))]
+    fn verify_provider_access(
+        &self,
+        execution: &Execution,
+        access: ProviderAccess,
+    ) -> Result<(), ActivityError>;
+
+    #[cfg(test)]
+    fn verify_provider_access(
+        &self,
+        _execution: &Execution,
+        _access: ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        Ok(())
+    }
     fn preflight(&self, execution: &Execution) -> Result<(), ActivityError>;
     fn claim(&self, execution: &Execution) -> Result<String, ActivityError>;
     /// Confirm the persisted claim is still active immediately before paid work.
@@ -406,6 +429,11 @@ impl ExecutionWorkflow<'_> {
             )?;
             return Ok(ProviderPhaseOutcome::Complete(held.into()));
         }
+        if let Some(denied) =
+            self.refuse_provider_access(&execution, ProviderAccess::Submit, phase_at)?
+        {
+            return Ok(denied);
+        }
         let transmission_started_at = clock();
         self.repository
             .begin_provider_transmission(&attempt.provider_attempt_id, &transmission_started_at)?;
@@ -507,6 +535,11 @@ impl ExecutionWorkflow<'_> {
                 return Ok(ProviderPhaseOutcome::Complete(held.into()));
             }
         };
+        if let Some(denied) =
+            self.refuse_provider_access(&execution, ProviderAccess::Poll, phase_at)?
+        {
+            return Ok(denied);
+        }
         let provider_result =
             self.provider
                 .poll_existing(&execution, &attempt.provider_attempt_id, &operation);
@@ -517,6 +550,28 @@ impl ExecutionWorkflow<'_> {
             provider_result,
             &clock(),
         )
+    }
+
+    fn refuse_provider_access(
+        &self,
+        e: &Execution,
+        access: ProviderAccess,
+        now: &str,
+    ) -> Result<Option<ProviderPhaseOutcome>, WorkflowError> {
+        if let Err(error) = self.hubu.verify_provider_access(e, access) {
+            let code = activity_error_code(error);
+            let held = self.transition(
+                e,
+                "reconciliation_required",
+                Some(&code),
+                now,
+                Some("ambiguous"),
+                None,
+                None,
+            )?;
+            return Ok(Some(ProviderPhaseOutcome::Complete(held.into())));
+        }
+        Ok(None)
     }
 
     fn completed_provider_phase(
@@ -1265,6 +1320,15 @@ impl ExecutionWorkflow<'_> {
         artifact: Option<&str>,
         settlement: Option<&str>,
     ) -> Result<Execution, WorkflowError> {
+        let refusal = outcome.filter(|code| {
+            matches!(
+                *code,
+                "authorization_signature_invalid"
+                    | "authorization_expired"
+                    | "authorization_mismatch"
+                    | "authorization_replayed"
+            )
+        });
         let updated = self.repository.update_execution(
             &e.execution_id,
             e.version,
@@ -1276,13 +1340,22 @@ impl ExecutionWorkflow<'_> {
                 failure_code: outcome
                     .filter(|_| matches!(status, "failed" | "reconciliation_required"))
                     .map(str::to_owned),
-                failure_message_redacted: None,
+                failure_message_redacted: refusal.map(|_| {
+                    "Report this refusal to the owner. Do not retry another way.".to_owned()
+                }),
                 provider_outcome: provider.map(typed_outcome),
                 artifact_outcome: artifact.map(typed_outcome),
                 settlement_outcome: settlement.map(typed_outcome),
             },
             now,
         )?;
+        if let Some(code) = refusal {
+            // Fixed allowlist above. Never emit the response body or grant.
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"gongbu_governance_refusal","error_code":code})
+            );
+        }
         if status == "reconciliation_required" {
             self.repository
                 .record_reconciliation(&updated, e.status.as_str(), outcome, now)?;

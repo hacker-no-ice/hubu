@@ -63,10 +63,9 @@ The governance wrapper derives its binary directory from Cargo metadata, so it
 also supports a custom `CARGO_TARGET_DIR`. Older integration wrappers assume
 `target/debug`; when using a custom target, invoke their equivalent Cargo/Python
 commands with that target's explicit binary paths. The Temporal check requires
-`temporal` on `PATH`, and Gongbu builds require `protoc`. The default governance
-check requires v4.5; `--expected-contract v4.4` is explicitly provisional, not the
-integrated qualification result above. Conformance separately retains the
-legacy v4.4 compatibility corpus.
+`temporal` on `PATH`, and Gongbu builds require `protoc`. The current governance
+runner requires v5. The historical results above describe the earlier
+contract. Current executor conformance also requires OpenSSL 3.
 
 The governance runner emits a JSON report and `--keep-state` preserves its
 fresh diagnostic directory. A test-only SQLite trigger delays reconciliation

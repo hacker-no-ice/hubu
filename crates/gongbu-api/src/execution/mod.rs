@@ -685,6 +685,42 @@ impl Repository {
         }
         query_id(&c, id)
     }
+    pub(crate) fn accept_grant(
+        &self,
+        e: &Execution,
+        signed: &stack_bootstrap::grant::SignedGrant,
+    ) -> Result<bool> {
+        let body = serde_json::to_string(signed).map_err(|_| Error::Invalid("signed grant"))?;
+        let changed = self.0.lock().unwrap().execute(
+            "INSERT INTO hubu_claim_grants(spend_auth_token_id,execution_id,signed_json)
+             VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
+            params![e.hubu_token_reference.as_str(), e.execution_id, body],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub(crate) fn read_grant(&self, e: &Execution) -> Result<stack_bootstrap::grant::SignedGrant> {
+        let body:String=self.0.lock().unwrap().query_row(
+            "SELECT signed_json FROM hubu_claim_grants WHERE spend_auth_token_id=?1 AND execution_id=?2",
+            params![e.hubu_token_reference.as_str(),e.execution_id],|row|row.get(0))?;
+        serde_json::from_str(&body).map_err(|_| Error::Invalid("signed grant"))
+    }
+
+    pub(crate) fn check_single_use(
+        &self,
+        e: &Execution,
+        access: crate::workflow::ProviderAccess,
+    ) -> Result<bool> {
+        let connection = self.0.lock().unwrap();
+        let identity = params![e.hubu_token_reference.as_str(), e.execution_id];
+        match access {
+            crate::workflow::ProviderAccess::Submit => Ok(connection.execute(
+                "UPDATE hubu_claim_grants SET submitted=1 WHERE spend_auth_token_id=?1 AND execution_id=?2 AND submitted=0", identity)? == 1),
+            crate::workflow::ProviderAccess::Poll => Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hubu_claim_grants WHERE spend_auth_token_id=?1 AND execution_id=?2 AND submitted=1)", identity, |r|r.get(0))?),
+        }
+    }
+
     pub fn set_claim(
         &self,
         id: &str,

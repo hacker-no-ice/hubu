@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+mod grants;
 mod transport;
 
 use self::transport as simple_http;
@@ -17,7 +18,7 @@ const CREDENTIAL_CHECK_PATH: &str =
 pub struct HubuClient {
     base_url: String,
     executor_token: Option<ExecutorToken>,
-    pub grant_verifier: Option<([u8; 16], [u8; 32])>,
+    grant_verifier: Option<([u8; 16], [u8; 32])>,
 }
 
 #[derive(Clone)]
@@ -251,15 +252,19 @@ impl HubuActivities for ProductionHubuActivities {
     }
 
     fn claim(&self, execution: &Execution) -> Result<String, ActivityError> {
-        self.client
-            .claim(&ExecutorSpendClaimRequest {
-                spend: self.spend(execution),
-            })
-            .map(|claim| claim.claim_id)
-            .map_err(map_activity_error)
+        self.signed_claim(execution)
+    }
+
+    fn verify_provider_access(
+        &self,
+        execution: &Execution,
+        access: crate::workflow::ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        self.verified_claim(execution, Some(access))
     }
 
     fn validate_claim(&self, execution: &Execution) -> Result<(), ActivityError> {
+        self.verified_claim(execution, None)?;
         let claim_id = execution
             .hubu_claim_id
             .as_deref()
@@ -268,7 +273,9 @@ impl HubuActivities for ProductionHubuActivities {
             .client
             .inspect_claim(claim_id)
             .map_err(map_activity_error)?;
-        if matches!(claim.status.as_str(), "claimed" | "active")
+        if claim.claim_id == claim_id
+            && !claim.reconciliation_required
+            && matches!(claim.status.as_str(), "claimed" | "active")
             && claim.spend.spend_auth_token_id == execution.hubu_token_reference.as_str()
             && claim.spend.account_id == execution.account_id
         {
@@ -427,10 +434,10 @@ mod rejection_tests {
     #[test]
     fn hubu_conformance_retry_decisions_map_to_gongbu_activity_classes() {
         let corpus: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../fixtures/hubu-executor-conformance-v4.5.json"
+            "../../../../fixtures/hubu-executor-conformance-v5.json"
         ))
         .expect("parse Hubu executor conformance corpus");
-        assert_eq!(corpus["protocol_version"], "hubu-spend-executor-v4.5");
+        assert_eq!(corpus["protocol_version"], "hubu-spend-executor-v5");
         let decisions = corpus["retry_decisions"]
             .as_object()
             .expect("retry decision table");
@@ -495,7 +502,7 @@ fn trim_trailing_slash(mut value: String) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutorSpendRequest {
-    /// Always `hubu-spend-executor-v4.5`: the request carries the exact
+    /// Always `hubu-spend-executor-v5`: the request carries the exact
     /// authorization in micro-units.
     pub contract_version: String,
     pub spend_auth_token_id: String,
@@ -519,9 +526,11 @@ pub struct ExecutorSpendResolveRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-/// v4.4 claim: the authorization token plus Gongbu's account, amount and
+/// v5 claim: the authorization token plus Gongbu's account, amount and
 /// scope assertions. Hubu derives the operation key from the stored decision.
 pub struct ExecutorSpendClaimRequest {
+    pub target: String,
+    pub cost_hash: String,
     #[serde(flatten)]
     pub spend: ExecutorSpendRequest,
 }
@@ -533,7 +542,7 @@ pub struct ExecutorSpendResponse {
     pub decision_id: String,
     pub account_id: String,
     pub agent_id: String,
-    /// The exact authorization from a `hubu-spend-executor-v4.5` Hubu; older
+    /// The exact authorization from a `hubu-spend-executor-v5` Hubu; older
     /// Hubu releases send only `amount_cents`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<ExactAmount>,
@@ -571,7 +580,7 @@ impl ExactAmount {
 }
 
 impl ExecutorSpendResponse {
-    /// The exact authorization in micro-units. Gongbu requires a v4.5 Hubu,
+    /// The exact authorization in micro-units. Gongbu requires a v5 Hubu,
     /// which always reports it; an authorization without one, at another
     /// scale, in another currency, or inconsistent with its own cent
     /// projection is refused.
@@ -593,6 +602,8 @@ impl ExecutorSpendResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutorSpendClaimResponse {
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<stack_bootstrap::grant::SignedGrant>,
     pub claim_id: String,
     pub lease_profile: String,
     pub status: String,
@@ -646,7 +657,7 @@ pub struct BudgetHold {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use serde_json::json;
     use std::{
         io::{Read, Write},
@@ -915,8 +926,10 @@ mod tests {
 
     fn claim_request() -> ExecutorSpendClaimRequest {
         ExecutorSpendClaimRequest {
+            target: "fixture".into(),
+            cost_hash: "a".repeat(64),
             spend: ExecutorSpendRequest {
-                contract_version: "hubu-spend-executor-v4.5".to_string(),
+                contract_version: "hubu-spend-executor-v5".to_string(),
                 spend_auth_token_id: "token-1".to_string(),
                 agent_id: Some("agt_example".to_string()),
                 account_id: None,
@@ -1004,6 +1017,144 @@ mod tests {
         assert_eq!(seen[0].1["account_id"], "account-1");
         assert_eq!(seen[1].1, seen[0].1, "claim replay is identical");
         assert_eq!(seen[2].1, json!({"claim_id": "claim-1"}));
+    }
+
+    /// Use the production HTTP client, claim verifier and workflow against a
+    /// scripted Hubu endpoint and a counted FLUX transport and secret provider.
+    pub(crate) fn exercise_signed_claim_refusals(
+        repository: &crate::execution::Repository,
+        create: impl Fn(&str) -> Execution,
+        provider: &dyn crate::workflow::ProviderActivities,
+        artifacts: &dyn crate::workflow::ArtifactActivities,
+    ) {
+        use crate::workflow::{ExecutionWorkflow, ProviderAccess};
+        use stack_bootstrap::grant::{self, Grant};
+        for (case, expected) in [
+            ("forged", "authorization_signature_invalid"),
+            ("prior_run", "authorization_signature_invalid"),
+            ("unsigned", "authorization_signature_invalid"),
+            ("tampered", "authorization_signature_invalid"),
+            ("expired", "authorization_expired"),
+            ("token", "authorization_mismatch"),
+            ("account", "authorization_mismatch"),
+            ("agent", "authorization_mismatch"),
+            ("claim", "authorization_mismatch"),
+            ("operation", "authorization_mismatch"),
+            ("target", "authorization_mismatch"),
+            ("amount", "authorization_mismatch"),
+            ("currency", "authorization_mismatch"),
+            ("scope", "authorization_mismatch"),
+            ("replay", "authorization_replayed"),
+            ("recovered", "authorization_signature_invalid"),
+        ] {
+            let e = create(case);
+            let (hubu, gongbu) = stack_bootstrap::generate().unwrap();
+            let (other, rotated) = stack_bootstrap::generate().unwrap();
+            let amount = ExactAmount::from_units(e.authorized_units, "usd");
+            let expiry = chrono::Utc::now()
+                + chrono::Duration::minutes(if case == "expired" { -1 } else { 10 });
+            let mut grant = Grant {
+                grant_version: String::new(),
+                stack_run_id: String::new(),
+                nonce: String::new(),
+                spend_auth_token_id: e.hubu_authorization_id.clone(),
+                claim_id: "claim".into(),
+                account_id: e.account_id.clone(),
+                agent_id: "agent".into(),
+                operation_key: e.operation_key.clone(),
+                target: e.target.clone(),
+                max_amount: grant::Amount {
+                    units: amount.units.clone(),
+                    currency: amount.currency.clone(),
+                    scale: 6,
+                },
+                scope_hash: grant::scope_hash(&e.execution_scope, &grants::cost_hash(&e)),
+                expires_at: expiry.to_rfc3339(),
+            };
+            match case {
+                "token" => grant.spend_auth_token_id.push('x'),
+                "claim" => grant.claim_id.push('x'),
+                "account" => grant.account_id.push('x'),
+                "agent" => grant.agent_id.push('x'),
+                "operation" => grant.operation_key.push('x'),
+                "target" => grant.target.push('x'),
+                "amount" => grant.max_amount.units = "1".into(),
+                "currency" => grant.max_amount.currency = "usdc".into(),
+                "scope" => grant.scope_hash = "b".repeat(64),
+                _ => {}
+            }
+            let mut signed = if case == "forged" { &other } else { &hubu }
+                .sign_grant(grant)
+                .unwrap();
+            if case == "tampered" {
+                signed.grant.target.push('x');
+            }
+            if case == "replay" {
+                assert!(repository.accept_grant(&e, &signed).unwrap());
+            }
+            let now = chrono::Utc::now().to_rfc3339();
+            let spend = json!({
+                "reason":"conformance","spend_auth_token_id":e.hubu_authorization_id,"decision_id":format!("qualification-{case}"),
+                "account_id":e.account_id,"agent_id":"agent","amount":amount,"currency":"usd",
+                "execution_scope":e.execution_scope,"lease_profile":"default","status":"claimed","expires_at":expiry,
+                "budget_hold":{"hold_id":"hold","budget_id":"budget","status":"claimed","amount":amount,
+                    "consumed_amount":amount,"remaining_amount":amount,"frozen_amount":amount}
+            });
+            let mut response = json!({"claim_id":"claim","spend":spend,"lease_profile":"default","status":"claimed",
+                "claimed_at":now,"claim_expires_at":expiry,"reconciliation_required":false});
+            if case != "unsigned" {
+                response["grant"] = json!(signed.grant);
+                response["signature"] = json!(signed.signature);
+            }
+            let mut responses = vec![Some(spend), Some(response.clone())];
+            if case == "recovered" {
+                responses.push(Some(response));
+            }
+            let (client, _) = fake_hubu(responses);
+            let bridge =
+                ProductionHubuActivities::new(client.with_bootstrap(gongbu), repository.clone());
+            let new_run = ProductionHubuActivities::new(
+                bridge.client.clone().with_bootstrap(rotated),
+                repository.clone(),
+            );
+            let workflow = ExecutionWorkflow {
+                repository,
+                hubu: if case == "prior_run" {
+                    &new_run
+                } else {
+                    &bridge
+                },
+                provider,
+                artifacts,
+            };
+            let id = &e.execution_id;
+            let done = if case == "recovered" {
+                workflow.preflight_phase(id, &now).unwrap();
+                workflow.claim_phase(id, &now).unwrap();
+                let active = workflow.validate_claim_phase(id, &now).unwrap();
+                assert_eq!(active.status, "executing");
+                let mut changed = active.clone();
+                changed.normalized_input["image_count"] = json!(2);
+                assert_eq!(
+                    bridge.verify_provider_access(&changed, ProviderAccess::Submit),
+                    Err(ActivityError::Proven("authorization_mismatch".into()))
+                );
+                assert_eq!(
+                    new_run.verify_provider_access(&active, ProviderAccess::Poll),
+                    Err(ActivityError::Proven(expected.into()))
+                );
+                ExecutionWorkflow {
+                    hubu: &new_run,
+                    ..workflow
+                }
+                .run(id, &now)
+                .unwrap()
+            } else {
+                workflow.run(id, &now).unwrap()
+            };
+            assert_eq!(done.failure_code.as_deref(), Some(expected), "{case}");
+            assert!(done.failure_message_redacted.unwrap().contains("owner"));
+        }
     }
 
     fn fake_hubu(

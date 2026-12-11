@@ -89,7 +89,7 @@ Contract: hubu-spend-executor-v4.5
 The build uses the release's `Cargo.lock` with `--locked`, its pinned toolchain,
 `--release`, and explicit version/source stamps. Both binaries must report the
 expected version and source commit, and an executor contract the kits support
-(currently `hubu-spend-executor-v4.5`). Absolute binary paths prevent a
+(`hubu-spend-executor-v5` for signed grants, or `hubu-spend-executor-v4.5` for historical builds). Absolute binary paths prevent a
 normal installed Hubu from being selected accidentally. The scripts do not
 switch your checkout, overwrite installed binaries, attach to your active
 profile, or change Codex configuration.

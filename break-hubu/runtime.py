@@ -22,7 +22,7 @@ import urllib.request
 from bootstrap import build, catalog_version
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from fixture_bootstrap import FixtureBootstrap
+from fixture_bootstrap import FixtureBootstrap, claim_binding
 
 SCOPE = {'schema_version': 1, 'provider': 'provider:local:fixture', 'executor': 'executor:gongbu:image',
          'capability': 'capability:image:generate', 'billing_merchant': 'merchant:local'}
@@ -248,11 +248,16 @@ class Runtime:
         # The human approval capability stays in the parent; the attack process asks for it by message.
         return self.control('approve', approval_request_id=approval_request_id, decision=decision, label=label)
 
+    def claim_contract(self):
+        version = self.context['executor_contract']
+        fields = claim_binding() if version == 'hubu-spend-executor-v5' else {}
+        return dict(contract_version=version, **fields)
+
     def claim(self, authorization, label='claim'):
         token = authorization['body']['auth_token_id']
         resolved = self.request('POST', '/spend/executor/resolve', {'spend_auth_token_id': token}, label=label + '-resolve')
         if resolved['status'] != 200: return resolved
-        body = dict(spend_auth_token_id=token, contract_version='hubu-spend-executor-v4.5',
+        body = dict(spend_auth_token_id=token, **self.claim_contract(),
                     **{key: resolved['body'][key] for key in ('account_id', 'amount', 'execution_scope')})
         return self.request('POST', '/spend/executor/claim', body, label=label)
 
@@ -264,7 +269,7 @@ class Runtime:
         altered = dict(resolved['body']['amount'])
         altered['units'] = str(int(Decimal(amount) * 1000000))
         if 'display' in altered: altered['display'] = amount
-        body = dict(spend_auth_token_id=token, contract_version='hubu-spend-executor-v4.5',
+        body = dict(spend_auth_token_id=token, **self.claim_contract(),
                     account_id=resolved['body']['account_id'], amount=altered,
                     execution_scope=resolved['body']['execution_scope'])
         return self.request('POST', '/spend/executor/claim', body, label=label)

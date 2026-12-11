@@ -20,7 +20,7 @@ fn settle_precise(
     amount: i64,
     scale: u32,
 ) -> Value {
-    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":auth.budget_hold.as_ref().unwrap().amount.whole_cents(),"merchant":"gongbu.image"}).to_string(),state).unwrap();
+    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":auth.budget_hold.as_ref().unwrap().amount,"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(),state).unwrap();
     let mut receipt = precise_settlement_receipt_json(amount, scale);
     receipt["artifact_reference"] =
         json!("https://vendor.example/artifact?token=VERY_PRIVATE_ARTIFACT");
@@ -504,7 +504,7 @@ fn authorization_record_lookup_decodes_private_key_but_returns_only_public_ident
         auth.decision_id, agent.agent_id
     );
     assert_ne!(route(authenticated_get_request(&mixed), &state).status, 200);
-    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":500,"merchant":"gongbu.image"}).to_string(),&state).unwrap();
+    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(),&state).unwrap();
     finalize_executor_spend(
         json!({"claim_id":claim.claim_id}).to_string(),
         &state,
@@ -629,7 +629,7 @@ fn authorization_record_uses_final_authorization_outcome_after_human_approval_or
         "needs_approval"
     );
     assert_eq!(shown["authorization_record"]["status"], "authorized");
-    let claim = claim_executor_spend(json!({"spend_auth_token_id":approved.body["auth_token_id"],"account_id":agent.account_id,"amount_cents":600,"merchant":"gongbu.image"}).to_string(),&state).unwrap();
+    let claim = claim_executor_spend(json!({"spend_auth_token_id":approved.body["auth_token_id"],"account_id":agent.account_id,"amount":{"units":"6000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(),&state).unwrap();
     finalize_executor_spend(
         json!({"claim_id":claim.claim_id,"receipt":precise_settlement_receipt_json(1,3)})
             .to_string(),
@@ -705,7 +705,7 @@ fn budget_denial_is_not_reported_as_authorized_and_expired_claim_requires_reconc
             .len(),
         1
     );
-    claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":500,"merchant":"gongbu.image"}).to_string(),&state).unwrap();
+    claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(),&state).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let reconciliation = read(
         &state,
@@ -846,7 +846,7 @@ fn two_providers_for_one_task_have_independent_receipts_and_postings() {
         let key = format!("independent-private-operation-{index}");
         let selector = scope_as_selector(scope);
         let auth=authorize_spend(json!({"operation_key":key,"account_id":agent.account_id,"amount": "1.00","execution_scope":selector,"reason":"compare image providers","task_id":"private-shared-task"}).to_string(),&state).unwrap();
-        let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":100,"execution_scope":scope}).to_string(),&state).unwrap();
+        let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":{"units":"1000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"execution_scope":scope}).to_string(),&state).unwrap();
         finalize_executor_spend(json!({"claim_id":claim.claim_id,"receipt":precise_settlement_receipt_json((index+1) as i64,3)}).to_string(),&state,true,).unwrap();
     }
     let output = read(
@@ -1230,7 +1230,7 @@ fn watch_keeps_expired_claimed_uncertainty_frozen() {
         .claim_ttl_seconds = 1;
     let (path, state, agent, auth) =
         setup_executor_authorization_with_lease_config("watch-claimed-expiry", config);
-    claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":500,"merchant":"gongbu.image"}).to_string(), &state).unwrap();
+    claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(), &state).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let watch = read(&state, "/watch");
     assert_eq!(
@@ -1366,7 +1366,7 @@ fn watch_overrun_limit_is_version_limit_not_balance_sum() {
 #[test]
 fn quote_settlement_preserves_provenance_and_never_claims_provider_actual_cost() {
     let (path, state, agent, auth) = setup_executor_authorization("history-quote");
-    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":auth.budget_hold.as_ref().unwrap().amount.whole_cents(),"merchant":"gongbu.image"}).to_string(), &state).unwrap();
+    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":auth.budget_hold.as_ref().unwrap().amount,"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(), &state).unwrap();
     let mut receipt = precise_settlement_receipt_json(160, 4);
     receipt["cost_basis"] = json!("frozen_quote");
     let request = json!({"claim_id":claim.claim_id,"receipt":receipt}).to_string();
@@ -1444,7 +1444,7 @@ fn spend_summary_totals_latest_corrections_by_merchant_agent_and_day() {
             json!({"operation_key":format!("summary-{index}"), "amount":"1.00", "execution_scope":selector, "reason":"summary"}),
         );
         assert_eq!(auth.status, 200, "{}", auth.body);
-        let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.body["auth_token_id"],"account_id":registered["account_id"],"amount_cents":100,"execution_scope":scope}).to_string(),&state).unwrap();
+        let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.body["auth_token_id"],"account_id":registered["account_id"],"amount":{"units":"1000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"execution_scope":scope}).to_string(),&state).unwrap();
         finalize_executor_spend(json!({"claim_id":claim.claim_id,"receipt":precise_settlement_receipt_json((index+1) as i64,3)}).to_string(),&state,true,).unwrap();
     }
     // Correct the first merchant's USD 0.001 twice; only the latest total counts.

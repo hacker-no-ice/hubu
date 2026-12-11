@@ -566,6 +566,15 @@ impl ProviderAdapter for AdmissionAdapter {
 struct ScenarioHubu;
 
 impl HubuActivities for ScenarioHubu {
+    fn verify_provider_access(
+        &self,
+        _: &Execution,
+        _: gongbu_api::workflow::ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        // This fixture can only reach an in-process, non-billable provider.
+        Ok(())
+    }
+
     fn preflight(&self, execution: &Execution) -> Result<(), ActivityError> {
         // The scenario follows the consumed authorization continuation. Gongbu's
         // operation identity derives from the decision ID and remains opaque.

@@ -19,7 +19,7 @@ REPOSITORY = 'https://github.com/hacker-no-ice/hubu.git'
 RELEASES_API = 'https://api.github.com/repos/hacker-no-ice/hubu/releases/tags/'
 # Executor contracts these kits' requests are written against. A release that
 # reports another contract is not silently exercised with mismatched requests.
-SUPPORTED_CONTRACTS = frozenset({'hubu-spend-executor-v4.5'})
+SUPPORTED_CONTRACTS = frozenset({'hubu-spend-executor-v4.5', 'hubu-spend-executor-v5'})
 STABLE_TAG = re.compile(r'v\d+\.\d+\.\d+')
 SOURCE_COMMIT = re.compile(r'Source commit: `([0-9a-f]{40})`')
 FULL_COMMIT = re.compile(r'[0-9a-f]{40}')

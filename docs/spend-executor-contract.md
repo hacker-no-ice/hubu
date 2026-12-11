@@ -1,7 +1,7 @@
 # Spend Executor Contract
 
-> This v4 contract maps one authorization to one potentially billable executor
-> call. Multi-call tasks use multiple independent v4 operations.
+> This v5 contract maps one authorization to one potentially billable executor
+> call. Multi-call tasks use multiple independent v5 operations.
 
 Only the launcher-managed Gongbu receives an executor credential. Hubu
 controls spend and Gongbu performs the work. Start both with `hubu stack start`.
@@ -14,7 +14,7 @@ settlement auditability.
 
 ## Protocol Version
 
-The current version is `hubu-spend-executor-v4.5`. Agents and executors can
+The current version is `hubu-spend-executor-v5`. Agents and executors can
 discover its machine-readable guidance from either public route:
 
 ```http
@@ -22,11 +22,12 @@ GET /spend/executor/guidance
 GET /.well-known/hubu-spend-executor.json
 ```
 
-V4.5 moves executor amounts from whole cents to exact amounts with an explicit
-scale; see [v4.5 exact amounts](#v45-exact-amounts). Hubu keeps accepting v4.4
-executor requests during the transition, and the guidance lists both in
-`supported_protocol_versions`. Every binary in the installation still reports
-and requires the same contract version.
+V5 requires a signed claim grant before provider access. It retains
+[exact amounts](#v45-exact-amounts) and the existing settlement and release
+bodies. Both discovery routes list v5 alone in `supported_protocol_versions`.
+Hubu rejects v4.5, v4.4 and unversioned validate or claim requests with
+HTTP 400 and names the required version. Upgrade the paired services together.
+Resolution remains a read-only token lookup.
 
 V4.4 identifies executor claims by the `spend_auth_token_id` and finalization
 by the `claim_id` Hubu issued; see
@@ -77,22 +78,21 @@ and `GET /spend/claims/reconciliation`. Human finalization requires the
 owner credential and confirmation. The MCP caller file cannot authorize
 any executor operation.
 
-Executors can check their lifecycle handling against the black-box
-[executor conformance suite](executor-conformance.md), which replays a
-versioned v4.5 fixture corpus, and the legacy v4.4 corpus, against a real
-`hubu-server`.
+The [executor conformance suite](executor-conformance.md) exercises the
+versioned v5 fixture corpus against a real `hubu-server` and checks Gongbu's
+refusals against a counted mock transport.
 
 The unified MCP continuation binding remains independent of
 the v4.3 cost fields. It makes the existing `auth_token_id` /
 `spend_auth_token_id` the agent-visible continuation identifier for one private
 normalized operation. The private `operation_key` stays with the platform,
-the unified MCP router and Hubu. No executor ever receives it, Gongbu
-included: executor routes neither accept nor return it. Gongbu identifies an
+the unified MCP router and Hubu. No executor receives this private value.
+The signed grant uses a decision-derived identifier. Gongbu identifies an
 execution by Hubu's `decision_id` (one decision, one authorization, at most
 one provider call). That identity also seeds the vendor idempotency key.
-Gongbu claims and finalizes by the continuation token.
+Gongbu claims by the continuation token and finalizes by claim ID.
 
-V4 retains V3's immutable, platform-provided `operation_key` from authorization
+V5 retains V3's immutable, platform-provided `operation_key` from authorization
 through claim and finalization. Hubu stores authorization record state under
 `(agent_id, operation_key)`. Retrying with the same key and scope returns that
 same authorization record. Two agents owned by the same user may use the same operation
@@ -159,14 +159,14 @@ authorization's currency, `usd` or `usdc`. Budgets are per currency, so an
 authorization only ever reserves a budget in its own currency. See
 [Amounts in the Hubu HTTP API](api-amounts.md).
 
-A v4.5 executor names its contract and sends the exact authorized amount on
-`POST /spend/executor/validate` and `POST /spend/executor/claim`:
+A v5 executor names its contract and sends the exact authorized amount on
+`POST /spend/executor/validate` and `POST /spend/executor/claim`. The latter also requires `target` and `cost_hash` as shown in the claim example below.
 
 ```json
 {
   "spend_auth_token_id": "00000000-0000-4000-8000-000000000123",
   "account_id": "aga_example",
-  "contract_version": "hubu-spend-executor-v4.5",
+  "contract_version": "hubu-spend-executor-v5",
   "amount": {"units": "5000", "scale": 6, "currency": "usd"}
 }
 ```
@@ -181,15 +181,10 @@ A v4.5 executor names its contract and sends the exact authorized amount on
   spend` error, so the sub-cent authorization above cannot be claimed as
   `5001` units or as `usdc`.
 
-A request without `contract_version` is a v4.4 request. It sends
-`amount_cents`, the authorization rounded up to a whole cent, and Hubu checks
-that projection against the exact authorization. A v4.4 executor therefore
-keeps working against a v4.5 Hubu, but it cannot tell a 0.005 authorization
-from a 0.01 one. Gongbu speaks v4.5: it admits only an authorization equal to
-its exact price (or that price rounded up to a cent) and claims with the exact
-amount, so a provider can never charge more than a sub-cent reservation.
+Gongbu admits only an authorization equal to its exact price or that price
+rounded up to a cent. It claims with the exact authorized amount.
 
-Executor responses carry both forms for every contract version: `amount` is
+Executor responses carry both forms. `amount` is
 the exact money object `{units, scale, currency, display}` and `amount_cents`
 is the conservative cent projection. Settlement receipts already carry the
 exact provider cost with its own scale (see below).
@@ -204,7 +199,7 @@ or `agent_id` on executor routes, and it does not need to read them from
 
 | Route | Identity | Rejected |
 | --- | --- | --- |
-| `POST /spend/executor/claim` | `spend_auth_token_id`, plus the account, amount and scope assertions | `operation_key`, `agent_id` |
+| `POST /spend/executor/claim` | `spend_auth_token_id`, plus account, amount, scope, target and cost digest | `operation_key`, `agent_id` |
 | `POST /spend/executor/settle` | `claim_id`, plus `receipt` | `spend_auth_token_id`, `operation_key`, `agent_id` |
 | `POST /spend/executor/release` | `claim_id` | `spend_auth_token_id`, `operation_key`, `agent_id`, `receipt` |
 
@@ -231,27 +226,61 @@ Rules:
 - **Human reconciliation:** unchanged. It uses `claim_id`, `provider_reference`
   and `evidence` with the separate capability. Adding executor identity fields
   to that shape is rejected.
-- **Responses:** no `/spend/executor/*` response carries `operation_key`.
-  That covers resolve, validate, claim, settle, release, claim inspection and
-  the reconciliation queue. Executors receive the token, `claim_id`,
-  `decision_id` (the public authorization record ID) and the public `agent_id`/`account_id`.
-  Owners who hold the private key can still look an authorization record up through
-  `GET /spend/authorizations/show`.
+- **Responses** omit the private operation key. Only the grant contains a
+  field named `operation_key`, derived from the public decision ID.
 
-### Migrating a v4.3 executor
+## Signed claim grants
 
-1. Persist the `spend_auth_token_id` before claiming, as v4.3 already
-   requires.
-2. Stop sending `operation_key` on claim.
-3. Persist the `claim_id` from the claim response. If that response was lost,
-   replay the identical claim to recover it.
-4. Settle or release with `{"claim_id": …}` instead of `agent_id` +
-   `operation_key`.
+The [wire types](../crates/stack-bootstrap/src/grant.rs) define the v5
+claim response. Hubu signs only the `grant` object with the startup Ed25519
+private key. The sibling `signature` encodes the 64 signature bytes in
+lowercase hexadecimal. Canonical bytes are compact UTF-8 JSON with object
+keys sorted recursively in lexicographic order. No trailing newline,
+floating-point grant fields or optional display strings participate.
+
+| Grant field | Source and check |
+| --- | --- |
+| `grant_version`, `stack_run_id` | `hubu-claim-grant/v1` and this startup frame's 16-byte run ID in lowercase hex |
+| `spend_auth_token_id`, `claim_id` | The admitted authorization and Hubu's claim for it |
+| `account_id`, `agent_id` | Hubu's public IDs, checked against the admission snapshot |
+| `operation_key`, `target` | `hubu-decision:<decision_id>` and Gongbu's canonical workload/provider/adapter/model target |
+| `max_amount` | Exact authorized `units` string, `scale` 6 and lowercase `currency`. Gongbu enforces its frozen price within this ceiling. |
+| `scope_hash` | Lowercase SHA-256 hex of canonical JSON containing `execution_scope` and `cost_hash` |
+| `expires_at`, `nonce` | RFC 3339 deadline at the earlier of claim expiry and ten minutes from claim, plus 16 random bytes in lowercase hex |
+
+Hubu checks the account, amount and execution scope against the authorization.
+Gongbu supplies `target` and `cost_hash` with the claim. The latter is lowercase
+SHA-256 hex over [Gongbu's canonical execution inputs](../crates/gongbu-api/src/hubu/grants.rs).
+These include the execution ID, workload, provider, adapter, model, configuration
+version and digest, normalized input and schema version, and pricing snapshot and
+schema version. Hubu receives only the digest of these inputs.
+
+Gongbu checks the signature and stack run first, then expiry, then the signed
+fields against the admitted execution. Finally a unique token in
+`hubu_claim_grants` admits only one grant. The refusal codes in that order are
+`authorization_signature_invalid`, `authorization_expired`,
+`authorization_mismatch` and `authorization_replayed`. Report a refusal to the
+owner and do not retry another way. Gongbu reads no provider secret for
+that execution and makes no provider call on rejection.
+
+An identical active claim retry in the same run returns the original grant
+until its deadline. A different target or digest fails with HTTP 400 during
+that window. Hubu keeps this replay cache in memory only. Expired, terminal
+and previous-run claims can return claim state without a grant. A claim
+inspection never grants permission to spend. Unclaimed authorizations survive
+a restart until their original expiry and receive a grant under the new key
+on their first successful claim. Already submitted work can settle or release
+by claim ID using the current executor credential.
+
+Gongbu verifies the stored grant again before submission or a resumed poll.
+The token can enter submission once. Polling also requires a recorded
+submission and a checkpoint for the existing operation. An invalid grant at
+either boundary blocks provider traffic and sends the work to reconciliation.
 
 ## Multiple Invocations In One Agent Task
 
 The agent platform orchestrates tasks that need more than one model or provider
-invocation. It creates a separate v4 spend operation for every call that may
+invocation. It creates a separate v5 spend operation for every call that may
 produce a distinct vendor charge:
 
 ```text
@@ -269,11 +298,11 @@ a new operation key and requires a new authorization.
 
 The platform may retain a shared task identifier to correlate operations,
 artifacts, and presentation. Hubu does not treat that correlation identifier as
-a pooled allocation: v4 enforces each operation maximum and the authoritative
+a pooled allocation: v5 enforces each operation maximum and the authoritative
 agent budget, not a separate task-level aggregate ceiling.
 
 One authorization covering several charges under a shared maximum is outside
-v4 and requires a new protocol version.
+v5 and requires a new protocol version.
 
 Precise costs also remain operation-scoped. Two provider settlements keep two
 independent exact receipts, frozen pricing snapshots, ceiling conversions,
@@ -411,7 +440,7 @@ must also identify USD. A request must not
 supply both forms. New callers use `actual_vendor_cost`; v4.3 responses return
 the precise form and explicit budget accounting money objects. General cent
 response projections have been removed; only the executor authorization
-`amount_cents` assertion/projection remains until HUB-299.
+`amount_cents` projection remains.
 
 ## Lease Profiles
 
@@ -655,7 +684,9 @@ guidance.
    {
      "spend_auth_token_id": "00000000-0000-4000-8000-000000000123",
      "account_id": "aga_example",
-     "contract_version": "hubu-spend-executor-v4.5",
+     "contract_version": "hubu-spend-executor-v5",
+     "target": "image_generation/google/gemini_developer_image/gemini-image-v1",
+     "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333",
      "amount": {"units": "5000000", "scale": 6, "currency": "usd"},
      "execution_scope": {
        "schema_version": 1,
@@ -687,7 +718,7 @@ guidance.
    `claim_expires_at`. The claim may remain active after the original
    authorization expires.
 
-5. The executor performs work using its own credentials.
+5. Gongbu verifies the signed grant before obtaining the provider credential and performing work.
 
 6. After irreversible billable work succeeds, the executor settles:
 
@@ -765,6 +796,10 @@ guidance.
    the stored terminal state without returning the budget twice.
 
 ## Claim Response
+
+The common state below also appears on inspection. A new successful
+`POST /spend/executor/claim` adds the top-level `grant` and `signature`
+defined in [signed claim grants](#signed-claim-grants).
 
 ```json
 {
@@ -904,8 +939,7 @@ Failed validation rolls the rebuild back. Pre-µ profiles must first upgrade
 through v0.2.4 or v0.2.5; this release rejects them before writes.
 
 This removes the old cents-to-µ backfill chain from the steady-state code.
-Historical scale-2 provider evidence and ledger metadata are still readable,
-and request compatibility for executor v4.4 remains until HUB-299.
+Historical scale-2 provider evidence and ledger metadata remain readable.
 
 The migrations are idempotent: reopening an already upgraded database neither
 rewrites a precise receipt nor changes retry identity. Existing settlement IDs,

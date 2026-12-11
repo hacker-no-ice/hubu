@@ -833,6 +833,14 @@ impl FaultingProductionHubu {
 }
 
 impl HubuActivities for FaultingProductionHubu {
+    fn verify_provider_access(
+        &self,
+        execution: &Execution,
+        access: gongbu_api::workflow::ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        self.inner.verify_provider_access(execution, access)
+    }
+
     fn preflight(&self, execution: &Execution) -> Result<(), ActivityError> {
         self.inner.preflight(execution)
     }
@@ -1039,7 +1047,7 @@ impl TestWorkspace {
         // Share the executor-neutral conformance corpus's Hubu server profile
         // so Gongbu is qualified against the same lease configuration.
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../fixtures/hubu-executor-conformance-v4.5.json"
+            "../../../fixtures/hubu-executor-conformance-v5.json"
         ))
         .expect("parse Hubu executor conformance corpus");
         fs::write(
