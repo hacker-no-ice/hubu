@@ -48,7 +48,9 @@ jobs:
           # Read the blocklist from the base branch so a PR cannot loosen it
           # in the same change.
           git show "${BASE_SHA}:.github/auto-merge-blocklist" \
-            | sed -e 's/#.*//' -e 's/[[:space:]]*$//' | grep -v '^$' > /tmp/blocklist
+            | sed -e 's/#.*//' -e 's/[[:space:]]*$//' \
+            | { grep -v '^$' || true; } > /tmp/blocklist
+          # An empty blocklist is valid: grep exits 1 when nothing matches.
 
           # --no-renames lists both sides of a move, so moving a file out of a
           # blocked directory still reports the protected source path.
