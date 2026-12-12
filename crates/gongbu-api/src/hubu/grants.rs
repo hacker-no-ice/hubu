@@ -111,22 +111,23 @@ impl ProductionHubuActivities {
         Ok(claim.claim_id)
     }
 
-    pub(super) fn verified_claim(
-        &self,
-        e: &Execution,
-        phase: Option<ProviderAccess>,
-    ) -> Result<(), ActivityError> {
+    pub(super) fn verified_claim(&self, e: &Execution) -> Result<(), ActivityError> {
         let claim_id = e.hubu_claim_id.as_deref().ok_or_else(mismatch)?;
         let signed = self.repository.read_grant(e).map_err(|_| invalid())?;
-        self.verify_grant(e, claim_id, &signed)?;
-        if let Some(access) = phase {
-            if !self
-                .repository
-                .check_single_use(e, access)
-                .map_err(|_| invalid())?
-            {
-                return Err(replay());
-            }
+        self.verify_grant(e, claim_id, &signed)
+    }
+
+    pub(super) fn require_single_use(
+        &self,
+        e: &Execution,
+        access: ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        if !self
+            .repository
+            .check_single_use(e, access)
+            .map_err(|_| invalid())?
+        {
+            return Err(replay());
         }
         Ok(())
     }

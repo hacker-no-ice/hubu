@@ -1468,6 +1468,10 @@ pub enum ProviderTransportInteraction {
 }
 
 pub trait ProviderTransportObserver: Send + Sync {
+    /// Checked after input preparation, immediately before the single POST.
+    fn allow_submission(&self) -> bool {
+        true
+    }
     fn record(&self, interaction: ProviderTransportInteraction) -> bool;
 }
 
@@ -1823,8 +1827,8 @@ pub fn preflight_selected_secret(
         });
     }
     let secret =
-        resolve_selected(secret_provider, target).map_err(|_| ContractError::Provider {
-            code: "secret_unavailable".into(),
+        resolve_selected(secret_provider, target).map_err(|error| ContractError::Provider {
+            code: error.provider_code().into(),
         })?;
     Ok(secret)
 }
@@ -2383,7 +2387,7 @@ mod tests {
             .unwrap();
         let adapter = Adapter(AtomicUsize::new(0));
         assert!(
-            matches!(preflight_selected_secret(&adapter, &Secrets(false), target, &request()), Err(ContractError::Provider { code }) if code == "secret_unavailable")
+            matches!(preflight_selected_secret(&adapter, &Secrets(false), target, &request()), Err(ContractError::Provider { code }) if code == "provider_key_missing")
         );
         assert_eq!(adapter.0.load(Ordering::SeqCst), 0);
         let secret =

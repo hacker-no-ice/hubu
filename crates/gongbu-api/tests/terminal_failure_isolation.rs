@@ -359,7 +359,7 @@ async fn run() {
     assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         rejected.json::<Value>().await.unwrap()["error"]["code"],
-        "not_ready"
+        "hubu_unavailable"
     );
 
     dependencies_healthy.store(true, Ordering::SeqCst);

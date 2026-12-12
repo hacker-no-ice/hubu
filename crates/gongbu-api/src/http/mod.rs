@@ -282,6 +282,10 @@ impl ApiError {
             "execution is not ready for redaction attestation",
         )
     }
+    pub(crate) fn hubu_unavailable() -> Self {
+        crate::lifecycle::log_refusal("hubu_unavailable");
+        Self::new(503, "hubu_unavailable", crate::lifecycle::HUBU_UNAVAILABLE)
+    }
     fn not_ready() -> Self {
         Self::new(
             503,
@@ -292,7 +296,7 @@ impl ApiError {
     fn internal() -> Self {
         Self::new(500, "internal_error", "request could not be completed")
     }
-    fn response(&self, schema_version: u32) -> HttpResponse {
+    pub(crate) fn response(&self, schema_version: u32) -> HttpResponse {
         json_response(
             self.status,
             &ErrorResponse {
@@ -1424,7 +1428,20 @@ fn map_attestation_error(error: AttestationError) -> ApiError {
 }
 
 fn map_hubu_resolution(error: HttpClientError) -> ApiError {
+    if error.executor_credential_invalid() {
+        crate::lifecycle::log_refusal("executor_credential_invalid");
+        return ApiError::new(
+            503,
+            "executor_credential_invalid",
+            "Executor credential rejected. Report to the owner and do not retry another way.",
+        );
+    }
     match error {
+        HttpClientError::Io(_)
+        | HttpClientError::Status {
+            status: 408 | 500..=599,
+            ..
+        } => ApiError::hubu_unavailable(),
         HttpClientError::Status { status, .. } if (400..500).contains(&status) => {
             ApiError::validation()
         }
@@ -2610,6 +2627,31 @@ mod tests {
         request["execution_scope"] =
             serde_json::to_value(for_target("example", "fixture").unwrap()).unwrap();
         request
+    }
+
+    #[test]
+    fn admission_dependency_errors_are_safe_and_distinguishable() {
+        for (failure, expected) in [
+            (
+                HttpClientError::Io(std::io::ErrorKind::TimedOut.into()),
+                "hubu_unavailable",
+            ),
+            (
+                HttpClientError::Status {
+                    status: 401,
+                    body: json!({"error_code":"executor_credential_invalid","message":"private!"})
+                        .to_string(),
+                },
+                "executor_credential_invalid",
+            ),
+        ] {
+            let response = map_hubu_resolution(failure).response(SCHEMA_VERSION);
+            assert_eq!(response.status, 503);
+            let body = error(&response).error;
+            assert_eq!(body.code, expected);
+            assert!(body.message.contains("owner") && body.message.contains("do not retry"));
+            assert!(!body.message.contains("private!"));
+        }
     }
 
     #[test]

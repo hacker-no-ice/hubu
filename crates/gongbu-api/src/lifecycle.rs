@@ -161,6 +161,41 @@ struct PollingOriginRejectionEvent<'a> {
     url_fingerprint: &'a str,
 }
 
+pub(crate) const HUBU_UNAVAILABLE: &str =
+    "Hubu is unavailable. Report to the owner and do not retry another way.";
+
+/// Only these fixed codes may enter governance logs or receive refusal guidance.
+pub(crate) fn refusal_message(code: &str) -> Option<&'static str> {
+    match code {
+        "hubu_unavailable" => Some(HUBU_UNAVAILABLE),
+        "executor_credential_invalid"
+        | "authorization_signature_invalid"
+        | "authorization_expired"
+        | "authorization_mismatch"
+        | "authorization_replayed"
+        | "vault_locked"
+        | "provider_key_missing"
+        | "hubu_request_rejected"
+        | "hubu_claim_not_active"
+        | "hubu_transport_ambiguous" => {
+            Some("Report this refusal to the owner. Do not retry another way.")
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn log_refusal(code: &str) {
+    if refusal_message(code).is_some() {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{}",
+            serde_json::json!({
+                "event": "gongbu_governance_refusal", "error_code":code
+            })
+        );
+    }
+}
+
 /// Emit one stable JSON lifecycle event without request-scoped or secret data.
 pub fn log(reason: LifecycleReason) {
     let event = LifecycleEvent {

@@ -205,8 +205,11 @@ reschedules nonterminal executions at their stable workflow IDs and never
 creates a second provider or financial side effect merely to recover
 scheduling.
 
-New `POST /v2/executions` admission returns retryable `503 not_ready` while
-readiness is withdrawn. A Temporal scheduling failure that races with admission
+When Hubu becomes unavailable, new `POST /v2/executions` requests return
+`503 hubu_unavailable`. Report this to the owner and do not retry another way.
+See [refusal codes and recovery](../gongbu-execution.md#when-gongbu-refuses-provider-work).
+When only Temporal readiness is withdrawn, admission returns retryable
+`503 not_ready`. A Temporal scheduling failure that races with admission
 uses the same response after Gongbu has durably created the pending execution.
 Retry the identical request with the same spend-auth token: Gongbu reuses that
 pending execution locally and schedules its stable workflow ID instead of

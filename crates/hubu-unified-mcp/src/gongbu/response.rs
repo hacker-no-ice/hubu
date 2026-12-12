@@ -160,6 +160,19 @@ pub(super) fn api_error(
             ToolError::new("invalid_request", "request validation failed")
                 .with_diagnostic(diagnostic)
         }
+        (StatusCode::SERVICE_UNAVAILABLE, Some("hubu_unavailable"))
+            if context == ApiErrorContext::CreateExecutionV2 =>
+        {
+            ToolError::new("hubu_unavailable", super::HUBU_UNAVAILABLE)
+        }
+        (StatusCode::SERVICE_UNAVAILABLE, Some("executor_credential_invalid"))
+            if context == ApiErrorContext::CreateExecutionV2 =>
+        {
+            ToolError::new(
+                "executor_credential_invalid",
+                "Executor credential rejected. Report to the owner and do not retry another way.",
+            )
+        }
         (StatusCode::UNAUTHORIZED, _) => {
             ToolError::new("unauthorized", "Gongbu rejected operator authentication")
         }

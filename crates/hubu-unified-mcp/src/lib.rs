@@ -1701,7 +1701,9 @@ fn operation_status_result(status: &operation_registry::DurableOperationStatus) 
     );
     let authorization_expired =
         status.result_code.as_deref() == Some("authorization_expired_before_resume");
-    let guidance = if authorization_expired {
+    let guidance = if let Some(message) = gongbu::refusal_guidance(status.result_code.as_deref()) {
+        message
+    } else if authorization_expired {
         "The approved authorization expired before it could be resumed. This operation is terminal; create a new logical operation for the work."
     } else if denied {
         hubu::DENIED_OPERATION_GUIDANCE

@@ -194,6 +194,9 @@ impl<T: SyncTransport> AsyncPollEngine<T> {
         let (auth_name, auth_value) = self
             .auth(secret)
             .ok_or_else(|| pre_send("credential_invalid"))?;
+        if !observer.allow_submission() {
+            return Err(pre_send("provider_transport_evidence_unavailable"));
+        }
         let deadline = InvocationDeadline::from_timeout(Duration::from_millis(
             self.pack.transport().timeout_ms,
         ))
@@ -536,15 +539,15 @@ impl<T: SyncTransport> AsyncPollEngine<T> {
                 .remaining()
                 .map_err(|_| processing("timeout_unknown_outcome", &evidence))?;
             thread::sleep(interval.min(remaining));
-            let timeout = deadline
-                .remaining()
-                .map_err(|_| processing("timeout_unknown_outcome", &evidence))?;
             if !observer.record(ProviderTransportInteraction::Poll) {
                 return Err(processing(
                     "provider_transport_evidence_unavailable",
                     &evidence,
                 ));
             }
+            let timeout = deadline
+                .remaining()
+                .map_err(|_| processing("timeout_unknown_outcome", &evidence))?;
             let TransportResponse {
                 status,
                 headers,

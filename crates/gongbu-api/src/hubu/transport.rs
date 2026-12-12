@@ -1,14 +1,88 @@
 use std::{
     io::{Read, Write},
-    net::{Shutdown, TcpStream},
-    time::Duration,
+    net::{Shutdown, TcpStream, ToSocketAddrs},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+// Resolve is synchronous admission. Leave room for one transport retry
+// within the unified MCP's three-second call timeout.
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(1);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn remaining(deadline: Instant) -> std::io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+}
+
+fn connect(target: &HttpTarget, deadline: Instant) -> std::io::Result<TcpStream> {
+    let mut last_error = std::io::ErrorKind::AddrNotAvailable.into();
+    for addr in (target.host.as_str(), target.port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, remaining(deadline)?) {
+            Ok(stream) => {
+                // Set once before writing. On macOS a second setsockopt
+                // after the peer's FIN can reject a complete response.
+                stream.set_read_timeout(Some(std::time::Duration::from_millis(100)))?;
+                stream.set_write_timeout(Some(remaining(deadline)?))?;
+                return Ok(stream);
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+fn read_response<R: for<'de> Deserialize<'de>>(
+    mut stream: TcpStream,
+    deadline: Instant,
+) -> Result<R, HttpClientError> {
+    stream.flush()?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut raw = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        remaining(deadline)?;
+        let count = match stream.read(&mut chunk) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            result => result?,
+        };
+        remaining(deadline)?;
+        if count == 0 {
+            break;
+        }
+        if raw.len() + count > 1024 * 1024 {
+            return Err(HttpClientError::InvalidUrl {
+                url: "oversized HTTP response".into(),
+            });
+        }
+        raw.extend_from_slice(&chunk[..count]);
+    }
+    if raw.is_empty() {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    let raw = std::str::from_utf8(&raw).map_err(|_| HttpClientError::InvalidUrl {
+        url: "malformed HTTP response".into(),
+    })?;
+    let (status, body) = parse_response(raw)?;
+    if !(200..300).contains(&status) {
+        return Err(HttpClientError::Status {
+            status,
+            body: body.into(),
+        });
+    }
+    Ok(serde_json::from_str(body)?)
+}
 
 #[derive(Debug, Error)]
 pub enum HttpClientError {
@@ -22,6 +96,14 @@ pub enum HttpClientError {
     Json(#[from] serde_json::Error),
     #[error("server returned HTTP {status}: {body}")]
     Status { status: u16, body: String },
+}
+
+impl HttpClientError {
+    pub(crate) fn executor_credential_invalid(&self) -> bool {
+        matches!(self, Self::Status{status:401,body} if
+            serde_json::from_str::<serde_json::Value>(body)
+                .is_ok_and(|response| response["error_code"] == "executor_credential_invalid"))
+    }
 }
 
 pub fn post_json<T, R>(url: &str, body: &T) -> Result<R, HttpClientError>
@@ -44,9 +126,13 @@ where
     let target = HttpTarget::parse(url)?;
     let body = serde_json::to_string(body)?;
     let authorization = zeroize::Zeroizing::new(authorization_header(executor_token)?);
-    let mut stream = TcpStream::connect((target.host.as_str(), target.port))?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let deadline = Instant::now()
+        + if target.path.ends_with("/spend/executor/resolve") {
+            ADMISSION_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
+    let mut stream = connect(&target, deadline)?;
     write!(
         stream,
         "POST {} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -56,19 +142,7 @@ where
         body.len(),
         body
     )?;
-    stream.flush()?;
-    stream.shutdown(Shutdown::Write)?;
-
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw)?;
-    let (status, response_body) = parse_response(&raw)?;
-    if !(200..300).contains(&status) {
-        return Err(HttpClientError::Status {
-            status,
-            body: response_body.to_string(),
-        });
-    }
-    Ok(serde_json::from_str(response_body)?)
+    read_response(stream, deadline)
 }
 
 pub fn get_json<R>(url: &str) -> Result<R, HttpClientError>
@@ -87,9 +161,8 @@ where
 {
     let target = HttpTarget::parse(url)?;
     let authorization = zeroize::Zeroizing::new(authorization_header(executor_token)?);
-    let mut stream = TcpStream::connect((target.host.as_str(), target.port))?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut stream = connect(&target, deadline)?;
     write!(
         stream,
         "GET {} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
@@ -97,19 +170,7 @@ where
         target.host_header(),
         authorization.as_str(),
     )?;
-    stream.flush()?;
-    stream.shutdown(Shutdown::Write)?;
-
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw)?;
-    let (status, response_body) = parse_response(&raw)?;
-    if !(200..300).contains(&status) {
-        return Err(HttpClientError::Status {
-            status,
-            body: response_body.to_string(),
-        });
-    }
-    Ok(serde_json::from_str(response_body)?)
+    read_response(stream, deadline)
 }
 
 fn authorization_header(token: Option<&[u8]>) -> Result<String, HttpClientError> {
@@ -217,6 +278,23 @@ mod tests {
         let error =
             HttpTarget::parse("http://localhost@vendor.example/spend").expect_err("reject url");
         assert!(error.to_string().contains("invalid URL"));
+    }
+
+    #[test]
+    fn stalled_response_cannot_extend_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{")
+            .unwrap();
+        let result =
+            read_response::<serde_json::Value>(client, Instant::now() + Duration::from_millis(50));
+        assert!(
+            matches!(result, Err(HttpClientError::Io(e)) if e.kind()==std::io::ErrorKind::TimedOut)
+        );
     }
 
     #[test]

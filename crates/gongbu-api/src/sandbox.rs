@@ -1559,6 +1559,7 @@ impl ProviderWiring {
         &self,
         repository: Repository,
         secrets: Arc<dyn SecretProvider>,
+        hubu: Arc<dyn HubuActivities + Send + Sync>,
     ) -> Arc<dyn ProviderActivities + Send + Sync> {
         match self {
             Self::Mock(value) => value.clone(),
@@ -1566,7 +1567,12 @@ impl ProviderWiring {
                 catalog,
                 maximum_spend_minor,
             } => Arc::new(SpendCappedProvider {
-                delegate: GenericProviderActivities::new(repository, catalog.clone(), secrets),
+                delegate: GenericProviderActivities::new(
+                    repository,
+                    catalog.clone(),
+                    secrets,
+                    hubu,
+                ),
                 maximum_spend_minor: *maximum_spend_minor,
             }),
         }
@@ -2069,7 +2075,11 @@ mod tests {
             if provider == BoundaryMode::Real {
                 let error = wiring
                     .provider
-                    .activities(repository.clone(), Arc::new(UnavailableSecrets))
+                    .activities(
+                        repository.clone(),
+                        Arc::new(UnavailableSecrets),
+                        wiring.hubu.activities(),
+                    )
                     .preflight(&execution())
                     .unwrap_err();
                 assert_eq!(
