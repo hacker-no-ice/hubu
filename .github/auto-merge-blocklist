@@ -5,5 +5,10 @@
 # directory; any other line blocks that exact file. Blank lines and lines
 # starting with `#` are ignored.
 #
-# Empty since December 12, 2026: hacker-no-ice decided to run without a
-# blocklist for now. Add entries back here if a path needs owner review again.
+# Since December 12, 2026, hacker-no-ice blocks only the agent guardrails:
+# agents may change code, but not the rules and checks that govern them.
+# Add entries back here if another path needs owner review again.
+
+AGENTS.md
+.github/auto-merge-blocklist
+.github/workflows/merge-guard.yml
