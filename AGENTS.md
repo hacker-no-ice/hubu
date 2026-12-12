@@ -29,10 +29,12 @@ through the full PR lifecycle unless the user says otherwise:
 6. If P0/P1 findings remain after 2 rounds, or remediation requires an ambiguous
    product or design decision, stop and wait for human input.
 
-P2+ findings do not block handoff for human review unless they expose a
-correctness or safety issue that should reasonably be treated as P0/P1. Requests
-only to scope, investigate, review, plan, or discuss do not trigger this
-lifecycle.
+P2+ findings do not block handoff or merge unless the stricter maintenance
+rules below apply or the finding exposes a correctness or safety issue that
+should reasonably be treated as P0/P1.
+
+Requests only to scope, investigate, review, plan, or discuss do not trigger
+this lifecycle.
 
 ## Release specs
 
@@ -72,18 +74,27 @@ auto-merge blocklist. Follow any stricter eligibility criteria in the
 [Dependabot triage runbook](docs/operations/dependabot-triage.md) when running
 that workflow.
 
-Before enabling auto-merge for any maintenance PR, verify that Codex review
-completed on the current head, no review findings remain outstanding, and all
-applicable checks passed against current `main`. A newer head or stale checks
-require fresh verification.
+### Agent merge authority
 
-Handoff:
-- `auto`: once the requested review is done and required checks pass, enable
-  GitHub auto-merge (squash) on the PR. Do not merge it directly or bypass
-  checks; branch protection decides when it lands. Report that auto-merge is
-  enabled.
-- `manual`: leave the PR open and report that it is ready for human review and
-  merge. Do not merge unless the user explicitly asks.
+When the GitHub PR carries `merge:auto` and its linked Linear issue explicitly
+has `Merge → auto`, an agent may squash-merge the PR directly without separate
+user approval. Recheck both labels immediately before merging. A missing,
+unverifiable or conflicting decision does not authorize a direct merge.
+
+Before merging or enabling GitHub auto-merge, verify that Codex reviewed the
+current head, no P0/P1 findings remain and all required checks, including
+`Merge guard`, passed. For maintenance PRs, also verify that no review findings
+remain outstanding and all applicable checks passed against current `main`.
+Repeat verification if the head changes or checks become stale. Never bypass
+branch protection or required checks.
+
+- For a direct squash merge, specify the reviewed head SHA. Confirm the PR
+  merged on GitHub and report the merge commit.
+- For eligible maintenance PRs using the `merge:auto` default without an
+  explicit Linear decision, enable GitHub squash auto-merge only. Report
+  whether it was enabled or the PR merged.
+- Leave manual PRs and conflicting decisions for the owner. Do not merge a
+  manual PR unless the user explicitly asks.
 
 ### Auto-merge blocklist
 
