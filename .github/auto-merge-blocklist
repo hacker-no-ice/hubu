@@ -4,17 +4,6 @@
 # One entry per line. A line ending in `/` blocks everything under that
 # directory; any other line blocks that exact file. Blank lines and lines
 # starting with `#` are ignored.
-
-crates/hubu-core/
-crates/hubu-ledger/
-crates/hubu-wallet/
-crates/gongbu-api/
-contracts/
-policies/
-packs/
-.github/
-AGENTS.md
-Cargo.toml
-Cargo.lock
-rust-toolchain.toml
-deny.toml
+#
+# Empty since December 12, 2026: hacker-no-ice decided to run without a
+# blocklist for now. Add entries back here if a path needs owner review again.

@@ -99,7 +99,9 @@ branch protection or required checks.
 ### Auto-merge blocklist
 
 `.github/auto-merge-blocklist` lists the paths a `merge:auto` PR may not change.
-The `Merge guard` CI check enforces it, so agents do not judge this themselves:
+The `Merge guard` CI check enforces it, so agents do not judge this themselves.
+The list is empty for now by the owner's decision; the file and the check stay
+so entries can be added back:
 
 - Do not edit the blocklist or the `Merge guard` workflow.
 - Do not change the PR's merge label to get past a failing `Merge guard`.
