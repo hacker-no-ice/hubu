@@ -137,7 +137,7 @@ Choose `managed` for the standard local installation. Choose `external` only whe
 endpoint = "http://127.0.0.1:8787"
 ```
 
-Even external services are local in schema version 1. For managed Hubu, the host and port must match `hubu.listen`.
+Even external services are local in schema version 1. For managed Hubu, use the exact loopback IP and port in `hubu.listen`, such as `http://127.0.0.1:8787` or `http://[::1]:8787`. The launcher rejects `localhost` because it can resolve to a different listener on the same port.
 
 ### `hubu.listen`
 

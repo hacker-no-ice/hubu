@@ -2807,13 +2807,14 @@ fn validate_stack_mode(stack: &StackSource, providers: &ProvidersSource) -> Resu
 
 fn validate_topology(stack: &StackSource) -> Result<()> {
     let hubu = stack.hubu.as_ref().expect("checked");
-    validate_loopback_endpoint(hubu.endpoint.as_deref().expect("checked"), "hubu.endpoint")?;
     if hubu.ownership == Some(Ownership::Managed) {
         validate_endpoint_matches_listen(
             hubu.endpoint.as_deref().expect("checked"),
             hubu.listen.expect("checked"),
             "hubu",
         )?;
+    } else {
+        validate_loopback_endpoint(hubu.endpoint.as_deref().expect("checked"), "hubu.endpoint")?;
     }
     if let Some(gongbu) = stack.gongbu.as_ref() {
         validate_loopback_endpoint(
@@ -3245,6 +3246,12 @@ fn validate_loopback_endpoint(endpoint: &str, field: &str) -> Result<reqwest::Ur
 }
 
 fn validate_endpoint_matches_listen(endpoint: &str, listen: SocketAddr, name: &str) -> Result<()> {
+    if name == "hubu" {
+        if stack_bootstrap::executor_socket(endpoint) != Some(listen) {
+            bail!("stack.toml:hubu.endpoint must use a literal loopback http:// origin matching hubu.listen");
+        }
+        return Ok(());
+    }
     let url = validate_loopback_endpoint(endpoint, &format!("{name}.endpoint"))?;
     let host_matches = match url.host_str().expect("validated URL host") {
         host if host.eq_ignore_ascii_case("localhost") => {
@@ -4962,6 +4969,17 @@ ownership = "managed"
 
     #[test]
     fn managed_endpoint_must_match_the_listen_host() {
+        let v4 = "127.0.0.1:8787".parse().unwrap();
+        let v6 = "[::1]:8787".parse().unwrap();
+        for listen in [v4, v6] {
+            for endpoint in ["http://localhost:8787", "http://127.1:8787"] {
+                assert!(validate_endpoint_matches_listen(endpoint, listen, "hubu").is_err());
+            }
+            validate_endpoint_matches_listen(&format!("http://{listen}"), listen, "hubu").unwrap();
+        }
+        assert!(validate_endpoint_matches_listen("http://[::1]:8787", v4, "hubu").is_err());
+        assert!(validate_endpoint_matches_listen("http://127.0.0.1:8788", v4, "hubu").is_err());
+        validate_endpoint_matches_listen("http://localhost:8787", v4, "gongbu").unwrap();
         assert!(validate_endpoint_matches_listen(
             "http://127.0.0.1:8787",
             "127.0.0.2:8787".parse().unwrap(),

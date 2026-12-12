@@ -523,28 +523,9 @@ fn validate_file_path(path: &Path, name: &str) -> Result<(), ServerError> {
 }
 
 fn validate_hubu_endpoint(endpoint: &str, allowlisted: &[String]) -> Result<(), ServerError> {
-    let url = reqwest::Url::parse(endpoint).map_err(|_| invalid("invalid Hubu endpoint"))?;
-    if url.scheme() != "http"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
+    if stack_bootstrap::executor_socket(endpoint).is_none() || !allowlisted.is_empty() {
         return Err(invalid(
-            "Hubu endpoint must be an http:// origin without credentials or extra components",
-        ));
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| invalid("Hubu endpoint has no host"))?;
-    let loopback = host == "localhost"
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
-    if !loopback || !allowlisted.is_empty() {
-        return Err(invalid(
-            "the executor requires a loopback Hubu endpoint without external host overrides",
+            "the executor requires an http:// origin with a literal loopback IP and no external host overrides",
         ));
     }
     Ok(())
@@ -1730,6 +1711,18 @@ mod tests {
         assert!(value.validate().is_err());
         value.hubu.allowlisted_hosts.push("example.com".into());
         assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn executor_endpoint_rejects_names_before_credential_checks() {
+        for endpoint in ["http://localhost:8787", "http://127.1:8787"] {
+            assert!(validate_hubu_endpoint(endpoint, &[]).is_err());
+        }
+        for endpoint in ["http://127.0.0.1:8787", "http://[::1]:8787"] {
+            validate_hubu_endpoint(endpoint, &[]).unwrap();
+            assert!(validate_hubu_endpoint(endpoint, &["localhost".into()]).is_err());
+        }
+        validate_temporal_address("http://localhost:7233").unwrap();
     }
 
     #[test]

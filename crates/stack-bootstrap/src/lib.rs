@@ -24,6 +24,21 @@ pub struct Gongbu {
     pub verify_key: [u8; 32],
 }
 
+/// Only one literal loopback socket may receive the executor credential.
+/// Parse the raw authority before URL normalization or hostname resolution.
+pub fn executor_socket(endpoint: &str) -> Option<std::net::SocketAddr> {
+    let origin = endpoint.strip_prefix("http://")?;
+    let authority = origin.strip_suffix('/').unwrap_or(origin);
+    if authority.contains('%') {
+        return None; // No scoped IPv6 addresses or escaped hosts.
+    }
+    let address = authority
+        .parse::<std::net::SocketAddr>()
+        .or_else(|_| format!("{authority}:80").parse())
+        .ok()?;
+    address.ip().is_loopback().then_some(address)
+}
+
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -243,6 +258,33 @@ fn read_frame(mut reader: impl Read, role: u8) -> io::Result<([u8; 16], Secret, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executor_origin_identifies_one_literal_loopback_socket() {
+        for (origin, address) in [
+            ("http://127.0.0.1", "127.0.0.1:80"),
+            ("http://127.0.0.2:8787/", "127.0.0.2:8787"),
+            ("http://[::1]", "[::1]:80"),
+            ("http://[::1]:8787", "[::1]:8787"),
+        ] {
+            assert_eq!(executor_socket(origin), Some(address.parse().unwrap()));
+        }
+        for origin in [
+            "http://localhost:8787",
+            "http://LOCALHOST",
+            "http://127.1",
+            "http://2130706433",
+            "http://127.0.0.1.example",
+            "http://192.0.2.1",
+            "http://[::1%1]",
+            "http://user@127.0.0.1",
+            "http://127.0.0.1/path",
+            "http://127.0.0.1?query",
+            "https://127.0.0.1",
+        ] {
+            assert_eq!(executor_socket(origin), None, "{origin}");
+        }
+    }
 
     #[test]
     fn frames_are_exact_and_role_bound() {

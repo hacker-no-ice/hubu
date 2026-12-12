@@ -30,8 +30,10 @@ tokens and provider keys never belong in JSON. The launcher-internal
 private caller file. Gongbu receives the executor secret, stack run ID and
 Ed25519 verification key in memory. The old `hubu.credential_reference` field
 is retired. Missing, malformed or misdirected frames fail with
-`bootstrap_invalid` before the service becomes available. Gongbu accepts only a loopback Hubu endpoint
-and requires an empty `allowlisted_hosts` list. It checks protected access
+`bootstrap_invalid` before the service becomes available. Gongbu requires a literal loopback IP for the Hubu endpoint
+and an empty `allowlisted_hosts` list. Use the exact address and port that Hubu
+listens on, such as `http://127.0.0.1:8787` or `http://[::1]:8787`. Gongbu rejects
+`localhost` to keep the executor credential bound to one address. It checks protected access
 before resolving provider credentials.
 
 Use `providers: {"mode":"disabled"}` for dependency or configuration work that

@@ -1704,6 +1704,9 @@ pub(super) fn ensure_profile_stopped(profile: &Path) -> Result<()> {
 }
 
 fn managed_endpoint_accepts_connections(endpoint: &str) -> bool {
+    if let Some(address) = stack_bootstrap::executor_socket(endpoint) {
+        return TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok();
+    }
     let Ok(url) = reqwest::Url::parse(endpoint) else {
         return false;
     };
@@ -2230,6 +2233,19 @@ ownership = "managed"
                 .to_string()
                 .contains("missing value"));
         }
+    }
+
+    #[test]
+    fn activation_recognizes_the_literal_ipv6_listener() {
+        let Ok(listener) = TcpListener::bind("[::1]:0") else {
+            return; // IPv6 may be disabled on the test host.
+        };
+        let address = listener.local_addr().unwrap();
+        assert!(managed_endpoint_accepts_connections(&format!(
+            "http://{address}"
+        )));
+        let ambiguous = format!("http://localhost:{}", address.port());
+        assert!(stack_bootstrap::executor_socket(&ambiguous).is_none());
     }
 
     #[test]
