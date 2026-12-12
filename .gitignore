@@ -12,4 +12,6 @@ hubu.reconciliation-token
 /.config/
 /.rustc_info.json
 /debug/
-.claude/
+# Local Claude Code state stays private; shared project skills are tracked.
+.claude/*
+!.claude/skills/
