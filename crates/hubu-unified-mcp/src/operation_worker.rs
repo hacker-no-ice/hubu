@@ -81,7 +81,8 @@ impl Server {
                         registry.fail_durable_lifecycle(
                             &operation,
                             &lifecycle,
-                            "reconciliation_exhausted",
+                            gongbu::refusal_code(lifecycle.outcome.as_deref())
+                                .unwrap_or("reconciliation_exhausted"),
                         )
                     })?;
                 } else {
@@ -201,6 +202,8 @@ fn durable_failure_code(
     diagnostic: Option<gongbu::AdmissionDiagnostic>,
 ) -> &'static str {
     match (code, diagnostic) {
+        ("hubu_unavailable", _) => "hubu_unavailable",
+        ("executor_credential_invalid", _) => "executor_credential_invalid",
         ("invalid_request", Some(diagnostic)) => diagnostic.durable_result_code(),
         ("invalid_request", None) => "execution_request_invalid",
         ("unauthorized", _) => "gongbu_authentication_failed",

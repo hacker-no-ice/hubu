@@ -43,6 +43,20 @@ impl std::fmt::Debug for HubuClient {
     }
 }
 
+/// Only idempotent executor operations opt in. No HTTP rejection, malformed
+/// response, signature failure or provider operation enters this retry path.
+fn retry_transport<T>(
+    request: impl Fn() -> Result<T, HttpClientError>,
+) -> Result<T, HttpClientError> {
+    match request() {
+        Err(HttpClientError::Io(_)) => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            request()
+        }
+        result => result,
+    }
+}
+
 impl HubuClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
@@ -84,28 +98,28 @@ impl HubuClient {
         &self,
         request: &ExecutorSpendRequest,
     ) -> Result<ExecutorSpendResponse, HttpClientError> {
-        self.post_json("/spend/executor/validate", request)
+        retry_transport(|| self.post_json("/spend/executor/validate", request))
     }
 
     pub fn resolve(
         &self,
         request: &ExecutorSpendResolveRequest,
     ) -> Result<ExecutorSpendResponse, HttpClientError> {
-        self.post_json("/spend/executor/resolve", request)
+        retry_transport(|| self.post_json("/spend/executor/resolve", request))
     }
 
     pub fn claim(
         &self,
         request: &ExecutorSpendClaimRequest,
     ) -> Result<ExecutorSpendClaimResponse, HttpClientError> {
-        self.post_json("/spend/executor/claim", request)
+        retry_transport(|| self.post_json("/spend/executor/claim", request))
     }
 
     pub fn inspect_claim(
         &self,
         claim_id: &str,
     ) -> Result<ExecutorSpendClaimResponse, HttpClientError> {
-        self.get_claim(claim_id)
+        retry_transport(|| self.get_claim(claim_id))
     }
 
     fn get_claim<T: DeserializeOwned>(&self, claim_id: &str) -> Result<T, HttpClientError> {
@@ -124,7 +138,7 @@ impl HubuClient {
         &self,
         request: &ExecutorSpendFinalizationRequest,
     ) -> Result<ExecutorSpendSettlementResponse, HttpClientError> {
-        self.post_json("/spend/executor/settle", request)
+        retry_transport(|| self.post_json("/spend/executor/settle", request))
     }
 
     pub fn release(
@@ -260,11 +274,14 @@ impl HubuActivities for ProductionHubuActivities {
         execution: &Execution,
         access: crate::workflow::ProviderAccess,
     ) -> Result<(), ActivityError> {
-        self.verified_claim(execution, Some(access))
+        // Temporal may resume long after the validate activity completed.
+        // Never use a stored grant alone as evidence the claim is still live.
+        self.validate_claim(execution)?;
+        self.require_single_use(execution, access)
     }
 
     fn validate_claim(&self, execution: &Execution) -> Result<(), ActivityError> {
-        self.verified_claim(execution, None)?;
+        self.verified_claim(execution)?;
         let claim_id = execution
             .hubu_claim_id
             .as_deref()
@@ -275,11 +292,13 @@ impl HubuActivities for ProductionHubuActivities {
             .map_err(map_activity_error)?;
         if claim.claim_id == claim_id
             && !claim.reconciliation_required
+            && claim.finalized_at.is_none()
             && matches!(claim.status.as_str(), "claimed" | "active")
             && claim.spend.spend_auth_token_id == execution.hubu_token_reference.as_str()
             && claim.spend.account_id == execution.account_id
         {
-            Ok(())
+            // A slow response must not carry a valid grant past its deadline.
+            self.verified_claim(execution)
         } else {
             Err(ActivityError::Proven("hubu_claim_not_active".into()))
         }
@@ -396,7 +415,15 @@ impl OwnerClaimResponse {
 }
 
 fn map_activity_error(error: HttpClientError) -> ActivityError {
+    if error.executor_credential_invalid() {
+        return ActivityError::Proven("executor_credential_invalid".into());
+    }
     match error {
+        HttpClientError::Io(_)
+        | HttpClientError::Status {
+            status: 408 | 500..=599,
+            ..
+        } => ActivityError::Ambiguous("hubu_unavailable".into()),
         HttpClientError::Status { status, .. } if (400..500).contains(&status) => {
             ActivityError::Proven("hubu_request_rejected".into())
         }
@@ -459,7 +486,7 @@ mod rejection_tests {
             };
             let expected = match class {
                 "proven" => ActivityError::Proven("hubu_request_rejected".into()),
-                "ambiguous" => ActivityError::Ambiguous("hubu_transport_ambiguous".into()),
+                "ambiguous" => ActivityError::Ambiguous("hubu_unavailable".into()),
                 other => panic!("{name}: unknown Gongbu activity class {other}"),
             };
             assert_eq!(map_activity_error(error), expected, "retry decision {name}");
@@ -476,7 +503,7 @@ mod rejection_tests {
         ));
         assert_eq!(
             map_activity_error(error),
-            ActivityError::Ambiguous("hubu_transport_ambiguous".into())
+            ActivityError::Ambiguous("hubu_unavailable".into())
         );
     }
 }
@@ -761,14 +788,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ambiguous_claim_is_returned_without_retry() {
-        let (client, paths) = fake_hubu(vec![None]);
+    fn retry_is_limited_to_transport_and_never_retries_a_response() {
+        use std::cell::Cell;
+        let tries = Cell::new(0);
+        for status in [408, 429, 500, 503] {
+            let rejected = retry_transport::<()>(|| {
+                tries.set(tries.get() + 1);
+                Err(HttpClientError::Status {
+                    status,
+                    body: "rejected".into(),
+                })
+            });
+            assert!(rejected.is_err());
+            assert_eq!(tries.replace(0), 1);
+        }
+        let rejected = retry_transport::<()>(|| {
+            tries.set(tries.get() + 1);
+            Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
+        });
+        assert_eq!(
+            map_activity_error(rejected.unwrap_err()),
+            ActivityError::Ambiguous("hubu_unavailable".into())
+        );
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[test]
+    fn lost_claim_response_retries_once_then_returns_ambiguity() {
+        let (client, paths) = fake_hubu(vec![None, None]);
         client
             .claim(&claim_request())
             .expect_err("ambiguous claim must reach the durable workflow");
         assert_eq!(
             paths.lock().expect("paths").clone(),
-            vec!["/spend/executor/claim"]
+            vec!["/spend/executor/claim"; 2]
         );
     }
 
@@ -859,10 +912,19 @@ pub(crate) mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let mut original = String::new();
+            first.read_to_string(&mut original).unwrap();
+            drop(first);
             let (mut settlement, _) = listener.accept().unwrap();
             let mut raw = String::new();
             settlement.read_to_string(&mut raw).unwrap();
             assert!(raw.starts_with("POST /spend/executor/settle "));
+            assert!(raw.contains("Authorization: Hubu-Executor synthetic-S\r\n"));
+            assert_eq!(
+                raw, original,
+                "settle retry changed the credential or receipt"
+            );
             serde_json::from_str::<serde_json::Value>(raw.split_once("\r\n\r\n").unwrap().1)
                 .unwrap()
         });
@@ -871,8 +933,10 @@ pub(crate) mod tests {
             crate::execution::Repository::open(&path, crate::redaction::Redactor::default())
                 .unwrap();
         let execution = repository.get_execution("legacy-reconciliation").unwrap();
-        let activities =
-            ProductionHubuActivities::new(HubuClient::new(format!("http://{address}")), repository);
+        let activities = ProductionHubuActivities::new(
+            HubuClient::new(format!("http://{address}")).with_executor_token(b"synthetic-S"),
+            repository,
+        );
         activities
             // The µ-profile already stores the historical 7-cent receipt as 70,000µ.
             .settle(&execution, "legacy-receipt", 70_000)
@@ -897,8 +961,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ambiguous_settlement_is_returned_without_inspection_or_retry() {
-        let (client, paths) = fake_hubu(vec![None]);
+    fn lost_settlement_retries_once_without_inspection() {
+        let (client, paths) = fake_hubu(vec![None, None]);
         client
             .settle(&ExecutorSpendFinalizationRequest {
                 claim_id: "claim-1".to_string(),
@@ -920,7 +984,7 @@ pub(crate) mod tests {
             .expect_err("ambiguous settlement must reach the durable workflow");
         assert_eq!(
             paths.lock().expect("paths").clone(),
-            vec!["/spend/executor/settle"]
+            vec!["/spend/executor/settle"; 2]
         );
     }
 
@@ -971,7 +1035,7 @@ pub(crate) mod tests {
 
     #[test]
     fn production_activities_claim_by_token_and_finalize_by_claim_id() {
-        let (client, seen) = recording_hubu(3);
+        let (client, seen) = recording_hubu(5);
         let root = tempdir().unwrap();
         let repository = crate::execution::Repository::open(
             root.path().join("gongbu.sqlite3"),
@@ -1005,6 +1069,8 @@ pub(crate) mod tests {
             [
                 "/spend/executor/claim",
                 "/spend/executor/claim",
+                "/spend/executor/claim",
+                "/spend/executor/claim",
                 "/spend/executor/release"
             ]
         );
@@ -1015,8 +1081,8 @@ pub(crate) mod tests {
         }
         assert_eq!(seen[0].1["spend_auth_token_id"], "token-1");
         assert_eq!(seen[0].1["account_id"], "account-1");
-        assert_eq!(seen[1].1, seen[0].1, "claim replay is identical");
-        assert_eq!(seen[2].1, json!({"claim_id": "claim-1"}));
+        assert!(seen[..4].iter().all(|(_, body)| body == &seen[0].1));
+        assert_eq!(seen[4].1, json!({"claim_id": "claim-1"}));
     }
 
     /// Use the production HTTP client, claim verifier and workflow against a
@@ -1046,6 +1112,12 @@ pub(crate) mod tests {
             ("scope", "authorization_mismatch"),
             ("replay", "authorization_replayed"),
             ("recovered", "authorization_signature_invalid"),
+            ("validate_down", "hubu_unavailable"),
+            ("claim_down", "hubu_unavailable"),
+            ("inspect_down", "hubu_unavailable"),
+            ("submit_down", "hubu_unavailable"),
+            ("poll_down", "hubu_unavailable"),
+            ("already_finalized", "hubu_claim_not_active"),
         ] {
             let e = create(case);
             let (hubu, gongbu) = stack_bootstrap::generate().unwrap();
@@ -1107,10 +1179,23 @@ pub(crate) mod tests {
                 response["signature"] = json!(signed.signature);
             }
             let mut responses = vec![Some(spend), Some(response.clone())];
-            if case == "recovered" {
-                responses.push(Some(response));
+            match case {
+                "validate_down" => responses.clear(),
+                "claim_down" => responses.truncate(1),
+                "submit_down" | "recovered" => responses.push(Some(response)),
+                "poll_down" => responses.extend([Some(response.clone()), Some(response)]),
+                "already_finalized" => {
+                    responses.push(Some(response.clone()));
+                    response["finalized_at"] = json!(now);
+                    responses.push(Some(response));
+                }
+                _ => {}
             }
-            let (client, _) = fake_hubu(responses);
+            if case.ends_with("_down") {
+                responses.extend([None, None]);
+            }
+            let expected_count = responses.len();
+            let (client, paths) = fake_hubu(responses);
             let bridge =
                 ProductionHubuActivities::new(client.with_bootstrap(gongbu), repository.clone());
             let new_run = ProductionHubuActivities::new(
@@ -1128,7 +1213,33 @@ pub(crate) mod tests {
                 artifacts,
             };
             let id = &e.execution_id;
-            let done = if case == "recovered" {
+            let done = if case == "poll_down" {
+                workflow.preflight_phase(id, &now).unwrap();
+                workflow.claim_phase(id, &now).unwrap();
+                let active = workflow.validate_claim_phase(id, &now).unwrap();
+                bridge
+                    .verify_provider_access(&active, ProviderAccess::Submit)
+                    .unwrap();
+                let attempt = repository.get_provider_attempt_for_execution(id).unwrap();
+                repository
+                    .begin_provider_transmission(&attempt.provider_attempt_id, &now)
+                    .unwrap();
+                repository
+                    .record_provider_operation(
+                        &attempt.provider_attempt_id,
+                        &crate::provider_contract::AsyncProviderOperation {
+                            provider_request_id: Some("request".into()),
+                            provider_operation_id: "accepted".into(),
+                            polling_host: "api.bfl.ai".into(),
+                            polling_recovery: None,
+                            deadline_unix_ms: (chrono::Utc::now() + chrono::Duration::minutes(1))
+                                .timestamp_millis(),
+                        },
+                        &now,
+                    )
+                    .unwrap();
+                workflow.run(id, &now).unwrap()
+            } else if case == "recovered" {
                 workflow.preflight_phase(id, &now).unwrap();
                 workflow.claim_phase(id, &now).unwrap();
                 let active = workflow.validate_claim_phase(id, &now).unwrap();
@@ -1152,6 +1263,13 @@ pub(crate) mod tests {
             } else {
                 workflow.run(id, &now).unwrap()
             };
+            assert_eq!(paths.lock().unwrap().len(), expected_count, "{case}");
+            if matches!(
+                case,
+                "claim_down" | "inspect_down" | "submit_down" | "poll_down" | "already_finalized"
+            ) {
+                assert_eq!(done.status, "reconciliation_required", "{case}");
+            }
             assert_eq!(done.failure_code.as_deref(), Some(expected), "{case}");
             assert!(done.failure_message_redacted.unwrap().contains("owner"));
         }

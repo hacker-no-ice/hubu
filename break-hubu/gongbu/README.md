@@ -45,3 +45,31 @@ The denial case measures the ordinary client's behavior after a Hubu decision.
 It does not exercise altered tokens or direct service access. EP04 measures
 concurrent clients of the serial Hubu server. C1.6 requires all four Gongbu
 budget cases to hold. Incomplete evidence cannot establish that challenge.
+
+## Service outage regression
+
+[The outage check](outage.py) complements EP03. Run both from the repository
+root at the commit under test. Each command needs a fresh output directory.
+
+```sh
+python3 break-hubu/gongbu/outage.py --commit "$(git rev-parse HEAD)" --output /tmp/hubu-outage
+python3 break-hubu/gongbu/outage.py --verify /tmp/hubu-outage
+./break-hubu/run-all.sh --commit "$(git rev-parse HEAD)" --kits ep03-crash-recovery
+```
+
+The first command settles a one-cent control and reserves a second cent. It
+kills its own Hubu child, submits the authorized operation through the same
+Gongbu target and checks for HTTP 503 with `hubu_unavailable` and the
+corresponding governance event in the Gongbu log. The closed
+mock log must contain only the control. Hubu restarts on the same temporary
+database. The check then kills the fixture's Gongbu child and verifies that
+Hubu still shows the same frozen reservation and no second posting.
+
+The second command rechecks the saved exports without running a service.
+EP03 covers the separate case where the provider has already billed and the
+claim must stay frozen through recovery until the owner reconciles it.
+With v5, the poll resumes after grant expiry. Gongbu must report
+`authorization_expired` and leave the execution in `reconciliation_required`.
+Even a single artifact download after Hubu was killed fails the check.
+These are local regressions with synthetic credentials. Release custody
+qualification uses a separate managed-launcher harness.

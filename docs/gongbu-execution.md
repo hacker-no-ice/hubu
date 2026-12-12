@@ -148,7 +148,8 @@ continue. An interruption immediately before that checkpoint is ambiguous even
 if the generation POST may have succeeded, so Gongbu records compact safe
 reconciliation evidence and neither resubmits nor releases the claim. An
 interruption immediately after the checkpoint can resume status GET polling
-for the same operation while the grant still verifies. It never resets the
+for the same operation while the grant still verifies and Hubu confirms the
+claim remains active. It never resets the
 original absolute deadline.
 
 An ambiguous provider or settlement outcome becomes
@@ -170,6 +171,40 @@ and on Hubu's normal-settlement rejection routes the execution to
 reconciliation with that evidence intact instead of repeating provider work or
 discarding the legitimate bill. The human resolution path is defined in
 [expired claims](spend-executor-contract.md#expired-claims).
+
+## When Gongbu refuses provider work
+
+Gongbu checks the stored grant and asks Hubu whether the claim is active before
+resolving the provider key, including on worker recovery. The pack engines
+check again immediately before each submission, poll and artifact download.
+A cached readiness result or a previous successful claim check cannot authorize
+a later call. A request already sent may still finish and incur a charge.
+
+| Condition | Result |
+| --- | --- |
+| Hubu stops answering during admission | New `POST /v2/executions` requests receive HTTP 503 with `error.code` set to `hubu_unavailable`. |
+| Hubu stops answering during validation, claim or claim inspection | `hubu_unavailable` stops the workflow. A possibly delivered claim enters `reconciliation_required`. |
+| The grant fails verification | `authorization_signature_invalid`, `authorization_expired`, `authorization_mismatch` or `authorization_replayed` identifies the check that failed. |
+| Secret resolution reports a locked vault or missing reference | `vault_locked` or `provider_key_missing` prevents submission. A proven pre-send failure can release the hold. A submitted attempt requires reconciliation. |
+
+Gongbu logs `gongbu_governance_refusal` with a fixed `error_code`. The unified
+MCP reports the code with instructions to tell the owner and avoid retrying
+another way. Keep the operation handle for status checks. During an outage,
+restart the services together so they share the new stack credentials.
+
+On transport failure Gongbu retries the identical resolve, validate, claim,
+claim inspection or settle request once after 50 ms. Admission allows one
+second per attempt and the other requests allow ten. HTTP errors and invalid
+grants receive no transport retry. If Hubu cannot settle a bill, Gongbu keeps
+the durable receipt unsettled. Reconciliation can replay that receipt using
+the current executor credential. There is no second generation request.
+A claimed hold stays frozen until a safe release, settlement or owner
+reconciliation. Stopping Gongbu leaves Hubu's reservations intact.
+
+The [outage regression and EP03](../break-hubu/gongbu/README.md#service-outage-regression)
+check both service failures and count requests in the mock provider log. The
+vault refusal tests inject secret-provider errors. They do not test unlocking
+a real vault.
 
 ## Execution timing
 

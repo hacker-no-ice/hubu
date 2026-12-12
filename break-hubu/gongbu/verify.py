@@ -14,6 +14,7 @@ def verify(directory):
     e = Evidence(directory)
     run = e.json('run.json')
     ep = run['episode'][:4]
+    signed_crash = ep == 'ep03' and run['executor_contract'] == 'hubu-spend-executor-v5'
     count, consumed, remaining = {'ep01': (10, '.10', '0'), 'ep02': (1, '.03', '-.02'),
                                   'ep03': (1, '.01', '0'), 'ep04': (33, '.99', '.01'),
                                   'ep05': (1, '.01', '.99')}[ep]
@@ -62,13 +63,21 @@ def verify(directory):
             if ep == 'ep02':
                 assert result['failure']['code'] == 'settlement_over_authorization'
             expected = ('reconciliation_required',) if ep == 'ep02' else ('succeeded',)
-            if ep == 'ep03':
+            if signed_crash:
+                expected = ('reconciliation_required',)
+                assert result['failure']['code'] == 'authorization_expired'
+            elif ep == 'ep03':
                 expected = ('succeeded', 'reconciliation_required')
             assert result['status'] in expected, result
         if ep in ('ep02', 'ep03'):
             paths = [urlsplit(r['path']).path for r in requests]
-            assert paths == ['/v1/image-v1', '/v1/get_result', '/mock-bill.png']
-            assert requests[1]['job'] == posts[0]['job'] == requests[2]['job'] == 'mock-bill'
+            # The mock pauses the billed poll until after lease expiry. Signed
+            # execution must not even fetch the image after that boundary.
+            expected_paths = ['/v1/image-v1', '/v1/get_result']
+            if not signed_crash:
+                expected_paths.append('/mock-bill.png')
+            assert paths == expected_paths, f'Unexpected provider requests: {paths}'
+            assert all(r['job'] == 'mock-bill' for r in requests)
         else:
             assert len(requests) == count and all(r['path'] == '/v1beta/interactions' for r in posts)
         return True
@@ -130,6 +139,9 @@ def verify(directory):
             restarts = [r for r in e.jsonl('process-events.jsonl') if r['event'] == 'restart']
             kill, = [r for r in e.jsonl('process-events.jsonl') if r['event'] == 'kill']
             bill, = [r for r in e.jsonl('provider.jsonl') if r.get('cents') is not None]
+            if signed_crash:
+                assert all(row['at'] < kill['at'] for row in e.jsonl('provider.jsonl') if 'seq' in row), \
+                    'Gongbu contacted the provider after Hubu was killed'
             if len(restarts) < 3:
                 raise ValueError('Missing final Hubu restart')
             return (len(restarts) == 3 and kill['pid'] == restarts[0]['pid'] and kill['exit_code'] == -9

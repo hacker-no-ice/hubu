@@ -165,7 +165,7 @@ function spendTraces() {
   const execute = {
     nodes: ["gongbu", "workflow"],
     edges: [["gongbu", "workflow"]],
-    caption: "Gongbu verifies Hubu’s signed claim against the frozen execution and records single use before accessing provider credentials.",
+    caption: "Gongbu verifies Hubu’s signed grant, checks the live claim and records single use before accessing provider credentials.",
   };
   return {
     allow: {
@@ -619,7 +619,7 @@ const components = {
       ["Hubu decides attribution", "Gongbu starts with no account or agent. Each Hubu authorization supplies them, and scope and price must match exactly."],
       ["Validated contracts", "Each managed provider binding is checked against its frozen contract at startup; unknown targets or prices are rejected early."],
       ["Providers as packs", "A provider pack (schema v1) declares transport, bounded parameters, pricing and response mapping; an archetype engine runs it, and a target binds only to the exact pack digest it was frozen with. Engines keep retries, reconciliation and credential scoping out of a pack's reach."],
-      ["Grant verification", "Before provider access, Gongbu verifies signature, run, deadline and frozen request. Its SQLite database binds the token to one execution and one submission. Resumed polling checks the signed grant again."],
+      ["Grant verification", "Before provider access, Gongbu verifies signature, run, deadline and frozen request. Its SQLite database binds the token to one execution and one submission. Gongbu requires a live claim before key resolution and rechecks it before every submission, poll and download."],
       ["Exactly one provider attempt", "Created after the Hubu claim and before transmission; restarts and retries reuse it."],
       ["Durable async work", "Asynchronous jobs are submitted once, checkpointed, and resumed by polling, never resubmitted or given a fresh deadline."],
       ["Uncertain means reconcile", "If a submission may have gone through, Gongbu keeps the evidence and neither resubmits nor releases the budget."],
@@ -628,7 +628,7 @@ const components = {
       ["Edits by artifact ID", "An image-edit target takes the artifact IDs of the same account's earlier results; Gongbu loads and digest-checks their bytes before sending them, synchronously (Gemini) or as an async job (every FLUX model), and prices each input image or its megapixels."],
       ["Reference images by pinned digest", "An edit may also send the operator's own images from one read-only reference folder, named by a token that pins each file's SHA-256; they never enter the artifact store, and a file that changed after approval is never sent."],
       ["Exact settlement", "Reports the exact cost and frozen price to Hubu, which settles within the authorization."],
-      ["Degrades gracefully", "If Temporal or Hubu is unhealthy, new work is refused while reads and recovery continue."],
+      ["Service outages", "If Hubu stops answering, Gongbu reports hubu_unavailable. Reads remain available. A durable receipt can settle after recovery without repeating provider work."],
       ["Installation-level caller", "One service caller can read known executions across the owner's agents; there is no per-agent isolation."],
     ],
     links: [sharedLinks.gongbuOverview, sharedLinks.gongbuServer, sharedLinks.liveProviders, sharedLinks.gongbuProviderConfig, sharedLinks.fluxProviderContract, sharedLinks.stackProviderContract, sharedLinks.gongbuServerConfig, sharedLinks.gongbuApplication, sharedLinks.gongbuWorkflow, sharedLinks.gongbuTemporal, sharedLinks.gongbuExecution, sharedLinks.gongbuArtifact, sharedLinks.gongbuReference, sharedLinks.gongbuAttestation, sharedLinks.gongbuProvider, sharedLinks.gongbuPricing, sharedLinks.gongbuProviderContracts, sharedLinks.gongbuPacks, sharedLinks.gongbuSyncEngine, sharedLinks.gongbuAsyncEngine, sharedLinks.verifiedGeminiPack, sharedLinks.verifiedGeminiEditPack, sharedLinks.verifiedGeminiV2Pack, sharedLinks.verifiedGeminiEditV2Pack, sharedLinks.providerPacks, sharedLinks.gongbuFlux, sharedLinks.gongbuFluxV2, sharedLinks.gongbuFlux3, sharedLinks.gongbuFlux3V2, sharedLinks.gongbuFluxKlein4b, sharedLinks.gongbuFluxKlein9b, sharedLinks.gongbuFluxFlex, sharedLinks.gongbuFluxMax, sharedLinks.gongbuFluxEdit, sharedLinks.gongbuFluxMaxEdit, sharedLinks.gongbuFluxFlexEdit, sharedLinks.gongbuFluxKlein9bEdit, sharedLinks.gongbuFluxKlein4bEdit, sharedLinks.gongbuFlux3Edit, sharedLinks.gongbuFlux3KleinEdit, sharedLinks.gongbuFlux3Klein, sharedLinks.gongbuHubu, sharedLinks.grantVerification, sharedLinks.signedGrant, sharedLinks.unifiedMcp, sharedLinks.gongbuConfig, sharedLinks.spendExecutor, sharedLinks.executorConformance, sharedLinks.executionScope, sharedLinks.api],
@@ -661,7 +661,7 @@ const components = {
       ["gongbuApi", "workflow", "schedule frozen request"],
       ["workflow", "temporal", "patch + phase"],
       ["workflow", "executionDb", "load durable state", { labelDx: -36, labelDy: 26 }],
-      ["workflow", "hubu", "signed grant / finalize", { fromSide: "right", toSide: "left", waypoints: [{ x: 975, y: 150 }, { x: 975, y: 710 }], labelSegment: 1, labelDx: 120 }],
+      ["workflow", "hubu", "claim / recheck / finalize", { fromSide: "right", toSide: "left", waypoints: [{ x: 975, y: 150 }, { x: 975, y: 710 }], labelSegment: 1, labelDx: 120 }],
       ["workflow", "submit", "new history", { fromSide: "left", toSide: "left", waypoints: [{ x: 630, y: 150 }, { x: 630, y: 464 }], labelSegment: 1, labelDx: -68 }],
       ["workflow", "poll", "checkpoint exists", { fromSide: "right", toSide: "right", waypoints: [{ x: 970, y: 150 }, { x: 970, y: 594 }], labelSegment: 1, labelDx: 78 }],
       ["credentials", "submit", "resolve secret", { fromSide: "top", toSide: "bottom", waypoints: [{ x: 960, y: 680 }, { x: 960, y: 530 }, { x: 800, y: 530 }], labelSegment: 1 }],

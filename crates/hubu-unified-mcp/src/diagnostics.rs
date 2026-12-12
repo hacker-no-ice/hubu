@@ -20,17 +20,15 @@ impl ToolRejection {
     pub(super) fn reason_code(self) -> &'static str {
         match self {
             Self::Unconfigured => "backend_unconfigured",
-            Self::Unavailable | Self::RequiredBackendUnavailable => "backend_unavailable",
+            Self::Unavailable => "backend_unavailable",
+            Self::RequiredBackendUnavailable => "hubu_unavailable",
             Self::Incompatible => "backend_incompatible",
             Self::NotReady => "backend_not_ready",
         }
     }
 
     fn retryable(self) -> bool {
-        matches!(
-            self,
-            Self::Unavailable | Self::NotReady | Self::RequiredBackendUnavailable
-        )
+        matches!(self, Self::Unavailable | Self::NotReady)
     }
 }
 
@@ -43,6 +41,14 @@ pub(super) fn tool_availability(
         BackendOwner::Hubu => &snapshot.hubu,
         BackendOwner::Gongbu => &snapshot.gongbu,
     };
+    if name == "gongbu_create_execution"
+        && (matches!(
+            snapshot.hubu.state,
+            BackendState::Unavailable | BackendState::Degraded
+        ) || report.reason_code == Some("hubu_unavailable"))
+    {
+        return Err(ToolRejection::RequiredBackendUnavailable);
+    }
     match report.state {
         BackendState::Unconfigured => return Err(ToolRejection::Unconfigured),
         BackendState::Unavailable => return Err(ToolRejection::Unavailable),
@@ -71,13 +77,26 @@ pub(super) fn backend_error_response(
     owner: BackendOwner,
     rejection: ToolRejection,
 ) -> Value {
+    let rejection = if tool == crate::governed_execution::TOOL_NAME
+        && owner == BackendOwner::Hubu
+        && rejection == ToolRejection::Unavailable
+    {
+        ToolRejection::RequiredBackendUnavailable
+    } else {
+        rejection
+    };
     let code = rejection.reason_code();
+    let message = if rejection == ToolRejection::RequiredBackendUnavailable {
+        crate::gongbu::HUBU_UNAVAILABLE.to_owned()
+    } else {
+        format!("{owner} backend cannot safely serve `{tool}` ({code})")
+    };
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {
             "code": -32010,
-            "message": format!("{owner} backend cannot safely serve `{tool}` ({code})"),
+            "message": message,
             "data": {
                 "code": code,
                 "tool": tool,

@@ -242,7 +242,15 @@ fn classify_gongbu_for(
         (200..300).contains(&response.status) && response.body["status"] == "ready"
     }) {
         report.state = BackendState::Degraded;
-        report.reason_code = Some("backend_not_ready");
+        report.reason_code = Some(
+            if ready.is_some_and(|response| {
+                response.status == 503 && response.body["reason_code"] == "hubu_unavailable"
+            }) {
+                "hubu_unavailable"
+            } else {
+                "backend_not_ready"
+            },
+        );
         return report;
     }
     report.state = BackendState::Available;
