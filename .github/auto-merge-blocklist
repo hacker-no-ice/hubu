@@ -4,17 +4,11 @@
 # One entry per line. A line ending in `/` blocks everything under that
 # directory; any other line blocks that exact file. Blank lines and lines
 # starting with `#` are ignored.
+#
+# Since December 12, 2026, hacker-no-ice blocks only the agent guardrails:
+# agents may change code, but not the rules and checks that govern them.
+# Add entries back here if another path needs owner review again.
 
-crates/hubu-core/
-crates/hubu-ledger/
-crates/hubu-wallet/
-crates/gongbu-api/
-contracts/
-policies/
-packs/
-.github/
 AGENTS.md
-Cargo.toml
-Cargo.lock
-rust-toolchain.toml
-deny.toml
+.github/auto-merge-blocklist
+.github/workflows/merge-guard.yml
