@@ -6,6 +6,10 @@ Hubu decides whether an agent may spend, Gongbu runs the approved provider
 work, and Temporal keeps that work durable. Your agent reaches them through one
 MCP server, `hubu-unified-mcp`.
 
+If you already have a v0.3.1 profile, use the
+[v0.3.2 upgrade guide](operations/upgrading-to-v0.3.2.md) to preserve its
+identities and history. Live providers require the owner at every start.
+
 ## Before you start
 
 - **macOS only for now.** The supported install path builds from source on a

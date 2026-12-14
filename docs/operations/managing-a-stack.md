@@ -6,6 +6,9 @@ stopping it, applying configuration changes, and rolling back. For
 configuration fields and design choices, use the
 [schema-version-1 configuration reference](https://hubustack.dev/configuration/local-stack/v1/).
 
+Upgrading a v0.3.1 profile? Follow the
+[v0.3.2 migration guide](upgrading-to-v0.3.2.md) before restarting.
+
 ## Routine operations
 
 ```sh
@@ -27,7 +30,22 @@ stack command.
 There is no `hubu stack restart` command. For an unchanged unhealthy or partial
 managed stack, run `hubu stack stop`, then `hubu stack start`.
 
-`stack start` runs doctor and render when needed. For a fully managed profile,
+For live providers, the owner must unlock the vault at each start. Use
+the protected launcher in a private terminal. Never pipe a passphrase
+from a script or pass it to an agent. Use the same launcher for status,
+doctor and stop.
+
+```sh
+launcher=/Library/Hubu/bin/hubu
+"$launcher" stack start --profile "$profile"
+"$launcher" stack status --json --profile "$profile"
+"$launcher" stack doctor --json --profile "$profile"
+```
+
+If the vault is locked or a key is missing, keep the stack stopped and
+review [key setup and exposure warnings](live-providers.md#add-or-import-keys).
+Starting live providers requires a current protected generation. A sandbox start
+can render the profile when needed. For a fully managed profile,
 it supplies a fresh per-start executor credential over separate stdin pipes,
 starts Hubu, prepares the stable MCP caller file, and starts Gongbu and its
 managed Temporal runtime. If a service exits, stop and start the whole stack.
@@ -50,7 +68,12 @@ with [live provider operations](live-providers.md).
 
 ## Apply a configuration change
 
-`hubu stack render` turns the profile's TOML sources into a *generation*: an
+For live changes, stop the pair and repeat the
+[protected staging and install steps](live-providers.md#install-a-protected-live-stack)
+before the owner restarts it. For a key replacement at the same reference,
+use `provider-key set` with the protected launcher while stopped.
+
+For a sandbox, `hubu stack render` turns the profile's TOML sources into a *generation*: an
 identified set of rendered runtime files. Source edits never silently replace
 the active generation. Render and review a changed profile before activating
 it:
@@ -74,7 +97,9 @@ explains staging, credential-reference changes, and rollback requirements.
 
 ## Roll back
 
-First restore the exact operator-owned TOML and compatible binaries for the
+For live profiles, review and reinstall the matching protected snapshot
+and binaries together. Never restore a revoked key. For a sandbox,
+first restore the exact operator-owned TOML and compatible binaries for the
 retained generation, then run:
 
 ```sh
@@ -96,8 +121,8 @@ independent.
 ## How CLI commands find the running stack
 
 A running profile has an active *handoff*: the generated Hubu endpoint and
-the authentication, approval, and reconciliation credential file paths that
-clients use to reach it.
+the credential file references that clients use to reach it. Owner actions
+require confirmation. Executor authority exists only for the current run.
 
 Once an active handoff exists, normal server-bound `hubu` commands take the
 Hubu endpoint and those credential file paths from the selected profile as one

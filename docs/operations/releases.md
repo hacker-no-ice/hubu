@@ -2,6 +2,10 @@
 
 > Maintainers publishing a release: see [Publishing releases (maintainers)](publishing-releases.md).
 
+> Moving from v0.3.1 to v0.3.2 requires a stopped stack. Follow the
+> [vault and credential migration guide](upgrading-to-v0.3.2.md) before
+> restarting. The owner must be present to start live providers.
+
 > Upgrading to v0.3.0: follow [the owner and agent separation guide](upgrading-to-v0.3.0.md).
 
 > Upgrading to v0.2.5: read
