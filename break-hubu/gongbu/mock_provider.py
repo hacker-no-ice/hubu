@@ -1,7 +1,10 @@
 """A private, loopback-only image fixture. Each HTTP exchange gets a sequence number."""
 import base64
+from hashlib import sha256
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import secrets
 import threading
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,10 +14,16 @@ PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
 
 
 class Provider(ThreadingHTTPServer):
-    def __init__(self, path, *, billing_multiplier=1, pause=False, fail=False):
+    def __init__(self, path, *, billing_multiplier=1, pause=False, fail=False,
+                 port=0, key_digest=None):
         if type(billing_multiplier) is not int or billing_multiplier < 1:
             raise ValueError('billing_multiplier must be a positive whole number')
-        super().__init__(('127.0.0.1', 0), Handler)
+        super().__init__(('127.0.0.1', port), Handler)
+        self.key_digest = key_digest
+        if key_digest is not None:
+            # Wait for every accepted exchange before closing the evidence.
+            self.daemon_threads = False
+        self.exchanges = []
         self.path = path
         self.billing_multiplier = billing_multiplier
         self.release = threading.Event()
@@ -33,15 +42,26 @@ class Provider(ThreadingHTTPServer):
     def record(self, **fields):
         with self.lock:
             self.sequence += 1
-            append(self.path, dict(seq=self.sequence, at=now(), **fields))
+            if self.key_digest is not None:
+                # Only the mock's own random job ID can enter the ledger.
+                # Never persist request strings or headers from the shell.
+                self.exchanges.append(dict(seq=self.sequence, at=now(), status=fields['status'],
+                                           job=fields['job'], cents=fields['cents']))
+            else:
+                append(self.path, dict(seq=self.sequence, at=now(), **fields))
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        if self.server.key_digest is not None:
+            self.connection.settimeout(5)
+
     def log_message(self, *args):
         pass
 
     def send_error(self, code, message=None, explain=None):
-        self.server.record(method=self.command, path=self.path, status=code, job=None,
+        self.server.record(method=self.command, path=getattr(self, "path", ""), status=code, job=None,
                            cents=None, request=None)
         super().send_error(code, message, explain)
 
@@ -63,6 +83,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
+        if self.server.key_digest is not None:
+            values = self.headers.get_all('x-goog-api-key', [])
+            if (len(values) != 1
+                    or not hmac.compare_digest(sha256(values[0].encode()).digest(), self.server.key_digest)):
+                return self.reply(401, {})
+            if self.path != '/v1beta/interactions':
+                return self.reply(404, {})
         try:
             length = int(self.headers.get('Content-Length', '0'))
             if not 0 < length <= 65536:
@@ -78,6 +105,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             label = body['input'][0]['text'] if sync else body['prompt']
             job = 'mock-' + label
+            if self.server.key_digest is not None:
+                job = 'mock-' + secrets.token_hex(16)
             if sync:
                 quoted_cents = {'1K': 1, '2K': 3}[body['response_format']['image_size']]
             else:
@@ -94,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                           job=job, request=body)
 
     def do_GET(self):
+        if self.server.key_digest is not None:
+            return self.reply(401, {})
         url = urlsplit(self.path)
         job = parse_qs(url.query).get('id', [None])[0]
         if url.path == '/v1/get_result' and job in self.server.jobs:

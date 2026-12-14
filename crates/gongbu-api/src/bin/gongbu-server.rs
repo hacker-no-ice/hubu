@@ -30,6 +30,11 @@ fn error_category(error: &(dyn std::error::Error + 'static)) -> &'static str {
 async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        #[cfg(feature = "proof")]
+        [flag] if flag == "--custody-proof" => {
+            println!("{}", server::CUSTODY_ENDPOINT);
+            Ok(())
+        }
         [flag] if matches!(flag.as_str(), "--version" | "-V") => {
             println!(
                 "{}",

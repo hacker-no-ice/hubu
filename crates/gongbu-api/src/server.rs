@@ -4,6 +4,11 @@
 //! always an independently managed dependency and is never started or stopped
 //! here.
 
+#[cfg(feature = "proof")]
+mod proof;
+#[cfg(feature = "proof")]
+pub use proof::CUSTODY_ENDPOINT;
+
 use crate::{
     application::{self, ApplicationDependencies, AuthenticationError, Authenticator},
     artifact::{ArtifactLimits, ArtifactService, LocalFsStorage},
@@ -617,7 +622,12 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
         caller_secret.expose().to_vec(),
         hubu_secret.as_bytes().to_vec(),
     ]);
-    let mut providers = validated_provider_catalog(&config)?;
+    let validated = validated_provider_catalog(&config)?;
+    // Proof builds still validate the installed generation. Only the synthetic
+    // catalog can ever reach their worker, even for a misconfigured profile.
+    #[cfg(feature = "proof")]
+    let validated = proof::catalog(&config, validated)?;
+    let mut providers = validated;
     for target in providers
         .targets()
         .revisions()

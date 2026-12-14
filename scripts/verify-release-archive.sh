@@ -118,6 +118,12 @@ for binary in "${expected_binaries[@]}"; do
     <<<"${version_output}" >/dev/null
 done
 
+# Probe the packaged binary itself, including externally supplied archives.
+if "${package_dir}/gongbu-server" --custody-proof >/dev/null 2>&1; then
+  echo "release archive contains the custody proof provider" >&2
+  exit 1
+fi
+
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 HUBU_DB_PATH="${smoke_dir}/hubu.sqlite3" \
 HUBU_AUTH_TOKEN_FILE="${smoke_dir}/hubu.auth-token" \
