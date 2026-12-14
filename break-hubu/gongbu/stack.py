@@ -37,8 +37,12 @@ def wait_ready(child, probe):
 
 def start(resources, rt, args, name):
     log = resources.enter_context((rt.output / (name + '.log')).open('w'))
-    child = subprocess.Popen(list(map(str, args)), cwd=rt.private, env=rt.environment(),
-                             stdout=log, stderr=subprocess.STDOUT)
+    command = list(map(str, args))
+    options = dict(cwd=rt.private, env=rt.environment(), stdout=log, stderr=subprocess.STDOUT)
+    if name == 'gongbu' and rt.bootstrap:
+        child = rt.bootstrap.start(command, gongbu=True, **options)
+    else:
+        child = subprocess.Popen(command, **options)
 
     def stop():
         if child.poll() is None:

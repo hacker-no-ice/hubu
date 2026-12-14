@@ -9,6 +9,11 @@ are documented in the [proof-kit guide](../README.md).
 python3 break-hubu/gongbu/verify.py /path/to/evidence/ep02-last-cent
 ```
 
+The paired bootstrap fixture needs an Ed25519-capable OpenSSL on PATH.
+Each Hubu launch generates new test material in memory. Gongbu receives
+the matching frame through stdin on its own launch. EP03 intentionally
+restarts Hubu alone to test recovery with a stale executor credential.
+
 Each case starts an isolated Hubu server, Gongbu HTTP application and Temporal
 worker, Temporal dev service and HTTP provider. Gongbu runs the release's real
 admission, production Hubu activities, sync and async pack engines, artifact

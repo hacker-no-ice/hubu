@@ -142,6 +142,13 @@ pub fn run_server_from_env() -> Result<()> {
 
 pub fn run_server(bind_addr: &str) -> Result<()> {
     configure_server_logging()?;
+    let bootstrap = stack_bootstrap::Hubu::from_stdin().inspect_err(|_| {
+        log_event(
+            "error",
+            "bootstrap_invalid",
+            json!({"error_code":"bootstrap_invalid"}),
+        );
+    })?;
     log_event(
         "info",
         "server_starting",
@@ -151,7 +158,7 @@ pub fn run_server(bind_addr: &str) -> Result<()> {
     );
     let listener =
         TcpListener::bind(bind_addr).with_context(|| format!("bind Hubu server to {bind_addr}"))?;
-    let state = ServerState::new()?;
+    let state = ServerState::new(bootstrap)?;
     let _financial_observer =
         financial_observer::FinancialObserver::start(Arc::clone(&state.governance))
             .context("start financial lifecycle observation")?;
@@ -221,7 +228,15 @@ fn configure_server_logging() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+static TEST_BOOTSTRAP: std::sync::LazyLock<(Arc<stack_bootstrap::Hubu>, stack_bootstrap::Gongbu)> =
+    std::sync::LazyLock::new(|| {
+        let (hubu, gongbu) = stack_bootstrap::generate().unwrap();
+        (Arc::new(hubu), gongbu)
+    });
+
 struct ServerState {
+    bootstrap: Arc<stack_bootstrap::Hubu>,
     auth: LocalAuth,
     users: Mutex<UserManager>,
     registration: Mutex<RegistrationManager>,
@@ -245,19 +260,31 @@ struct ServerState {
 }
 
 impl ServerState {
-    fn new() -> Result<Self> {
-        Self::new_with_db_path(
+    fn new(bootstrap: stack_bootstrap::Hubu) -> Result<Self> {
+        Self::initialize(
             env::var("HUBU_DB_PATH").unwrap_or_else(|_| "hubu.sqlite3".to_string()),
+            load_lease_config()?,
+            Arc::new(bootstrap),
         )
     }
 
+    #[cfg(test)]
     fn new_with_db_path(path: impl AsRef<Path>) -> Result<Self> {
         Self::new_with_db_path_and_lease_config(path, load_lease_config()?)
     }
 
+    #[cfg(test)]
     fn new_with_db_path_and_lease_config(
         path: impl AsRef<Path>,
         lease_config: LeaseConfig,
+    ) -> Result<Self> {
+        Self::initialize(path, lease_config, TEST_BOOTSTRAP.0.clone())
+    }
+
+    fn initialize(
+        path: impl AsRef<Path>,
+        lease_config: LeaseConfig,
+        bootstrap: Arc<stack_bootstrap::Hubu>,
     ) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let db_path = path.display().to_string();
@@ -365,6 +392,7 @@ impl ServerState {
         let governance = Arc::new(Mutex::new(governance));
         let budgets = budgets.with_repository(Arc::clone(&governance));
         let state = Self {
+            bootstrap,
             auth,
             users: Mutex::new(users),
             registration: Mutex::new(
@@ -1698,7 +1726,10 @@ struct LedgerEntryHttpResponse {
 fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
     let started_at = Instant::now();
     let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
-    let raw = read_http_request(&mut stream, started_at + HTTP_READ_TIMEOUT)?;
+    let raw = zeroize::Zeroizing::new(read_http_request(
+        &mut stream,
+        started_at + HTTP_READ_TIMEOUT,
+    )?);
     if raw.is_empty() {
         log_event(
             "debug",
@@ -1717,6 +1748,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
             (error.request, true)
         }
     };
+    drop(raw);
     let operational_probe = is_operational_probe(&request);
     if !operational_probe {
         log_event(
@@ -1771,11 +1803,11 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
 }
 
 fn is_operational_probe(request: &HttpRequest) -> bool {
-    // The marker only controls routine request logging. Routing still performs
-    // normal authentication, authorization, and failure diagnostics.
+    // Successful credential probes return only readiness. Authentication and
+    // failure diagnostics still apply to the marked executor route.
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/health" | "/version") => true,
-        ("GET", "/agents") => {
+        ("GET", "/spend/executor/reconciliation") => {
             request.query.len() == 1
                 && request.query.get("operational_probe").map(String::as_str)
                     == Some("gongbu_credential_check")
@@ -1801,7 +1833,7 @@ fn read_http_request_with_guard<R: Read>(
     mut prepare_read: impl FnMut(&mut R) -> Result<()>,
 ) -> Result<String> {
     let mut raw = Vec::new();
-    let mut chunk = [0_u8; 8192];
+    let mut chunk = zeroize::Zeroizing::new([0_u8; 8192]);
     let header_end = loop {
         if let Some(boundary) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
             let header_end = boundary + 4;
@@ -1815,7 +1847,7 @@ fn read_http_request_with_guard<R: Read>(
         }
 
         prepare_read(reader)?;
-        let bytes_read = reader.read(&mut chunk)?;
+        let bytes_read = reader.read(&mut *chunk)?;
         if bytes_read == 0 {
             if raw.is_empty() {
                 return Ok(String::new());
@@ -2028,11 +2060,11 @@ fn dispatch_route_locked(
                 }
             })
         }
-        ("GET", "/spend/executor/claim") => {
+        ("GET", "/spend/claims/show") | ("GET", "/spend/executor/claim") => {
             get_executor_claim(request.query.get("claim_id").map(String::as_str), state)
                 .map(to_json)
         }
-        ("GET", "/spend/executor/reconciliation") => {
+        ("GET", "/spend/claims/reconciliation") | ("GET", "/spend/executor/reconciliation") => {
             list_executor_claims_requiring_reconciliation(state).map(to_json)
         }
         ("POST", "/spend/executor/settle") => finalize_executor_spend(request.body, state, true),
@@ -2319,12 +2351,10 @@ fn spend_retry_error_response(error: &anyhow::Error) -> (u16, Option<Value>) {
     }
 }
 
-/// Which class of local bearer presented a request.
-///
-/// v0.3.1 has the owner credential, per-agent credentials and registration
-/// credentials. Executor credentials follow in v0.3.2.
+/// Which local credential presented a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CredentialClass {
+    Executor,
     Owner,
     Agent,
     /// Reads registration context and submits registrations.
@@ -2335,6 +2365,7 @@ impl CredentialClass {
     fn as_str(self) -> &'static str {
         match self {
             Self::Owner => "owner",
+            Self::Executor => "executor",
             Self::Agent => "agent",
             Self::Registration => "registration",
         }
@@ -2354,22 +2385,19 @@ enum RouteAccess {
     /// Owner bearer plus the owner's confirmation of this action. The default for any
     /// route without a declaration.
     OwnerAction,
-    /// Executor routes keep the shared owner bearer in v0.3.0 and move to a
-    /// signed, executor-scoped credential in v0.3.2.
+    /// Only the per-start Gongbu credential. Human reconciliation is an OwnerAction.
     Executor,
 }
 
 impl RouteAccess {
     fn admits(self, class: CredentialClass) -> bool {
         match (self, class) {
+            (Self::Executor, CredentialClass::Executor) => true,
+            (Self::Executor, _) | (_, CredentialClass::Executor) => false,
             (_, CredentialClass::Owner) => true,
             (Self::Agent, CredentialClass::Agent | CredentialClass::Registration)
             | (Self::RegistrationContext, CredentialClass::Registration) => true,
-            (Self::RegistrationContext, CredentialClass::Agent) => false,
-            (
-                Self::OwnerBearer | Self::OwnerAction | Self::Executor,
-                CredentialClass::Agent | CredentialClass::Registration,
-            ) => false,
+            _ => false,
         }
     }
 
@@ -2498,6 +2526,12 @@ const ROUTE_ACCESS: &[(&str, &str, RouteAccess)] = &[
     ("POST", "/spend/approval/resolve", RouteAccess::OwnerAction),
     // Executor routes keep the shared owner bearer until v0.3.2. Settle and
     // release with a reconciliation body are raised to OwnerAction.
+    ("GET", "/spend/claims/show", RouteAccess::OwnerBearer),
+    (
+        "GET",
+        "/spend/claims/reconciliation",
+        RouteAccess::OwnerBearer,
+    ),
     ("POST", "/spend/executor/validate", RouteAccess::Executor),
     ("POST", "/spend/executor/resolve", RouteAccess::Executor),
     ("POST", "/spend/executor/claim", RouteAccess::Executor),
@@ -2583,6 +2617,16 @@ fn is_public_route(request: &HttpRequest) -> bool {
     )
 }
 
+fn executor_refusal() -> agent_credentials::CredentialRefusal {
+    agent_credentials::CredentialRefusal {
+        status: 401,
+        error_code: "executor_credential_invalid",
+        action: "ask_owner",
+        message: "invalid executor credential. Report to the owner and do not retry another way"
+            .into(),
+    }
+}
+
 fn retired_shared_response(request: &HttpRequest, state: &ServerState) -> Option<HttpResponse> {
     if request
         .headers
@@ -2641,6 +2685,24 @@ fn authenticate_request(
         }
     }
 
+    if effective_route_access(request) == RouteAccess::Executor {
+        if request
+            .headers
+            .get("authorization")
+            .and_then(|h| h.split_once(' '))
+            .is_some_and(|(scheme, token)| {
+                scheme.eq_ignore_ascii_case("hubu-executor") && state.bootstrap.accepts(token)
+            })
+        {
+            return Ok(agent_credentials::Principal {
+                class: CredentialClass::Executor,
+                agent: None,
+                registration: None,
+            });
+        }
+        return Err(executor_refusal().into());
+    }
+
     let authorization = request
         .headers
         .get("authorization")
@@ -2665,6 +2727,8 @@ fn authenticate_request(
 fn spend_executor_guidance(state: &ServerState) -> Value {
     json!({
         "protocol_version": EXECUTOR_CONTRACT,
+        "executor_authentication": "Authorization: Hubu-Executor <per-start secret>. Only the managed Gongbu receives this credential.",
+        "owner_claim_views": ["GET /spend/claims/show?claim_id=CLAIM_ID", "GET /spend/claims/reconciliation"],
         "supported_protocol_versions": SUPPORTED_EXECUTOR_CONTRACTS,
         "amounts": {
             "accounting_scale": ACCOUNTING_SCALE,
@@ -7526,6 +7590,19 @@ lease_profiles:
         }
     }
 
+    fn with_test_authority(mut request: HttpRequest) -> HttpRequest {
+        if effective_route_access(&request) == RouteAccess::Executor {
+            request.headers.insert(
+                "authorization".into(),
+                format!(
+                    "Hubu-Executor {}",
+                    TEST_BOOTSTRAP.1.executor_token().as_str()
+                ),
+            );
+        }
+        request
+    }
+
     fn authenticated_json_request(path: &str, body: Value) -> HttpRequest {
         let (path, query) = split_path_and_query(path);
         let mut headers = HashMap::new();
@@ -7535,13 +7612,13 @@ lease_profiles:
             "authorization".to_string(),
             format!("Bearer {TEST_AUTH_TOKEN}"),
         );
-        HttpRequest {
+        with_test_authority(HttpRequest {
             method: "POST".to_string(),
             path,
             query,
             headers,
             body: body.to_string(),
-        }
+        })
     }
 
     fn approval_json_request(body: Value) -> HttpRequest {
@@ -7561,13 +7638,13 @@ lease_profiles:
             "authorization".to_string(),
             format!("Bearer {TEST_AUTH_TOKEN}"),
         );
-        HttpRequest {
+        with_test_authority(HttpRequest {
             method: "GET".to_string(),
             path,
             query,
             headers,
             body: String::new(),
-        }
+        })
     }
 
     fn set_test_spending_target(
@@ -8419,6 +8496,12 @@ lease_profiles:
             "/spend/executor/validate",
             "/spend/executor/validate",
         ),
+        ("GET", "/spend/claims/show", "/spend/claims/show"),
+        (
+            "GET",
+            "/spend/claims/reconciliation",
+            "/spend/claims/reconciliation",
+        ),
         ("POST", "/spend/executor/resolve", "/spend/executor/resolve"),
         ("POST", "/spend/executor/claim", "/spend/executor/claim"),
         ("GET", "/spend/executor/claim", "/spend/executor/claim"),
@@ -8475,6 +8558,9 @@ lease_profiles:
                 let agent = route(credential_request(method, sample, token), &state);
                 assert!(!agent.body.to_string().contains(token));
                 match access {
+                    RouteAccess::Executor => {
+                        assert_eq!(agent.body["error_code"], "executor_credential_invalid")
+                    }
                     RouteAccess::Agent => assert!(
                         !is_owner_authority_rejection(&agent) && agent.status != 401,
                         "agent credential must reach {method} {sample}: {:?}",
@@ -8482,7 +8568,6 @@ lease_profiles:
                     ),
                     RouteAccess::OwnerBearer
                     | RouteAccess::OwnerAction
-                    | RouteAccess::Executor
                     | RouteAccess::RegistrationContext => {
                         assert!(
                             is_owner_authority_rejection(&agent),
@@ -8495,7 +8580,34 @@ lease_profiles:
                 }
             }
 
+            let mut probe = credential_request(method, sample, TEST_AUTH_TOKEN);
+            probe.headers.insert(
+                "authorization".into(),
+                format!(
+                    "Hubu-Executor {}",
+                    TEST_BOOTSTRAP.1.executor_token().as_str()
+                ),
+            );
+            let executor = route(probe, &state);
+            assert_eq!(
+                executor.status != 401,
+                access == RouteAccess::Executor,
+                "{method} {sample} {:?}",
+                executor.body
+            );
+            assert!(!executor
+                .body
+                .to_string()
+                .contains(TEST_BOOTSTRAP.1.executor_token().as_str()));
             let owner = route(credential_request(method, sample, TEST_AUTH_TOKEN), &state);
+            if access == RouteAccess::Executor {
+                assert_eq!(owner.body["error_code"], "executor_credential_invalid");
+                assert!(!executor.body["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("no route for"));
+                continue;
+            }
             assert!(
                 !is_owner_authority_rejection(&owner) && owner.status != 401,
                 "owner credential must reach {method} {sample}: {:?}",
@@ -8517,6 +8629,46 @@ lease_profiles:
             );
         }
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn executor_secret_is_refused_for_public_unknown_and_owner_action_routes() {
+        let (_path, state) = credential_routes::temp_state("executor_boundaries");
+        for path in [
+            "/health",
+            "/version",
+            "/registration/guidance",
+            "/.well-known/hubu-agent-registration.json",
+            "/spend/executor/guidance",
+            "/.well-known/hubu-spend-executor.json",
+            "/unknown",
+        ] {
+            let mut request = public_request("GET", path);
+            request.headers.insert(
+                "authorization".into(),
+                format!(
+                    "Hubu-Executor {}",
+                    TEST_BOOTSTRAP.1.executor_token().as_str()
+                ),
+            );
+            let response = route(request, &state);
+            assert_eq!(response.status, 401, "{path}");
+        }
+        for path in ["/spend/executor/settle", "/spend/executor/release"] {
+            let mut request = authenticated_json_request(
+                path,
+                json!({"claim_id":"unknown","provider_reference":"test","evidence":"test"}),
+            );
+            request.headers.insert(
+                "authorization".into(),
+                format!(
+                    "Hubu-Executor {}",
+                    TEST_BOOTSTRAP.1.executor_token().as_str()
+                ),
+            );
+            assert_eq!(effective_route_access(&request), RouteAccess::OwnerAction);
+            assert_eq!(route(request, &state).status, 401);
+        }
     }
 
     #[test]
@@ -14830,7 +14982,7 @@ rules: []
         )));
         assert!(is_operational_probe(&public_request(
             "GET",
-            "/agents?operational_probe=gongbu_credential_check"
+            "/spend/executor/reconciliation?operational_probe=gongbu_credential_check"
         )));
         assert!(!is_operational_probe(&public_request("GET", "/agents")));
         assert!(!is_operational_probe(&public_request(
@@ -14839,11 +14991,11 @@ rules: []
         )));
         assert!(!is_operational_probe(&public_request(
             "GET",
-            "/agents?all=true&operational_probe=gongbu_credential_check"
+            "/spend/executor/reconciliation?all=true&operational_probe=gongbu_credential_check"
         )));
         assert!(!is_operational_probe(&public_request(
             "POST",
-            "/agents?operational_probe=gongbu_credential_check"
+            "/spend/executor/reconciliation?operational_probe=gongbu_credential_check"
         )));
         assert!(!is_operational_probe(&public_request(
             "GET",

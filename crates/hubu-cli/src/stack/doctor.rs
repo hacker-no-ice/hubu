@@ -1790,7 +1790,6 @@ fn required_opaque_keys(
     let mut keys = BTreeSet::new();
     if stack.gongbu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed) {
         if !uses_managed_gongbu_handoff(stack, credentials) {
-            keys.insert("gongbu_hubu".to_owned());
             keys.insert("gongbu_caller".to_owned());
         }
         if providers.mode == Some(ProviderMode::Live) {
@@ -2683,9 +2682,6 @@ hubu_agent = {}
 hubu_approval = {}
 hubu_reconciliation = {}
 gongbu_caller = {}
-[opaque.gongbu_hubu]
-service = "hubu-test"
-account = "gongbu-hubu"
 [opaque.gongbu_caller]
 service = "hubu-test"
 account = "gongbu-caller"
@@ -3287,9 +3283,6 @@ deliberately_unvalidated_external_shape = true
                 r#"schema_version = 1
 [files]
 gongbu_caller = {}
-[opaque.gongbu_hubu]
-service = "hubu-test"
-account = "gongbu-hubu"
 [opaque.gongbu_caller]
 service = "hubu-test"
 account = "gongbu-caller"

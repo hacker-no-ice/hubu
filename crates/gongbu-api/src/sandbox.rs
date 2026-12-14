@@ -161,7 +161,7 @@ pub struct HubuConfig {
     #[serde(default)]
     pub release: Option<HubuReleaseConfig>,
     #[serde(skip)]
-    runtime_bearer_token: Option<RuntimeSecret>,
+    runtime_client: Option<HubuClient>,
     #[serde(default)]
     pub endpoint: Option<String>,
     #[serde(default)]
@@ -184,21 +184,6 @@ pub struct HubuConfig {
     pub settle_fault: BoundaryFault,
     #[serde(default)]
     pub release_fault: BoundaryFault,
-}
-
-#[derive(Clone, Default)]
-struct RuntimeSecret(Vec<u8>);
-
-impl std::fmt::Debug for RuntimeSecret {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("<redacted>")
-    }
-}
-
-impl Drop for RuntimeSecret {
-    fn drop(&mut self) {
-        self.0.fill(0);
-    }
 }
 
 fn default_agent() -> String {
@@ -1365,11 +1350,10 @@ fn real_hubu_activities(
     if config.mode != BoundaryMode::Real {
         return invalid("production Hubu activities require real Hubu configuration");
     }
-    let client = HubuClient::new(config.endpoint.clone().expect("validated endpoint"));
-    let client = match &config.runtime_bearer_token {
-        Some(token) => client.with_bearer_token(token.0.clone()),
-        None => client,
-    };
+    let client = config
+        .runtime_client
+        .clone()
+        .unwrap_or_else(|| HubuClient::new(config.endpoint.clone().expect("validated endpoint")));
     Ok(ProductionHubuActivities::new(client, repository))
 }
 
@@ -1792,7 +1776,7 @@ mod tests {
             hubu: HubuConfig {
                 mode: hubu,
                 release: None,
-                runtime_bearer_token: None,
+                runtime_client: None,
                 endpoint: None,
                 allowlisted_hosts: vec![],
                 scoped_credential_reference: None,

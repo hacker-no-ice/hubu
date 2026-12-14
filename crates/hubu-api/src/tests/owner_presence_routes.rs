@@ -195,7 +195,7 @@ fn lower_budget_override_only_allows_a_decrease_from_the_current_revision() {
         ),
         (
             "/spend/executor/settle",
-            json!({ "claim_id": "fixture", "evidence": "fixture" }),
+            json!({ "claim_id": "fixture", "evidence": "fixture", "provider_reference": "fixture" }),
         ),
         (OVERRIDES, override_body("add_deny_rule", false)),
     ] {

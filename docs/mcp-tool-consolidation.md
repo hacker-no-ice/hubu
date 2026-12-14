@@ -134,7 +134,7 @@ arguments. Approval resume alone does not replace that path.
 ## Authority, approval and recovery
 
 `hubu_authorize_spend` can reserve budget and return an opaque continuation.
-External executors use the authenticated [executor contract](spend-executor-contract.md)
+The managed Gongbu uses the authenticated [executor contract](spend-executor-contract.md)
 to resolve, claim and settle or release that operation. Read-only validation
 alone is insufficient before irreversible provider work. Executor credentials
 and private operation keys are not model-authored tool arguments.
@@ -167,7 +167,7 @@ reports such an operation as terminal from its own token expiry. If Hubu cannot
 be reached, or returns a status the router cannot interpret, the result is
 `state: "unverified"`. It is non-terminal and never replacement-safe. The
 router does not write financial state; Hubu remains the only writer. See
-[Use Hubu with your own executor](external-executor.md). Gongbu-managed and
+[Executor support](external-executor.md). Gongbu-managed and
 governed operations keep their managed-execution status.
 Ambiguous billing requires evidence-based reconciliation. Claim discovery and
 both reconciliation tools remain available, with their existing human gates

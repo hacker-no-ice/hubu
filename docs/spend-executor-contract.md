@@ -3,12 +3,8 @@
 > This v4 contract maps one authorization to one potentially billable executor
 > call. Multi-call tasks use multiple independent v4 operations.
 
-This contract lets an external work service use Hubu for spend control without
-turning Hubu into the service that performs the work:
-
-```text
-Hubu controls spend; executors do work.
-```
+Only the launcher-managed Gongbu receives an executor credential. Hubu
+controls spend and Gongbu performs the work. Start both with `hubu stack start`.
 
 Gongbu can implement this contract for model calls, image generation, or other
 vendor-backed work. Hubu does not receive vendor credentials, provider payloads,
@@ -58,8 +54,28 @@ This page is the single normative description of the executor protocol
 (authorize, resolve, claim, then settle or release). The
 [spend lifecycle](spend-lifecycle.md) gives the concept overview, and
 [Gongbu execution](gongbu-execution.md) describes how the first-party executor
-implements it. To run your own executor behind MCP authorization, follow
-[Use Hubu with your own executor](external-executor.md).
+implements it.
+
+## Executor authentication
+
+Each process consumes one `hubu-bootstrap/v1` frame on stdin at startup.
+The [wire contract](../crates/stack-bootstrap/src/lib.rs) binds a random
+16-byte run ID to each service's material. Hubu receives a SHA-256 digest and
+the Ed25519 signing seed. Gongbu receives the 32-byte executor secret and
+the matching verification key. EOF terminates the frame. A missing, wrong-role,
+wrong-version, truncated or extra frame fails startup with `bootstrap_invalid`.
+
+Gongbu sends `Authorization: Hubu-Executor <64 lowercase hex digits>` for
+validate, resolve, claim, claim status, reconciliation queue, and executor
+settle and release. Hubu hashes the decoded secret and checks the digest
+in constant time. Bearers fail on these routes with `executor_credential_invalid`.
+The executor scheme fails on every other route, including public discovery.
+Restart the pair together to rotate credentials. There is no grace period.
+
+The owner CLI and UI use read-only `GET /spend/claims/show?claim_id=...`
+and `GET /spend/claims/reconciliation`. Human finalization requires the
+owner credential and confirmation. The MCP caller file cannot authorize
+any executor operation.
 
 Executors can check their lifecycle handling against the black-box
 [executor conformance suite](executor-conformance.md), which replays a
@@ -1003,10 +1019,9 @@ Reconciliation is an owner action (v0.3.0). The request body decides the
 class: an executor-shaped body stays on the executor route, and a
 reconciliation-shaped body needs the owner credential and the owner's
 confirmation of that reconciliation on the Mac. The retired
-`X-Hubu-Reconciliation-Capability` header is ignored. Executors send
-`X-Hubu-No-Prompt: 1` and never prompt the owner, so an executor that sends a
-reconciliation body gets `owner_presence_required`. See
-[owner presence](owner-presence.md).
+`X-Hubu-Reconciliation-Capability` header is ignored. An executor presenting its credential with a human
+reconciliation body gets `executor_credential_invalid` before any prompt.
+See [owner presence](owner-presence.md).
 
 The CLI is the direct operator surface:
 

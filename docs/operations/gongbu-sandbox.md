@@ -39,7 +39,10 @@ absolute destination that does not already exist.
 | Real | Mock | Real Hubu with deterministic provider output |
 | Real | Real | Explicitly guarded release dogfood |
 
-Real Hubu mode requires an exact immutable release and verifies published
+Real Hubu mode requires the sandbox to start the paired Hubu process so it
+can supply the per-start credential over stdin. Attaching to an external
+Hubu with a stored token is unsupported. Select an exact immutable release
+that accepts the startup frame. The sandbox verifies published
 checksums, provenance, product/source identity, and
 `hubu-spend-executor-v4.5`. Mutable release aliases are rejected.
 

@@ -35,15 +35,15 @@ where
 pub fn post_json_authenticated<T, R>(
     url: &str,
     body: &T,
-    bearer_token: Option<&[u8]>,
+    executor_token: Option<&[u8]>,
 ) -> Result<R, HttpClientError>
 where
     T: Serialize,
     R: for<'de> Deserialize<'de>,
 {
-    let target = HttpTarget::parse(url)?;
+    let target = HttpTarget::parse(url, executor_token.is_some())?;
     let body = serde_json::to_string(body)?;
-    let authorization = authorization_header(bearer_token)?;
+    let authorization = zeroize::Zeroizing::new(authorization_header(executor_token)?);
     let mut stream = TcpStream::connect((target.host.as_str(), target.port))?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -52,7 +52,7 @@ where
         "POST {} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         target.path,
         target.host_header(),
-        authorization,
+        authorization.as_str(),
         body.len(),
         body
     )?;
@@ -80,13 +80,13 @@ where
 
 pub fn get_json_authenticated<R>(
     url: &str,
-    bearer_token: Option<&[u8]>,
+    executor_token: Option<&[u8]>,
 ) -> Result<R, HttpClientError>
 where
     R: for<'de> Deserialize<'de>,
 {
-    let target = HttpTarget::parse(url)?;
-    let authorization = authorization_header(bearer_token)?;
+    let target = HttpTarget::parse(url, executor_token.is_some())?;
+    let authorization = zeroize::Zeroizing::new(authorization_header(executor_token)?);
     let mut stream = TcpStream::connect((target.host.as_str(), target.port))?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -95,7 +95,7 @@ where
         "GET {} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
         target.path,
         target.host_header(),
-        authorization,
+        authorization.as_str(),
     )?;
     stream.flush()?;
     stream.shutdown(Shutdown::Write)?;
@@ -117,7 +117,7 @@ fn authorization_header(token: Option<&[u8]>) -> Result<String, HttpClientError>
         return Ok(String::new());
     };
     let token = std::str::from_utf8(token).map_err(|_| HttpClientError::InvalidUrl {
-        url: "invalid bearer token".into(),
+        url: "invalid executor token".into(),
     })?;
     if token.is_empty()
         || token
@@ -125,10 +125,10 @@ fn authorization_header(token: Option<&[u8]>) -> Result<String, HttpClientError>
             .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
     {
         return Err(HttpClientError::InvalidUrl {
-            url: "invalid bearer token".into(),
+            url: "invalid executor token".into(),
         });
     }
-    Ok(format!("Authorization: Bearer {token}\r\n"))
+    Ok(format!("Authorization: Hubu-Executor {token}\r\n"))
 }
 
 fn split_head_and_body(raw: &str) -> (&str, &str) {
@@ -158,7 +158,7 @@ struct HttpTarget {
 }
 
 impl HttpTarget {
-    fn parse(url: &str) -> Result<Self, HttpClientError> {
+    fn parse(url: &str, authenticated: bool) -> Result<Self, HttpClientError> {
         let rest = url
             .strip_prefix("http://")
             .ok_or_else(|| HttpClientError::UnsupportedScheme { url: url.into() })?;
@@ -166,7 +166,16 @@ impl HttpTarget {
             Some((authority, path)) => (authority, format!("/{path}")),
             None => (rest, "/".to_string()),
         };
-        if authority.is_empty() || authority.contains('@') {
+        // Convert to an unbracketed numeric host for the socket API, including
+        // the unauthenticated health and version probes on IPv6.
+        if let Some(address) = stack_bootstrap::executor_socket(&format!("http://{authority}")) {
+            return Ok(Self {
+                host: address.ip().to_string(),
+                port: address.port(),
+                path,
+            });
+        }
+        if authenticated || authority.is_empty() || authority.contains('@') {
             return Err(HttpClientError::InvalidUrl { url: url.into() });
         }
         let (host, port) = match authority.rsplit_once(':') {
@@ -185,10 +194,15 @@ impl HttpTarget {
     }
 
     fn host_header(&self) -> String {
-        if self.port == 80 {
-            self.host.clone()
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        if self.port == 80 {
+            host
+        } else {
+            format!("{host}:{}", self.port)
         }
     }
 }
@@ -205,7 +219,7 @@ mod tests {
 
     #[test]
     fn parses_http_url_with_port_and_path() {
-        let target = HttpTarget::parse("http://127.0.0.1:8787/spend/executor/validate")
+        let target = HttpTarget::parse("http://127.0.0.1:8787/spend/executor/validate", true)
             .expect("url should parse");
         assert_eq!(target.host, "127.0.0.1");
         assert_eq!(target.port, 8787);
@@ -213,14 +227,26 @@ mod tests {
     }
 
     #[test]
+    fn executor_transport_rejects_ambiguous_destinations_before_connecting() {
+        let endpoint = "http://localhost:8787/spend/executor/claim";
+        assert!(HttpTarget::parse(endpoint, true).is_err());
+        assert!(HttpTarget::parse(endpoint, false).is_ok());
+        for authenticated in [true, false] {
+            let target = HttpTarget::parse("http://[::1]:8787/health", authenticated).unwrap();
+            assert_eq!(target.host, "::1");
+            assert_eq!(target.host_header(), "[::1]:8787");
+        }
+    }
+
+    #[test]
     fn rejects_userinfo_urls() {
-        let error =
-            HttpTarget::parse("http://localhost@vendor.example/spend").expect_err("reject url");
+        let error = HttpTarget::parse("http://localhost@vendor.example/spend", false)
+            .expect_err("reject url");
         assert!(error.to_string().contains("invalid URL"));
     }
 
     #[test]
-    fn authenticated_requests_send_one_bearer_header() {
+    fn authenticated_requests_send_one_executor_header() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let request = Arc::new(Mutex::new(String::new()));
@@ -248,7 +274,7 @@ mod tests {
             request
                 .lock()
                 .unwrap()
-                .matches("Authorization: Bearer secret-token")
+                .matches("Authorization: Hubu-Executor secret-token")
                 .count(),
             1
         );

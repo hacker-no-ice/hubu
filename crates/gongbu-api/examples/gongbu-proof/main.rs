@@ -96,7 +96,8 @@ async fn main() -> Result<(), Error> {
         return Err("expected private state directory and four loopback ports".into());
     };
     let state = Path::new(state);
-    let token = fs::read_to_string(state.join("auth.token"))?;
+    let bootstrap = stack_bootstrap::Gongbu::from_stdin()?;
+    let token = bootstrap.executor_token();
     let caller = fs::read_to_string(state.join("gongbu.token"))?;
     let limits = ArtifactLimits::default();
     let providers = catalog(provider.parse()?, limits.max_encoded_bytes)?;
@@ -112,7 +113,7 @@ async fn main() -> Result<(), Error> {
     artifacts.preflight()?;
     let hubu = Arc::new(ProductionHubuActivities::new(
         HubuClient::new(format!("http://127.0.0.1:{}", hubu.parse::<u16>()?))
-            .with_bearer_token(token.trim().as_bytes().to_vec()),
+            .with_bootstrap(bootstrap),
         repository.clone(),
     ));
     let address: reqwest::Url = format!("http://127.0.0.1:{}", temporal.parse::<u16>()?).parse()?;

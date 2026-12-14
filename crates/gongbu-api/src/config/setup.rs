@@ -1,8 +1,7 @@
 //! Narrow credential bootstrap used only by the launcher-managed local stack.
 
 use crate::{
-    hubu::HubuClient,
-    secrets::{MANAGED_CALLER_ACCOUNT, MANAGED_HUBU_ACCOUNT, MANAGED_STACK_SERVICE},
+    secrets::{MANAGED_CALLER_ACCOUNT, MANAGED_STACK_SERVICE},
     server::{SecretReferenceConfig, ServerConfig, ServerError},
 };
 use std::{
@@ -67,18 +66,15 @@ impl Drop for SecretBytes {
 
 pub fn bootstrap_managed(
     config_path: &Path,
-    hubu_token_file: &Path,
     caller_token_file: &Path,
     secret_dir: &Path,
 ) -> Result<&'static str, ServerError> {
     let config = ServerConfig::from_path(config_path)?;
     config.validate()?;
-    require_reference(&config.hubu.credential_reference, MANAGED_HUBU_ACCOUNT)?;
     require_reference(
         &config.authentication.bearer_credential_reference,
         MANAGED_CALLER_ACCOUNT,
     )?;
-    validate_safe_absolute(hubu_token_file)?;
     validate_safe_absolute(caller_token_file)?;
     validate_safe_absolute(secret_dir)?;
     prepare_private_directory(secret_dir)?;
@@ -89,17 +85,6 @@ pub fn bootstrap_managed(
         ));
     }
 
-    let hubu = SecretBytes::read(hubu_token_file)?;
-    HubuClient::new(&config.hubu.endpoint)
-        .with_bearer_token(hubu.expose().to_vec())
-        .check_credential()
-        .map_err(|_| {
-            ServerError::Invalid(
-                "managed Hubu credential was rejected by its protected endpoint".into(),
-            )
-        })?;
-
-    persist_refresh(&secret_dir.join("hubu-executor"), hubu.expose())?;
     let caller = if caller_token_file.exists() {
         let caller = SecretBytes::read(caller_token_file)?;
         validate_managed_caller(&caller)?;
@@ -107,11 +92,6 @@ pub fn bootstrap_managed(
     } else {
         SecretBytes::generated_caller()
     };
-    if caller.expose() == hubu.expose() {
-        return Err(ServerError::Invalid(
-            "managed credential classes must use distinct material".into(),
-        ));
-    }
     persist_exact(caller_token_file, caller.expose())?;
     Ok("managed Gongbu credential handoff ready")
 }
@@ -180,31 +160,6 @@ fn persist_exact(path: &Path, value: &[u8]) -> Result<(), ServerError> {
         }
         Err(_) => Err(credential_error()),
     };
-    let _ = fs::remove_file(temporary);
-    result
-}
-
-fn persist_refresh(path: &Path, value: &[u8]) -> Result<(), ServerError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_file() {
-                return Err(credential_error());
-            }
-            let existing = SecretBytes::read(path)?;
-            if existing.expose() == value {
-                return Ok(());
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return persist_exact(path, value);
-        }
-        Err(_) => return Err(credential_error()),
-    }
-    let temporary = write_staged_private(path, value)?;
-    let result = fs::rename(&temporary, path).map_err(|_| credential_error());
-    if result.is_ok() {
-        sync_parent(path);
-    }
     let _ = fs::remove_file(temporary);
     result
 }
@@ -302,8 +257,7 @@ mod tests {
         persist_exact(&path, b"caller-one").unwrap();
         persist_exact(&path, b"caller-one").unwrap();
         assert!(persist_exact(&path, b"caller-two").is_err());
-        persist_refresh(&path, b"caller-two").unwrap();
-        assert_eq!(SecretBytes::read(&path).unwrap().expose(), b"caller-two");
+        assert_eq!(SecretBytes::read(&path).unwrap().expose(), b"caller-one");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             fs::metadata(path).unwrap().permissions().mode() & 0o777,

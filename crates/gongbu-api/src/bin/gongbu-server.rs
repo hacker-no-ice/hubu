@@ -1,7 +1,7 @@
 use gongbu_api::server;
 use std::path::PathBuf;
 
-const HELP: &str = "gongbu-server\n\nUSAGE:\n    gongbu-server serve --config /absolute/path/gongbu.json\n    gongbu-server validate-config --config /absolute/path/gongbu.json\n    gongbu-server credentials bootstrap-managed --config CONFIG --hubu-token-file FILE --caller-token-file FILE --secret-dir DIR\n    gongbu-server --version\n\nThe persistent local Gongbu service. Hubu must be started independently. The bootstrap-managed command is an internal interface for launcher-owned local stacks.";
+const HELP: &str = "gongbu-server\n\nUSAGE:\n    gongbu-server serve --config /absolute/path/gongbu.json\n    gongbu-server validate-config --config /absolute/path/gongbu.json\n    gongbu-server credentials bootstrap-managed --config CONFIG --caller-token-file FILE --secret-dir DIR\n    gongbu-server --version\n\nThe persistent local Gongbu service. Start both services with hubu stack start. The bootstrap-managed command is an internal interface for launcher-owned local stacks.";
 
 #[tokio::main]
 async fn main() {
@@ -84,14 +84,13 @@ fn bootstrap_managed(args: &[String]) -> Result<(), Box<dyn std::error::Error + 
         }
         Ok(matches[0].clone())
     }
-    if args.len() != 8 {
+    if args.len() != 6 {
         return Err(std::io::Error::other(HELP).into());
     }
     let config = value(args, "--config")?;
-    let hubu = value(args, "--hubu-token-file")?;
     let caller = value(args, "--caller-token-file")?;
     let directory = value(args, "--secret-dir")?;
-    let result = gongbu_api::config::setup::bootstrap_managed(&config, &hubu, &caller, &directory)?;
+    let result = gongbu_api::config::setup::bootstrap_managed(&config, &caller, &directory)?;
     println!("{result}");
     Ok(())
 }

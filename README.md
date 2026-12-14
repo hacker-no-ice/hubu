@@ -131,8 +131,7 @@ Sandbox and live are the two supported modes; both start Gongbu by default. The
 show both modes.
 
 Decisions-only is a future advanced concept and is not supported. The existing
-reserve-and-settle accounting lifecycle remains in both modes. Custom executors
-on the versioned contract are an [advanced integration](docs/external-executor.md).
+reserve-and-settle accounting lifecycle remains in both modes. Only Gongbu receives [executor credentials](docs/external-executor.md).
 
 ### 3. Connect Codex
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the executor-neutral Hubu v4.5 conformance corpus against a real
 # hubu-server, once with the built-in executor side and once through the
-# external executor plugin protocol, then the legacy v4.4 corpus that cent
+# bundled reference plugin, then the legacy v4.4 corpus that cent
 # executors still use during the transition.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ python3 scripts/hubu-executor-conformance.py \
   --server-bin "${ROOT_DIR}/target/debug/hubu-server"
 python3 scripts/hubu-executor-conformance.py \
   --server-bin "${ROOT_DIR}/target/debug/hubu-server" \
-  --executor-command "python3 ${ROOT_DIR}/scripts/hubu-executor-conformance-reference-plugin.py"
+  --reference-plugin
 python3 scripts/hubu-executor-conformance.py \
   --server-bin "${ROOT_DIR}/target/debug/hubu-server" \
   --corpus "${ROOT_DIR}/fixtures/hubu-executor-conformance-v4.4.json"

@@ -10,20 +10,22 @@ mod transport;
 use self::transport as simple_http;
 pub use self::transport::HttpClientError;
 
-const CREDENTIAL_CHECK_PATH: &str = "/agents?operational_probe=gongbu_credential_check";
+const CREDENTIAL_CHECK_PATH: &str =
+    "/spend/executor/reconciliation?operational_probe=gongbu_credential_check";
 
 #[derive(Clone)]
 pub struct HubuClient {
     base_url: String,
-    bearer_token: Option<BearerToken>,
+    executor_token: Option<ExecutorToken>,
+    pub grant_verifier: Option<([u8; 16], [u8; 32])>,
 }
 
 #[derive(Clone)]
-struct BearerToken(Vec<u8>);
+struct ExecutorToken(Vec<u8>);
 
-impl Drop for BearerToken {
+impl Drop for ExecutorToken {
     fn drop(&mut self) {
-        self.0.fill(0);
+        zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 
@@ -33,8 +35,8 @@ impl std::fmt::Debug for HubuClient {
             .debug_struct("HubuClient")
             .field("base_url", &self.base_url)
             .field(
-                "bearer_token",
-                &self.bearer_token.as_ref().map(|_| "<redacted>"),
+                "executor_token",
+                &self.executor_token.as_ref().map(|_| "<redacted>"),
             )
             .finish()
     }
@@ -44,12 +46,18 @@ impl HubuClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: trim_trailing_slash(base_url.into()),
-            bearer_token: None,
+            executor_token: None,
+            grant_verifier: None,
         }
     }
 
-    pub fn with_bearer_token(mut self, token: impl Into<Vec<u8>>) -> Self {
-        self.bearer_token = Some(BearerToken(token.into()));
+    pub fn with_bootstrap(mut self, bootstrap: stack_bootstrap::Gongbu) -> Self {
+        self.grant_verifier = Some((bootstrap.run_id, bootstrap.verify_key));
+        self.with_executor_token(bootstrap.executor_token().as_bytes().to_vec())
+    }
+
+    pub(crate) fn with_executor_token(mut self, token: impl Into<Vec<u8>>) -> Self {
+        self.executor_token = Some(ExecutorToken(token.into()));
         self
     }
 
@@ -58,14 +66,14 @@ impl HubuClient {
     }
 
     pub fn health(&self) -> Result<serde_json::Value, HttpClientError> {
-        self.get_json("/health")
+        simple_http::get_json(&format!("{}/health", self.base_url))
     }
 
     pub fn version(&self) -> Result<HubuVersion, HttpClientError> {
-        self.get_json("/version")
+        simple_http::get_json(&format!("{}/version", self.base_url))
     }
 
-    /// Verify that the configured bearer reaches a protected Hubu route
+    /// Verify that the per-start credential reaches a protected Hubu route
     /// without performing an execution or mutating Hubu state.
     pub fn check_credential(&self) -> Result<serde_json::Value, HttpClientError> {
         self.get_json(CREDENTIAL_CHECK_PATH)
@@ -105,7 +113,7 @@ impl HubuClient {
             self.base_url,
             percent_encode_query(claim_id)
         );
-        match self.bearer_token.as_ref().map(|token| token.0.as_slice()) {
+        match self.executor_token.as_ref().map(|token| token.0.as_slice()) {
             Some(token) => simple_http::get_json_authenticated(&url, Some(token)),
             None => simple_http::get_json(&url),
         }
@@ -131,7 +139,7 @@ impl HubuClient {
         R: for<'de> Deserialize<'de>,
     {
         let url = format!("{}{}", self.base_url, path);
-        match self.bearer_token.as_ref().map(|token| token.0.as_slice()) {
+        match self.executor_token.as_ref().map(|token| token.0.as_slice()) {
             Some(token) => simple_http::post_json_authenticated(&url, body, Some(token)),
             None => simple_http::post_json(&url, body),
         }
@@ -142,7 +150,7 @@ impl HubuClient {
         R: for<'de> Deserialize<'de>,
     {
         let url = format!("{}{}", self.base_url, path);
-        match self.bearer_token.as_ref().map(|token| token.0.as_slice()) {
+        match self.executor_token.as_ref().map(|token| token.0.as_slice()) {
             Some(token) => simple_http::get_json_authenticated(&url, Some(token)),
             None => simple_http::get_json(&url),
         }

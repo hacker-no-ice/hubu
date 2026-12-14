@@ -33,8 +33,8 @@ const event = { record_id: 'lev_fixture', category: 'reconciliation_entry', outc
         if (url.pathname === '/api/hubu/governance/summary') data = { summary: { backlog: {} } };
         if (url.pathname === '/api/hubu/governance/records') data = { records: [event], summary: { backlog: {} } };
         if (url.pathname.endsWith('/lev_fixture/reconciliation')) data = { claim, receipt };
-        if (url.pathname === '/api/hubu/spend/executor/reconciliation') data = { claims: claim.reconciliation_required ? [claim] : [] };
-        if (url.pathname === '/api/hubu/spend/executor/claim') {
+        if (url.pathname === '/api/hubu/spend/claims/reconciliation') data = { claims: claim.reconciliation_required ? [claim] : [] };
+        if (url.pathname === '/api/hubu/spend/claims/show') {
           if (scenario === 'concurrent') claim = { ...claim, status: 'released', reconciliation_required: false };
           data = claim;
         }

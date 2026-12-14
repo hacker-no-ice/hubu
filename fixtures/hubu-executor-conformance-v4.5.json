@@ -10,7 +10,8 @@
       "conformance_short": 1
     },
     "credentials": {
-      "normal_bearer": "HUBU_AUTH_TOKEN; shared by agent-side, observer and executor-side requests",
+      "normal_bearer": "HUBU_AUTH_TOKEN for owner and observer requests",
+      "executor": "Hubu-Executor credential generated afresh for each isolated server start",
       "human_reconciliation_capability": "HUBU_RECONCILIATION_TOKEN; retired in v0.3.0 and ignored by Hubu. Human reconciliation is an owner action confirmed by owner presence (the runner's server uses the fixture provider); executor-side requests send X-Hubu-No-Prompt"
     }
   },
@@ -71,7 +72,7 @@
       "path": "/spend/executor/release"
     },
     "reconciliation_queue": {
-      "actor": "observer",
+      "actor": "executor",
       "method": "GET",
       "path": "/spend/executor/reconciliation"
     },
@@ -193,19 +194,19 @@
       "gongbu_activity_class": "proven"
     },
     "human_capability_missing": {
-      "trigger": "A reconciliation-shaped request from an executor carried only the normal bearer (executors send X-Hubu-No-Prompt and never prompt the owner).",
+      "trigger": "A reconciliation-shaped request from an executor carried only the executor credential.",
       "observed": {
-        "status": 403,
-        "error_contains": "needs the owner's confirmation on the Mac"
+        "status": 401,
+        "match": {"error_code": "executor_credential_invalid"}
       },
       "executor_action": "Executors never reconcile; surface the claim to a human.",
       "gongbu_activity_class": "proven"
     },
     "human_capability_invalid": {
-      "trigger": "A reconciliation-shaped request from an executor presented the normal bearer as the retired human capability, which Hubu ignores; without the owner's confirmation it is refused.",
+      "trigger": "A reconciliation-shaped request from an executor presented the executor credential as the retired human capability.",
       "observed": {
-        "status": 403,
-        "error_contains": "needs the owner's confirmation on the Mac"
+        "status": 401,
+        "match": {"error_code": "executor_credential_invalid"}
       },
       "executor_action": "Executors never reconcile; surface the claim to a human.",
       "gongbu_activity_class": "proven"

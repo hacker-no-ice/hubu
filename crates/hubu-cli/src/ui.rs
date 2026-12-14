@@ -810,8 +810,8 @@ fn allowed_route(method: &str, path: &str) -> Option<RouteAccess> {
         "/governance/summary",
         "/governance/overrides",
         "/governance/records",
-        "/spend/executor/claim",
-        "/spend/executor/reconciliation",
+        "/spend/claims/show",
+        "/spend/claims/reconciliation",
     ];
     const POST_ROUTES: &[&str] = &[
         "/init",

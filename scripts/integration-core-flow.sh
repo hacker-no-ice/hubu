@@ -101,7 +101,7 @@ cargo build --locked --bin hubu-server --bin hubu
 
 start_server() {
   HUBU_OWNER_PRESENCE_FIXTURE="$1" HUBU_DB_PATH="${DB_PATH}" \
-    "${ROOT_DIR}/target/debug/hubu-server" "${FLOW_ADDR}" >>"${SERVER_LOG}" 2>&1 &
+    python3 "${ROOT_DIR}/scripts/fixture_bootstrap.py" "${ROOT_DIR}/target/debug/hubu-server" "${FLOW_ADDR}" >>"${SERVER_LOG}" 2>&1 &
   SERVER_PID="$!"
   wait_for_server
 }

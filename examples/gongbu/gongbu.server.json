@@ -23,10 +23,6 @@
     "allowlisted_hosts": [],
     "expected_product_version": "REPLACE_WITH_EXACT_HUBU_PRODUCT_VERSION",
     "expected_executor_contract": "hubu-spend-executor-v4.5",
-    "credential_reference": {
-      "service": "gongbu.hubu",
-      "account": "local"
-    },
     "startup_policy": "wait",
     "startup_timeout_ms": 30000
   },

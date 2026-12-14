@@ -14,11 +14,13 @@ import time
 import urllib.error
 import urllib.request
 
+from fixture_bootstrap import FixtureBootstrap
+
 import fixture_agent
 
 
 @contextlib.contextmanager
-def server(binary, directory):
+def server(binary, directory, *, candidate=False):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         address = f"127.0.0.1:{probe.getsockname()[1]}"
@@ -26,7 +28,8 @@ def server(binary, directory):
     env = {k: v for k, v in os.environ.items() if not k.startswith("HUBU_")}
     env.update(HUBU_DB_PATH=str(directory / "hubu.sqlite3"), HUBU_OWNER_PRESENCE_PROVIDER="fixture")
     with (directory / "server.log").open("ab") as log:
-        proc = subprocess.Popen([binary, address], cwd=directory, env=env, stdout=log, stderr=log)
+        launch = FixtureBootstrap().start if candidate else subprocess.Popen
+        proc = launch([binary, address], cwd=directory, env=env, stdout=log, stderr=log)
         try:
             for _ in range(200):
                 if proc.poll() is not None:
@@ -82,7 +85,7 @@ def drill(released, candidate, root):
     shutil.copytree(original, upgrade)
     old_file = upgrade / "hubu.agent-token"
     retired = old_file.read_bytes()
-    with server(candidate, upgrade) as endpoint:
+    with server(candidate, upgrade, candidate=True) as endpoint:
         request = urllib.request.Request(endpoint + "/budgets", headers={"Authorization": "Bearer " + retired.decode().strip()})
         try:
             urllib.request.urlopen(request, timeout=5).close()

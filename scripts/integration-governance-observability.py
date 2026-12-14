@@ -104,7 +104,7 @@ class Qualification:
         self.hubu.stop()
 
     def http(self, method: str, path: str, body=None, *, expected=200, headers=None):
-        status, result = base.http(self.hubu.base, method, path, body, headers)
+        status, result = self.hubu.request(method, path, body, headers)
         check(status == expected, f"{method} {path}: expected {expected}, got {status}: {result}")
         return result
 

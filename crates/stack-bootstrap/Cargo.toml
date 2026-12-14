@@ -1,0 +1,21 @@
+[package]
+name = "stack-bootstrap"
+version = "0.3.1"
+description = "One-shot wire contract for local stack startup"
+edition.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["bootstrap", "credentials"]
+categories = ["authentication"]
+publish = false
+
+[dependencies]
+getrandom.workspace = true
+libc.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+ring = "0.17"
+subtle = "2"

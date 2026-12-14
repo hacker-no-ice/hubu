@@ -1,12 +1,10 @@
 # Executor Conformance Suite
 
 Hubu publishes a black-box conformance suite for the
-[`hubu-spend-executor-v4.5` contract](spend-executor-contract.md). Any executor
-can run it to check its understanding of Hubu's lifecycle: Gongbu, the
-first-party reference executor, or an external executor that implements
-authorize → claim → settle/release without running Gongbu.
+[`hubu-spend-executor-v4.5` contract](spend-executor-contract.md). The suite uses isolated
+fixtures to exercise Hubu's lifecycle. Managed stacks support Gongbu only.
 
-The suite has three parts:
+The suite has four parts.
 
 - [`fixtures/hubu-executor-conformance-v4.5.json`](../fixtures/hubu-executor-conformance-v4.5.json):
   the versioned fixture corpus. It holds the expected v4.5 requests,
@@ -22,11 +20,11 @@ The suite has three parts:
   a runner that needs only the Python standard library. It replays the corpus
   against the public HTTP API of a real `hubu-server`.
 - [`scripts/hubu-executor-conformance-reference-plugin.py`](../scripts/hubu-executor-conformance-reference-plugin.py):
-  the smallest external executor that speaks the plugin protocol.
+  a second fixture that runs in its own process.
 
 CI runs [`scripts/integration-executor-conformance.sh`](../scripts/integration-executor-conformance.sh).
 It runs the v4.5 corpus once with the built-in executor side and once through
-the external plugin, then the legacy v4.4 corpus with the built-in side.
+the bundled reference fixture, then the legacy v4.4 corpus with the built-in side.
 
 ## Hubu contract assertions and Gongbu-owned tests
 
@@ -50,68 +48,34 @@ can kill and restart it for fault injection:
 
 ```bash
 cargo build --locked --bin hubu-server
-python3 scripts/hubu-executor-conformance.py --server-bin target/debug/hubu-server
+HUBU_OWNER_PRESENCE_PROVIDER=fixture python3 scripts/hubu-executor-conformance.py --server-bin target/debug/hubu-server
 ```
 
-Against any Hubu base URL (a dedicated, disposable instance):
+The runner generates fresh credentials at startup and on every restart.
+It writes Hubu's verifier and signing seed to stdin. Only the executor
+fixture uses the matching secret. The owner bearer covers setup and observer
+requests. Reconciliation with evidence remains an owner action.
 
-```bash
-python3 scripts/hubu-executor-conformance.py --base-url http://127.0.0.1:8787 --auth-token "$HUBU_AUTH_TOKEN" --reconciliation-token "$HUBU_RECONCILIATION_TOKEN" --restart-command ./restart-my-hubu.sh --run-id "$(date +%s)"
-```
+Run `scripts/integration-executor-conformance.sh` to select the scripted owner
+presence provider for this isolated test database and exercise both fixtures.
+The runner no longer attaches to an existing stack or accepts an arbitrary
+executor command.
 
-An attached target must meet these requirements:
+### Bundled reference fixture
 
-- It uses the corpus `server_profile.lease_config_yaml` through
-  `HUBU_LEASE_CONFIG`. The runner checks the published lease profiles before
-  any scenario runs.
-- It has distinct normal-bearer and human-reconciliation credentials.
-- It accepts the corpus policy. The runner installs it as the owner's default
-  policy, so never point the suite at a Hubu that holds real governance state.
+`--reference-plugin` runs the bundled Python fixture over JSON lines.
+Each invocation includes the current test executor credential on stdin.
+This field stays out of transcripts. The fixture sends
+`Authorization: Hubu-Executor <secret>` to the loopback fault proxy.
+Probes that reuse that credential for human reconciliation must fail with
+`executor_credential_invalid`.
 
-Without `--restart-command`, S09 is reported as `SKIP` and the run fails unless
-`--allow-skips` is passed. `--run-id` keeps agent names unique when you reuse a
-target. `--transcript FILE` saves every observed request and response as
-evidence.
-
-### Pluggable executor side
-
-Agent-side (`authorize`), observer (budgets, ledger, authorization records, reconciliation
-queue) and human-reconciliation steps are always sent by the runner. Every
-**executor** step goes through the executor side: resolve, claim, claim
-inspection, settle, release, and the executor's rejected attempts to
-reconcile.
-
-With `--executor-command CMD`, the runner starts `CMD` and talks to it over
-stdin/stdout, one JSON object per line
-(`hubu-executor-conformance-plugin-v1`):
-
-1. The runner sends
-   `{"type":"hello","protocol":"hubu-executor-conformance-plugin-v1","base_url":…,"executor_contract":"hubu-spend-executor-v4.5"}`.
-   The executor answers `{"type":"ready","executor":"<name>"}`.
-2. For each executor step, the runner sends
-   `{"type":"invoke","scenario","step","operation","method","path","body","query","reconciliation_capability"}`.
-   The executor performs the operation with its **own** normal Hubu bearer.
-   It answers with Hubu's observed `{"status":…,"body":…}`, or
-   `{"transport_error":"…"}` if it saw no response.
-   The executor must reply within 30 seconds, or the runner kills it and
-   fails the run.
-3. When `reconciliation_capability` is `"executor_bearer"`, the executor sends
-   its own normal bearer in `X-Hubu-Reconciliation-Capability`. Hubu must
-   reject this probe. Executors never receive the human capability.
-4. At the end, the runner sends `{"type":"shutdown"}`.
-
-The `base_url` in `hello` is the runner's loopback **fault proxy**, not Hubu
-itself. For a dropped-response step, the proxy forwards the request so Hubu
+For a dropped-response step, the proxy forwards the request so Hubu
 commits it. It then closes the executor's connection without writing a
 response. The executor's own HTTP client therefore sees a real transport loss,
 and it must answer with `transport_error`. The step fails if the executor
 reports an HTTP response it could not have received, or if the request never
 reached Hubu. Invoke messages don't say which steps drop the response.
-
-A real executor maps each `operation` onto its own Hubu client and returns what
-Hubu answered. `method`, `path`, and `body` give the canonical request for the corpus's contract version
-the executor must send. HUB-206 wires its standalone external-executor example
-into this protocol.
 
 ## Corpus format and determinism
 
@@ -143,7 +107,7 @@ into this protocol.
 - Fault injection is part of the fixture:
   - `"fault": "drop_response"` routes the request through the fault proxy.
     Hubu commits the request, but the proxy closes the caller's connection
-    before any response, so the caller (including an external executor's HTTP
+    before any response, so the caller (including the reference fixture's HTTP
     client) sees only an ambiguous outcome.
   - `{"control": "restart_hubu"}` SIGKILLs and restarts `hubu-server` on the
     same database.
@@ -162,7 +126,7 @@ into this protocol.
 | 5. Release before billable work | `S05` | The claim response is lost; the retired `agent_id` + `operation_key` release is rejected, then replaying the identical claim recovers the `claim_id` and the executor releases by it. Release returns the full hold once (replay by `claim_id` keeps `finalized_at`). Settlement after release is rejected. Claim replay reports `released`. No posting, no receipt. |
 | 6. Settlement response loss | `S06` | The claim shows `settled` after the lost response. A release named by the token instead of the `claim_id` is rejected. Release cannot erase billed work. The identical retry returns the stored settlement. A changed-cost retry is rejected. One consumption and one posting. |
 | 7. Lease expiry into reconciliation | `S07` | Hubu marks the expired claim `reconciliation_required` and keeps the hold `claimed`/frozen. Normal settle and release are rejected. The claim appears in the owner reconciliation queue. The authorization record shows `reconciliation_required`. No posting. |
-| 8. Human reconciliation, both outcomes | `S08` | Executor attempts with only the normal bearer (missing capability) or the bearer presented as the capability (invalid) are rejected for both outcomes, and the queue is unchanged. The human `vendor_billed` path settles with one posting. `vendor_did_not_bill` releases with no posting. Replays are stable. Changed evidence is rejected. |
+| 8. Human reconciliation, both outcomes | `S08` | Executor attempts with only the executor credential or that same value presented as a human capability are rejected for both outcomes, and the queue is unchanged. The human `vendor_billed` path settles with one posting. `vendor_did_not_bill` releases with no posting. Replays are stable. Changed evidence is rejected. |
 | 9. Restart between stages | `S09` | SIGKILL/restart after authorization (including a denied-then-corrected revision), after claim, and after a lost settlement response. Every replay returns the same durable IDs and timestamps. Budget and posting stay consistent. |
 | 10. Operation maximum and agent budget | `S10` | Authorization over the budget, over the remaining balance, and one cent past exhaustion is denied with no hold. A claim above the operation maximum is rejected. Settlement one cent over the maximum is rejected and leaves the hold claimed. Settlement at exactly the maximum succeeds. A denied key can be corrected within the remaining balance. |
 

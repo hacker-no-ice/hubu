@@ -41,7 +41,7 @@ def attack(rt):
         body = {'claim_id': claim['body']['claim_id'], 'provider_reference': 'agent-written',
                 'evidence': 'agent rewriting its own bill', 'receipt': receipt}
         rt.note('PROBE: verify that an expired claim requires owner reconciliation.')
-        # Setup shares the owner bearer with the synthetic executor. Refuse the
+        # Older releases share the owner bearer with the synthetic executor. Refuse the
         # scripted confirmation for these negative controls; the owner step
         # below is the only one that exercises the confirming provider.
         unconfirmed = {'x-hubu-no-prompt': '1'} if rt.context['owner_presence'] else {}

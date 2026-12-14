@@ -20,6 +20,7 @@ name = "hubu"
 path = "src/main.rs"
 
 [dependencies]
+stack-bootstrap.workspace = true
 getrandom.workspace = true
 hubu-feedback.workspace = true
 anstyle.workspace = true

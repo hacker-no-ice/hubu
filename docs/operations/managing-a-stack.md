@@ -28,8 +28,10 @@ There is no `hubu stack restart` command. For an unchanged unhealthy or partial
 managed stack, run `hubu stack stop`, then `hubu stack start`.
 
 `stack start` runs doctor and render when needed. For a fully managed profile,
-it starts the final Hubu process, completes Gongbu's managed credential
-bootstrap, and starts Gongbu and its managed Temporal runtime. The client-owned
+it supplies a fresh per-start executor credential over separate stdin pipes,
+starts Hubu, prepares the stable MCP caller file, and starts Gongbu and its
+managed Temporal runtime. If a service exits, stop and start the whole stack.
+A single service cannot rejoin using the previous credential. The client-owned
 `hubu-unified-mcp` process is not part of the managed stack.
 
 ## Keep sandbox and live profiles separate
@@ -131,9 +133,8 @@ may still use terminal styling without changing the stored log lines.
 
 Managed Hubu omits routine request events for successful `GET /health`,
 `GET /version`, and Gongbu's marked
-`GET /agents?operational_probe=gongbu_credential_check` readiness probe.
-Unmarked agent-list reads and failed probes remain logged. The marker changes
-logging only; it conveys no caller identity or authorization. Structured logs
+`GET /spend/executor/reconciliation?operational_probe=gongbu_credential_check` readiness probe.
+Unmarked agent-list reads and failed probes remain logged. The marked request requires the per-start executor credential and returns only readiness. Structured logs
 remain bounded to one 10 MiB active file and four retained generations.
 
 ## Release lineage and signing

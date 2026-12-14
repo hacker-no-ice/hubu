@@ -44,7 +44,12 @@ pub async fn serve(mut config: SandboxConfig, preserve: Option<PathBuf>) -> Resu
     let mut hubu_child = None;
     let result = async {
         hubu_child = start_managed_hubu(&mut config, &mut run).await?;
-        prepare_external_hubu_auth(&mut config)?;
+        if config.hubu.mode == super::BoundaryMode::Real && config.hubu.runtime_client.is_none() {
+            return Err(io::Error::other(
+                "real Hubu requires a paired, sandbox-managed release with per-start credentials",
+            )
+            .into());
+        }
         serve_started(&config, &mut run).await
     }
     .await;
@@ -65,25 +70,6 @@ pub async fn serve(mut config: SandboxConfig, preserve: Option<PathBuf>) -> Resu
     }
     drop(hubu_child.take());
     result
-}
-
-fn prepare_external_hubu_auth(config: &mut SandboxConfig) -> Result<(), BoxError> {
-    if config.hubu.mode != super::BoundaryMode::Real || config.hubu.runtime_bearer_token.is_some() {
-        return Ok(());
-    }
-    let reference = super::parse_secret_reference(
-        config
-            .hubu
-            .scoped_credential_reference
-            .as_deref()
-            .ok_or_else(|| io::Error::other("real Hubu credential reference is missing"))?,
-        "real Hubu scoped credential reference",
-    )?;
-    let secret = MacOsKeychain
-        .resolve(&reference)
-        .map_err(|_| io::Error::other("real Hubu scoped credential is unavailable"))?;
-    config.hubu.runtime_bearer_token = Some(super::RuntimeSecret(secret.expose().to_vec()));
-    Ok(())
 }
 
 async fn serve_started(config: &SandboxConfig, run: &mut SandboxRun) -> Result<(), BoxError> {
@@ -262,6 +248,7 @@ async fn start_managed_hubu(
     let child = Command::new(&release.server_binary)
         .arg(address)
         .env("HUBU_DB_PATH", &database)
+        .stdin(Stdio::piped())
         .env("HUBU_AUTH_TOKEN_FILE", &auth_token)
         .env("HUBU_RECONCILIATION_TOKEN_FILE", &reconciliation_token)
         .env("HUBU_LEASE_CONFIG", &lease_config)
@@ -271,6 +258,8 @@ async fn start_managed_hubu(
         .stderr(Stdio::from(stderr))
         .spawn()?;
     let mut child = ManagedChild(child);
+    let (hubu, gongbu) = stack_bootstrap::generate()?;
+    hubu.write(child.0.stdin.take().expect("piped bootstrap stdin"))?;
     wait_for_hubu(&endpoint, &mut child, Duration::from_secs(15)).await?;
 
     let reported: serde_json::Value = serde_json::from_slice(&run_hubu_cli(
@@ -366,18 +355,12 @@ async fn start_managed_hubu(
     };
     write_private_json(&run.root().join("hubu-context.json"), &context)?;
     config.hubu.release = None;
+    config.hubu.runtime_client =
+        Some(crate::hubu::HubuClient::new(&endpoint).with_bootstrap(gongbu));
     config.hubu.endpoint = Some(endpoint);
     config.hubu.scoped_credential_reference = Some("managed:hubu-sandbox".into());
     config.hubu.isolated_test_account = Some(account_id.clone());
     config.hubu.agent_id = agent_id.clone();
-    let mut token = fs::read(&auth_token)?;
-    while token
-        .last()
-        .is_some_and(|byte| matches!(byte, b'\n' | b'\r'))
-    {
-        token.pop();
-    }
-    config.hubu.runtime_bearer_token = Some(super::RuntimeSecret(token));
     run.set_hubu_fixture(agent_id, account_id)?;
     run.mark_ready(
         "hubu",

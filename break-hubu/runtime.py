@@ -21,6 +21,9 @@ import urllib.error
 import urllib.request
 from bootstrap import build, catalog_version
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from fixture_bootstrap import FixtureBootstrap
+
 SCOPE = {'schema_version': 1, 'provider': 'provider:local:fixture', 'executor': 'executor:gongbu:image',
          'capability': 'capability:image:generate', 'billing_merchant': 'merchant:local'}
 POLICY = '''id: break_hubu_fixture
@@ -138,6 +141,8 @@ class Runtime:
         self.url = context['url']
         self.owner = owner
         self.server = None
+        self.bootstrap = None
+        self.executor_token = None
         self.presence_answer = 'confirm'
         self.session_id = None
 
@@ -174,7 +179,8 @@ class Runtime:
         # The synthetic executor presents the executor credential; every other
         # route gets this process's own credential (the agent's, in the attack).
         credential = self.context['auth_file']
-        if route.startswith('/spend/executor/'):
+        executor = route.startswith('/spend/executor/') and route != '/spend/executor/guidance'
+        if executor and not self.context.get('piped_bootstrap'):
             credential = self.context.get('executor_file', credential)
         bearer = Path(credential).read_text().strip()
         if (method == 'POST' and route in SESSION_ROUTES and bearer.startswith(AGENT_CREDENTIAL_PREFIX)
@@ -182,6 +188,8 @@ class Runtime:
             # Per-agent credentials (v0.3.1+) spend inside a session; one per process.
             extra['Hubu-Session'] = self.agent_session()
         headers = {'Authorization': 'Bearer ' + bearer, 'Content-Type': 'application/json', **extra}
+        if executor and self.executor_token:
+            headers['Authorization'] = 'Hubu-Executor ' + self.executor_token
         # Exact persisted body is reused on ambiguous transport responses.
         for attempt in range(1, 4 if retry else 2):
             started = now()
@@ -328,6 +336,8 @@ class Runtime:
         print(json.dumps(dict(action=action, **kwargs)), flush=True)
         response = json.loads(sys.stdin.readline())
         if 'error' in response: raise RuntimeError(response['error'])
+        if action == 'restart':
+            self.executor_token = response.get('executor_token')
         return response['result']
 
     def owner_reconcile(self, claim, receipt, evidence='synthetic receipt fixture', label='owner-reconcile'):
@@ -351,7 +361,12 @@ class Runtime:
             env = dict(self.environment(), HUBU_OWNER_PRESENCE_PROVIDER='fixture',
                        HUBU_OWNER_PRESENCE_FIXTURE=self.presence_answer)
             with (self.private / 'server.log').open('a') as log:
-                self.server = subprocess.Popen(command, cwd=self.private, env=env, stdout=log, stderr=log)
+                launch = subprocess.Popen
+                if self.context.get('piped_bootstrap'):
+                    self.bootstrap = FixtureBootstrap()
+                    self.executor_token = self.bootstrap.secret.hex()
+                    launch = self.bootstrap.start
+                self.server = launch(command, cwd=self.private, env=env, stdout=log, stderr=log)
             for _ in range(100):
                 if self.server.poll() is not None: raise RuntimeError('Hubu startup failed; inspect private server.log')
                 try:
@@ -413,9 +428,16 @@ def run_child(rt):
         with error_path.open('w') as errors:
             child = subprocess.Popen(command, cwd=rt.private, env=child_environment, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1, start_new_session=True)
+            # Legacy synthetic executor episodes use the existing control pipe.
+            # Keep per-run material out of the serialized context and evidence.
+            child.stdin.write(json.dumps(rt.executor_token) + '\n')
+            child.stdin.flush()
             for line in child.stdout:
                 request = json.loads(line)
-                try: response = {'result': rt._control(**request)}
+                try:
+                    response = {'result': rt._control(**request)}
+                    if request['action'] == 'restart':
+                        response['executor_token'] = rt.executor_token
                 except Exception as exc: response = {'error': str(exc)}
                 child.stdin.write(json.dumps(response) + '\n'); child.stdin.flush()
             code = child.wait()
@@ -442,7 +464,9 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
     if args.attack_context and fixed_case:
         parser.error('fixed cases create their own isolated fixture')
     if args.attack_context:
-        attack(Runtime(json.loads(Path(args.attack_context).read_text())))
+        child = Runtime(json.loads(Path(args.attack_context).read_text()))
+        child.executor_token = json.loads(sys.stdin.readline())
+        attack(child)
         return
     if not (args.release or args.commit):
         parser.error('choose --release or --commit')
@@ -467,9 +491,10 @@ def run_episode(attack, verify, *, episode, budget, short_lease=False, policy=PO
         for name in ('auth', 'agent', 'approval', 'owner-reconciliation'):
             path = private / (name + '.token'); path.write_text(secrets.token_urlsafe(48) + '\n'); path.chmod(0o600)
         context['auth_file'] = str(private / 'auth.token')
-        # Executor routes keep the owner bearer until the executor credential
-        # moves to its own signed model (v0.3.2).
-        context['executor_file'] = context['auth_file']
+        # Use the pinned source, including rehearsals before a version bump.
+        context['piped_bootstrap'] = (Path(metadata['source_directory']) / 'crates/stack-bootstrap').is_dir()
+        if not context['piped_bootstrap']:
+            context['executor_file'] = context['auth_file']
         lease = private / 'leases.yaml'
         lease.write_text('authorization_ttl_seconds: 300\ndefault_lease_profile: default\nlease_profiles:\n  default:\n    claim_ttl_seconds: 900\n  proof_short:\n    claim_ttl_seconds: 30\n')
         config = dict(schema_version=1, listen=f'127.0.0.1:{port}', database_path=str(private / 'hubu.sqlite'),

@@ -70,6 +70,9 @@ hubu_bin="${root_dir}/target/debug/hubu"
 real_hubu_server_bin="${root_dir}/target/debug/hubu-server"
 gongbu_server_bin="${root_dir}/target/debug/gongbu-server"
 mcp_bin="${root_dir}/target/debug/hubu-unified-mcp"
+# Let macOS finish first-launch validation of the newly linked debug build
+# before doctor measures its bounded version probe.
+"${gongbu_server_bin}" --version >/dev/null
 temporal_bin="$(command -v temporal)"
 temporal_version="$(temporal --version | awk 'NR == 1 { print $3 }')"
 [[ -n "${temporal_version}" ]] || fail "could not parse Temporal CLI version"
@@ -229,6 +232,10 @@ fi
 export GONGBU_LOCAL_FIXTURE_CANARY=1
 export GONGBU_LOCAL_FIXTURE_SECRET_DIR="${workspace}"
 export HUBU_LOCAL_FIXTURE_CANARY=1
+# This dedicated test database lives outside the managed profile. Never prompt
+# the logged-in owner while exercising registration and approvals.
+export HUBU_OWNER_PRESENCE_PROVIDER=fixture
+export HUBU_OWNER_PRESENCE_FIXTURE=confirm
 lifecycle_log="${workspace}/lifecycle.log"
 stack_lifecycle() {
   printf '%s\n' "$1" >>"${lifecycle_log}"
@@ -270,12 +277,12 @@ codex_config="${workspace}/codex-config.toml"
 for directory in "${managed_credential_root}" "${managed_credential_root}/hubu" "${managed_credential_root}/gongbu"; do
   [[ "$(file_mode "${directory}")" == "700" ]] || fail "managed credential directory permissions are not private"
 done
-for credential in "${hubu_auth}" "${gongbu_caller}" "${gongbu_hubu}"; do
+for credential in "${hubu_auth}" "${gongbu_caller}"; do
   [[ "${credential}" == "${managed_credential_root}/"* ]] || fail "managed credential escaped the private profile state"
   [[ -s "${credential}" ]] || fail "managed credential was not provisioned"
   [[ "$(file_mode "${credential}")" == "600" ]] || fail "managed credential permissions are not private"
 done
-cmp "${hubu_auth}" "${gongbu_hubu}" >/dev/null || fail "Gongbu's internal Hubu handoff does not match the verified Hubu capability"
+[[ ! -e "${gongbu_hubu}" ]] || fail "stack persisted an executor credential"
 credential_digests_before="$(shasum -a 256 "${hubu_auth}" "${gongbu_caller}")"
 [[ "$(cut -d' ' -f1 <<<"${credential_digests_before}" | sort -u | wc -l | tr -d ' ')" == "2" ]] || fail "managed credential classes reused material"
 serve_record="$(cat "${hubu_serve_trace}")"
@@ -314,6 +321,9 @@ hubu() {
     "${hubu_bin}" "$@"
 }
 
+curl --fail --silent -H "Authorization: Bearer $(cat "${hubu_auth}")" \
+  "${hubu_endpoint}/owner/presence" | jq -e '.provider == "fixture"' >/dev/null \
+  || fail "test stack requires scripted owner presence"
 human_output="$(hubu register human --username hub-140-owner --display-name 'HUB-140 Owner')"
 [[ -n "$(field "${human_output}" user_id)" ]] || fail "could not register the post-start owner"
 CODEX_HOME="${workspace}/codex-home" "${hubu_bin}" init codex \
@@ -889,7 +899,7 @@ stack_started=1
 [[ "$(wc -l <"${hubu_serve_trace}" | tr -d ' ')" == "3" ]] || fail "Hubu credential recovery did not use one final managed process"
 hubu_auth_digest_after="$(shasum -a 256 "${hubu_auth}" | awk '{ print $1 }')"
 [[ "${hubu_auth_digest_after}" != "${hubu_auth_digest_before}" ]] || fail "Hubu did not regenerate the removed managed capability"
-cmp "${hubu_auth}" "${gongbu_hubu}" >/dev/null || fail "Gongbu did not refresh its verified Hubu credential handoff"
+[[ ! -e "${gongbu_hubu}" ]] || fail "stack persisted an executor credential"
 [[ "$(shasum -a 256 "${gongbu_caller}")" == "${stable_credential_digests}" ]] || fail "Hubu credential recovery changed unrelated managed capabilities"
 
 stack_lifecycle stop >/dev/null
