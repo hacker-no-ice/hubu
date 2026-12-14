@@ -242,13 +242,7 @@ impl ProviderActivities for GenericProviderActivities {
             })
             .map_err(map_contract_error)?;
         }
-        self.secrets
-            .resolve(
-                &target
-                    .secret_reference()
-                    .map_err(|_| WorkflowActivityError::Proven("secret_unavailable".into()))?,
-            )
-            .map_err(|_| WorkflowActivityError::Proven("secret_unavailable".into()))?;
+        // No provider secret lookup before the signed claim is verified.
         Ok(())
     }
 
@@ -2804,7 +2798,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_flux_missing_credential_and_artifact_root_fail_before_claim_or_transport() {
+    fn signed_claim_conformance_with_managed_flux_and_no_provider_contact() {
         use crate::{
             artifact::{ArtifactLimits, LocalFsStorage},
             execution::{CreateExecutionParams, HubuTokenReference},
@@ -2895,7 +2889,7 @@ mod tests {
             }
             fn claim(&self, _: &Execution) -> Result<String, WorkflowActivityError> {
                 self.claims.fetch_add(1, Ordering::SeqCst);
-                Ok("claim-must-not-be-created".into())
+                Ok("fixture-claim".into())
             }
             fn validate_claim(&self, _: &Execution) -> Result<(), WorkflowActivityError> {
                 Ok(())
@@ -2993,35 +2987,53 @@ mod tests {
         let providers = ValidatedProviderCatalog::bind(targets, pricing, &registry).unwrap();
         let repository = Repository::in_memory().unwrap();
         let create = |suffix: &str| {
+            let scope = crate::execution_scope::for_target("flux", "flux2_api").unwrap();
+            let params = CreateExecutionParams {
+                account_id: "account".into(),
+                operation_key: format!("hubu-decision:qualification-{suffix}"),
+                hubu_authorization_id: format!("token-{suffix}"),
+                hubu_claim_id: None,
+                hubu_token_reference: HubuTokenReference::new(format!("token-{suffix}")).unwrap(),
+                authorized_units: 3_0000,
+                authorization_currency: "USD".into(),
+                normalized_input: json!({
+                    "prompt":"small blue circle","image_count":1,"image_size":"1k",
+                    "options":{"width":1024,"height":1024}
+                }),
+                input_hash: format!("hash-{suffix}"),
+                input_schema_version: 1,
+                target: target_name.clone(),
+                config_version: target_version.clone(),
+                workload_type: "image_generation".into(),
+                provider: "flux".into(),
+                adapter: "flux2_api".into(),
+                model: "flux-2-pro".into(),
+                provider_config_version: target_version.clone(),
+                provider_config_digest: target_digest.clone(),
+                pricing_snapshot: serde_json::to_value(&snapshot).unwrap(),
+                pricing_schema_version: i64::from(snapshot.schema_version),
+                execution_scope: Some(scope.clone()),
+                created_at: "2026-08-28T20:00:00Z".into(),
+            };
             repository
-                .create_execution(&CreateExecutionParams {
-                    account_id: "account".into(),
-                    operation_key: format!("qualification-{suffix}"),
-                    hubu_authorization_id: format!("token-{suffix}"),
-                    hubu_claim_id: None,
-                    hubu_token_reference: HubuTokenReference::new(format!("token-{suffix}"))
-                        .unwrap(),
-                    authorized_units: 3_0000,
-                    authorization_currency: "USD".into(),
-                    normalized_input: json!({
-                        "prompt":"small blue circle","image_count":1,"image_size":"1k",
-                        "options":{"width":1024,"height":1024}
-                    }),
-                    input_hash: format!("hash-{suffix}"),
-                    input_schema_version: 1,
-                    target: target_name.clone(),
-                    config_version: target_version.clone(),
-                    workload_type: "image_generation".into(),
-                    provider: "flux".into(),
-                    adapter: "flux2_api".into(),
-                    model: "flux-2-pro".into(),
-                    provider_config_version: target_version.clone(),
-                    provider_config_digest: target_digest.clone(),
-                    pricing_snapshot: serde_json::to_value(&snapshot).unwrap(),
-                    pricing_schema_version: i64::from(snapshot.schema_version),
-                    execution_scope: None,
-                    created_at: "2026-08-28T20:00:00Z".into(),
-                })
+                .create_execution_with_authorization(
+                    &params,
+                    &crate::execution::HubuAuthorizationSnapshot {
+                        account_id: params.account_id.clone(),
+                        agent_id: "agent".into(),
+                        operation_key: params.operation_key.clone(),
+                        decision_id: format!("qualification-{suffix}"),
+                        spend_auth_token_id: params.hubu_authorization_id.clone(),
+                        amount_units: params.authorized_units,
+                        currency: params.authorization_currency.clone(),
+                        execution_scope: scope,
+                        lease_profile: "default".into(),
+                        expires_at: "2099-01-01T00:00:00Z".into(),
+                        authorization_status: "available".into(),
+                        task_id: None,
+                        reason: "conformance".into(),
+                    },
+                )
                 .unwrap()
         };
         let missing_credential = create("missing-credential");
@@ -3055,11 +3067,11 @@ mod tests {
             missing_runner
                 .run_execution(&missing_credential.execution_id)
                 .unwrap(),
-            "failed"
+            "released"
         );
         assert_eq!(
             repository
-                .get_execution(&missing_credential.execution_id)
+                .get_provider_attempt_for_execution(&missing_credential.execution_id)
                 .unwrap()
                 .failure_code
                 .as_deref(),
@@ -3074,6 +3086,25 @@ mod tests {
             calls: AtomicUsize::new(0),
             available: true,
         });
+        crate::hubu::tests::exercise_signed_claim_refusals(
+            &repository,
+            create,
+            &GenericProviderActivities::new(
+                repository.clone(),
+                providers.clone(),
+                available_secrets.clone(),
+            ),
+            &ArtifactServiceActivities::new(
+                ArtifactService::new(
+                    repository.clone(),
+                    LocalFsStorage::new(valid_root.path()),
+                    ArtifactLimits::default(),
+                ),
+                || "now".into(),
+            ),
+        );
+        assert_eq!(available_secrets.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(transport_calls.load(Ordering::SeqCst), 0);
         let artifact_runner = PersistedExecutionRunner::new(
             repository.clone(),
             hubu.clone(),
@@ -3106,12 +3137,12 @@ mod tests {
                 .as_deref(),
             Some("artifact_preflight_failed")
         );
-        assert_eq!(available_secrets.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(available_secrets.calls.load(Ordering::SeqCst), 0);
 
+        assert!(repository
+            .get_provider_attempt_for_execution(&invalid_artifact_root.execution_id)
+            .is_err());
         for execution in [&missing_credential, &invalid_artifact_root] {
-            assert!(repository
-                .get_provider_attempt_for_execution(&execution.execution_id)
-                .is_err());
             assert_eq!(
                 repository
                     .count_artifacts_for_execution(&execution.execution_id)
@@ -3123,9 +3154,9 @@ mod tests {
                 .is_err());
         }
         assert_eq!(hubu.preflights.load(Ordering::SeqCst), 2);
-        assert_eq!(hubu.claims.load(Ordering::SeqCst), 0);
+        assert_eq!(hubu.claims.load(Ordering::SeqCst), 1);
         assert_eq!(hubu.settlements.load(Ordering::SeqCst), 0);
-        assert_eq!(hubu.releases.load(Ordering::SeqCst), 0);
+        assert_eq!(hubu.releases.load(Ordering::SeqCst), 1);
         assert_eq!(transport_calls.load(Ordering::SeqCst), 0);
     }
 
@@ -4176,10 +4207,10 @@ mod tests {
                     .iter()
                     .filter(|reference| { reference.0 == expected.0 && reference.1 == expected.1 })
                     .count(),
-                2
+                1
             );
         }
-        assert_eq!(resolved.len(), 6);
+        assert_eq!(resolved.len(), 3);
         drop(resolved);
         assert_eq!(
             artifacts

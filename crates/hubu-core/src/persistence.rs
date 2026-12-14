@@ -500,6 +500,48 @@ impl SqliteGovernanceRepository {
         lookup_policy_resource(&self.conn, owner_user_id, policy_id, false)
     }
 
+    /// Bind the exact signed answer before it leaves Hubu. A previous
+    /// run's signing key is neither retained nor needed for read-only recovery.
+    pub fn bind_executor_grant(
+        &self,
+        claim_id: &str,
+        grant_hash: &str,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO executor_grant_digests(claim_id,grant_hash) VALUES(?1,?2)",
+            params![claim_id, grant_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn active_executor_grant(
+        &self,
+        claim_id: &str,
+        token_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(String, DateTime<Utc>)>, StorageError> {
+        let record = self
+            .conn
+            .query_row(
+                "SELECT g.grant_hash,c.expires_at FROM executor_grant_digests g
+             JOIN spend_executor_claims c ON c.id=g.claim_id
+             JOIN spend_auth_tokens t ON c.spend_auth_token_id=t.id
+             JOIN budget_holds h ON h.executor_claim_id=c.id
+             WHERE c.id=?1 AND t.id=?2 AND c.status='claimed' AND h.status='claimed'
+             AND c.finalized_at IS NULL AND c.reconciled_at IS NULL AND c.settlement_id IS NULL
+             AND t.revoked_at IS NULL AND t.used_at IS NULL",
+                params![claim_id, token_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        parse_timestamp(&row.get::<_, String>(1)?)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(record.filter(|(_, expiry)| *expiry > now))
+    }
+
     pub fn save_executor_claim_with_budget_hold(
         &mut self,
         claim: &SpendExecutorClaimRecord,
@@ -1366,6 +1408,11 @@ impl SqliteGovernanceRepository {
                 reconciled_at TEXT,
                 reconciled_by_user_id TEXT,
                 FOREIGN KEY(spend_auth_token_id) REFERENCES spend_auth_tokens(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS executor_grant_digests (
+                claim_id TEXT PRIMARY KEY NOT NULL REFERENCES spend_executor_claims(id),
+                grant_hash TEXT NOT NULL CHECK(length(grant_hash)=64)
             );
 
             CREATE TABLE IF NOT EXISTS spend_authorization_voids (

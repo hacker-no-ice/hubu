@@ -685,6 +685,48 @@ impl Repository {
         }
         query_id(&c, id)
     }
+    pub(crate) fn accept_grant(
+        &self,
+        e: &Execution,
+        signed: &stack_bootstrap::grant::SignedGrant,
+    ) -> Result<bool> {
+        let body = serde_json::to_string(signed).map_err(|_| Error::Invalid("signed grant"))?;
+        let changed = self.0.lock().unwrap().execute(
+            "INSERT INTO hubu_claim_grants(spend_auth_token_id,execution_id,signed_json)
+             VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
+            params![e.hubu_token_reference.as_str(), e.execution_id, body],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub(crate) fn read_grant(&self, e: &Execution) -> Result<stack_bootstrap::grant::SignedGrant> {
+        let body:String=self.0.lock().unwrap().query_row(
+            "SELECT signed_json FROM hubu_claim_grants WHERE spend_auth_token_id=?1 AND execution_id=?2",
+            params![e.hubu_token_reference.as_str(),e.execution_id],|row|row.get(0))?;
+        serde_json::from_str(&body).map_err(|_| Error::Invalid("signed grant"))
+    }
+
+    pub(crate) fn check_single_use(
+        &self,
+        e: &Execution,
+        access: crate::workflow::ProviderAccess,
+    ) -> Result<bool> {
+        let connection = self.0.lock().unwrap();
+        let identity = params![e.hubu_token_reference.as_str(), e.execution_id];
+        match access {
+            crate::workflow::ProviderAccess::Submit => Ok(connection.execute(
+                "UPDATE hubu_claim_grants SET submitted=1
+                 WHERE spend_auth_token_id=?1 AND execution_id=?2 AND submitted=0
+                   AND NOT EXISTS(SELECT 1 FROM provider_attempts WHERE execution_id=?2
+                      AND (transmission_started_at IS NOT NULL OR provider_operation_id IS NOT NULL))
+                   AND NOT EXISTS(SELECT 1 FROM hubu_poll_checkpoints WHERE execution_id=?2)",
+                identity,
+            )? == 1),
+            crate::workflow::ProviderAccess::Poll => Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hubu_claim_grants WHERE spend_auth_token_id=?1 AND execution_id=?2 AND submitted=1)", identity, |r|r.get(0))?),
+        }
+    }
+
     pub fn set_claim(
         &self,
         id: &str,
@@ -879,8 +921,9 @@ impl Repository {
         }
         self.reject_registered_numbers([operation.deadline_unix_ms])?;
 
-        let connection = self.0.lock().unwrap();
-        let changed = connection.execute(
+        let mut connection = self.0.lock().unwrap();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
             "UPDATE provider_attempts SET provider_request_id=?1,provider_operation_id=?2,provider_polling_host=?3,provider_deadline_unix_ms=?4,operation_checkpointed_at=?5,provider_recovery_context_json=?6 WHERE provider_attempt_id=?7 AND outcome='started' AND completed_at IS NULL AND transmission_started_at IS NOT NULL AND provider_operation_id IS NULL AND provider_polling_host IS NULL AND provider_deadline_unix_ms IS NULL AND operation_checkpointed_at IS NULL",
             params![
                 operation.provider_request_id,
@@ -895,6 +938,19 @@ impl Repository {
                 attempt_id
             ],
         )?;
+        if changed == 1 {
+            tx.execute(
+                "INSERT INTO hubu_poll_checkpoints(execution_id, operation_hash)
+                 SELECT a.execution_id, ?2 FROM provider_attempts a
+                 JOIN hubu_claim_grants g ON g.execution_id=a.execution_id
+                 WHERE a.provider_attempt_id=?1 AND g.submitted=1",
+                params![
+                    attempt_id,
+                    Self::operation_hash(attempt_id, operation, checkpointed_at)
+                ],
+            )?;
+        }
+        tx.commit()?;
         drop(connection);
         if changed == 1 {
             return self.get_provider_attempt(attempt_id);
@@ -916,6 +972,56 @@ impl Repository {
         } else {
             Err(Error::Stale)
         }
+    }
+
+    fn operation_hash(
+        attempt_id: &str,
+        op: &AsyncProviderOperation,
+        checkpointed_at: &str,
+    ) -> String {
+        stack_bootstrap::grant::digest(serde_json::json!({
+            "provider_attempt_id": attempt_id, "operation":op, "checkpointed_at":checkpointed_at
+        }))
+    }
+
+    pub(crate) fn poll_checkpoint(&self, e: &Execution) -> Result<String> {
+        let attempt = self.get_provider_attempt_for_execution(&e.execution_id)?;
+        let invalid = || Error::Invalid("submitted provider operation");
+        let op = self.provider_operation(&attempt)?.ok_or_else(invalid)?;
+        let at = attempt
+            .operation_checkpointed_at
+            .as_deref()
+            .ok_or_else(invalid)?;
+        if e.status != "executing"
+            || self.get_execution(&e.execution_id)? != *e
+            || attempt.provider != e.provider
+            || attempt.outcome != "started"
+            || attempt.completed_at.is_some()
+            || attempt.transmission_started_at.is_none()
+            || op.deadline_unix_ms <= chrono::Utc::now().timestamp_millis()
+        {
+            return Err(invalid());
+        }
+        let hash = Self::operation_hash(&attempt.provider_attempt_id, &op, at);
+        let valid: bool = self.0.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM hubu_poll_checkpoints p
+             JOIN hubu_claim_grants g ON g.execution_id=p.execution_id
+             JOIN executions e ON e.execution_id=p.execution_id
+             WHERE p.execution_id=?1 AND p.operation_hash=?2 AND g.spend_auth_token_id=?3
+               AND g.submitted=1 AND e.status='executing' AND e.hubu_claim_id=?4
+               AND (SELECT count(*) FROM provider_attempts WHERE execution_id=p.execution_id)=1)",
+            params![
+                e.execution_id,
+                hash,
+                e.hubu_token_reference.as_str(),
+                e.hubu_claim_id
+            ],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(hash)
     }
 
     pub fn provider_operation(

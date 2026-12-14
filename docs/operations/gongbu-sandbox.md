@@ -1,7 +1,7 @@
 # Gongbu sandbox
 
 `gongbu-sandbox` is a disposable manual-test environment for the Gongbu API,
-Temporal worker, artifacts, and independently selectable Hubu and provider
+Temporal worker, artifacts, and selectable Hubu and provider
 boundaries. The persistent server remains the supported operator runtime.
 
 ## Install and start
@@ -35,7 +35,7 @@ absolute destination that does not already exist.
 | Hubu | Provider | Purpose |
 | --- | --- | --- |
 | Mock | Mock | Deterministic development and ordinary CI |
-| Mock | Real | Live provider with deterministic Hubu accounting |
+| Mock | Real | Refused. A real provider requires a signed grant from Hubu. |
 | Real | Mock | Real Hubu with deterministic provider output |
 | Real | Real | Explicitly guarded release dogfood |
 
@@ -44,7 +44,7 @@ can supply the per-start credential over stdin. Attaching to an external
 Hubu with a stored token is unsupported. Select an exact immutable release
 that accepts the startup frame. The sandbox verifies published
 checksums, provenance, product/source identity, and
-`hubu-spend-executor-v4.5`. Mutable release aliases are rejected.
+`hubu-spend-executor-v5`. Mutable release aliases are rejected.
 
 Real provider mode is potentially billable. It requires an operator-owned
 credential reference, frozen pricing, a positive minor-unit ceiling, and the

@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# Run the executor-neutral Hubu v4.5 conformance corpus against a real
-# hubu-server, once with the built-in executor side and once through the
-# bundled reference plugin, then the legacy v4.4 corpus that cent
-# executors still use during the transition.
+# Exercise Hubu v5 with both fixtures and Gongbu's refusal cases.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,8 +17,4 @@ python3 scripts/hubu-executor-conformance.py \
 python3 scripts/hubu-executor-conformance.py \
   --server-bin "${ROOT_DIR}/target/debug/hubu-server" \
   --reference-plugin
-python3 scripts/hubu-executor-conformance.py \
-  --server-bin "${ROOT_DIR}/target/debug/hubu-server" \
-  --corpus "${ROOT_DIR}/fixtures/hubu-executor-conformance-v4.4.json"
-
-printf 'integration-executor-conformance passed\n'
+cargo test --locked -p gongbu-api signed_claim_conformance

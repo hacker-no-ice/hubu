@@ -73,7 +73,7 @@ binary that knows only the legacy columns must use its matching pre-upgrade
 backup; do not use an upgraded database as a rollback mechanism.
 
 The precise-receipt migration does not change the executor contract version
-by itself. The current contract, v4.5, still accepts the legacy cents receipt
+by itself. The current contract, v5, still accepts the legacy cents receipt
 shape, and all four binaries must report the same contract version.
 New precise receipts carry exact amount, scale, currency, and the complete
 frozen pricing snapshot. If an older Hubu rejects that additive shape after a
@@ -230,9 +230,13 @@ Use these recovery dispositions when inspecting an interrupted execution:
   operation checkpoint committed, preserve the execution for reconciliation.
   Do not create a new operation key, resubmit the generation, or release the
   claim.
-- If the checkpoint committed, stop and start the stack. The worker resumes GET
-  polling for that same operation under the original deadline, with the same
-  `ProviderAttempt` and no second Hubu financial mutation.
+- If the checkpoint committed, a worker may resume GET polling and downloads
+  for that submitted operation under the original deadline. After a paired
+  restart or grant expiry, Gongbu still requires the submission marker,
+  the matching checkpoint and a [fresh signed inspection](../spend-executor-contract.md#read-only-recovery-of-a-submitted-operation)
+  of the active claim. If verification fails or the claim lease expired,
+  preserve the checkpoint and reconcile the original obligation with the owner.
+  Never submit a replacement job as part of recovery.
 
 An expired original deadline is not refreshed by restart. Execution detail
 stops recommending `reinspect`, Gongbu refuses to reopen the poll-existing

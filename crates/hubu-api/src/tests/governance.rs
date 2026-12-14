@@ -620,7 +620,7 @@ fn governance_snapshot_keeps_financial_backlog_after_confirmed_reconciliation() 
         .claim_ttl_seconds = 1;
     let (path, state, agent, auth) =
         setup_executor_authorization_with_lease_config("governance-financial", config);
-    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":500,"merchant":"gongbu.image"}).to_string(), &state).unwrap();
+    let claim = claim_executor_spend(json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string(), &state).unwrap();
     let owner = authenticated_user_context(&state).unwrap().user_id;
     let persisted = state
         .spend
@@ -796,7 +796,7 @@ fn reconciliation_detail_overlays_current_state_without_changing_history() {
         );
         let claim = claim_executor_spend(
             json!({"spend_auth_token_id":auth.auth_token_id,
-            "account_id":agent.account_id,"amount_cents":500,"merchant":"gongbu.image"})
+            "account_id":agent.account_id,"amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"})
             .to_string(),
             &state,
         )

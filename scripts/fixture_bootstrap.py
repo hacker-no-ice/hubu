@@ -5,6 +5,12 @@ import subprocess
 import sys
 
 
+def claim_binding():
+    """One deterministic synthetic image for conformance and integration claims."""
+    return {"target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": hashlib.sha256(b"fixed synthetic unit").hexdigest()}
+
+
 class FixtureBootstrap:
     def __init__(self):
         self.run = os.urandom(16)
@@ -14,7 +20,7 @@ class FixtureBootstrap:
     def hubu_frame(self):
         return b'hubu-bootstrap/v1\x01' + self.run + hashlib.sha256(self.secret).digest() + self.seed
 
-    def gongbu_frame(self):
+    def public_key_der(self):
         # RFC 8410 Ed25519 PKCS#8 -> SubjectPublicKeyInfo, over pipes only.
         private = bytes.fromhex('302e020100300506032b657004220420') + self.seed
         public = subprocess.check_output(
@@ -22,7 +28,10 @@ class FixtureBootstrap:
         prefix = bytes.fromhex('302a300506032b6570032100')
         if len(public) != len(prefix) + 32 or not public.startswith(prefix):
             raise RuntimeError('expected Ed25519 public key from OpenSSL')
-        return b'hubu-bootstrap/v1\x02' + self.run + self.secret + public[len(prefix):]
+        return public
+
+    def gongbu_frame(self):
+        return b'hubu-bootstrap/v1\x02' + self.run + self.secret + self.public_key_der()[-32:]
 
     def authorization(self, path, body, bearer):
         route = path.split('?')[0]

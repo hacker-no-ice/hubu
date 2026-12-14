@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from fixture_bootstrap import FixtureBootstrap
+from fixture_bootstrap import FixtureBootstrap, claim_binding
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -247,7 +247,8 @@ class Qualification:
             {
                 "spend_auth_token_id": authorization["auth_token_id"],
                 "account_id": agent["account_id"],
-                "contract_version": "hubu-spend-executor-v4.5",
+                "contract_version": "hubu-spend-executor-v5",
+                **claim_binding(),
                 "amount": resolved["amount"],
                 "execution_scope": resolved["execution_scope"],
             },
