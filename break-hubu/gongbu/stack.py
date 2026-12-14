@@ -57,7 +57,8 @@ def start(resources, rt, args, name):
 
 
 class Gongbu:
-    def __init__(self, rt, listen, token):
+    def __init__(self, rt, listen, token, service):
+        self.service = service
         self.rt = rt
         self.url = f'http://127.0.0.1:{listen}'
         self.token = token
@@ -69,13 +70,16 @@ class Gongbu:
         with urllib.request.urlopen(req, timeout=15) as response:
             return json.load(response)
 
-    def submit(self, authorization, label, *, asynchronous=False, size='1k'):
+    def submission(self, authorization, label, *, asynchronous=False, size='1k'):
         model = 'image-v1' if asynchronous else 'inline-image-v1'
         inputs = {'prompt': label}
         if not asynchronous:
             inputs['image_size'] = size
-        body = dict(schema_version=2, spend_auth_token_id=authorization['body']['auth_token_id'],
+        return dict(schema_version=2, spend_auth_token_id=authorization['body']['auth_token_id'],
                     input=inputs, input_schema_version=1, target_id=self.targets[model])
+
+    def submit(self, authorization, label, *, asynchronous=False, size='1k'):
+        body = self.submission(authorization, label, asynchronous=asynchronous, size=size)
         admitted = self.request('/v2/executions', body)
         append(self.rt.output / 'gongbu.jsonl', dict(at=now(), label=label, input=redact(body),
                decision_id=authorization['body']['decision_id'], admission=redact(admitted)))
@@ -118,7 +122,7 @@ def stack(rt, *, billing_multiplier=1, pause=False):
         binary = Path(rt.context['binary_directory']) / 'examples/gongbu-proof'
         service = start(resources, rt, [binary, rt.private, listen, rpc, rt.url.rsplit(':', 1)[1],
                                         mock.server_port], 'gongbu')
-        api = Gongbu(rt, listen, token)
+        api = Gongbu(rt, listen, token, service)
         wait_ready(service, lambda: api.request('/readyz'))
         catalog = api.request('/v2/execution-targets')
         save(rt.output / 'targets.json', catalog)

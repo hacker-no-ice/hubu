@@ -2707,11 +2707,16 @@ fn timestamp(value: DateTime<Utc>) -> String {
 }
 
 fn public_terminal_projection(lifecycle: &GongbuLifecycle) -> (&'static str, &'static str, bool) {
+    let refusal = crate::gongbu::refusal_code(lifecycle.outcome.as_deref());
     match lifecycle.status.as_str() {
         "succeeded" => ("succeeded", "execution_succeeded", true),
-        "failed" => ("failed", "execution_failed", true),
-        "released" => ("failed", "authorization_released", true),
-        "reconciliation_required" => ("reconciling", "provider_outcome_ambiguous", false),
+        "failed" => ("failed", refusal.unwrap_or("execution_failed"), true),
+        "released" => ("failed", refusal.unwrap_or("authorization_released"), true),
+        "reconciliation_required" => (
+            "reconciling",
+            refusal.unwrap_or("provider_outcome_ambiguous"),
+            false,
+        ),
         _ => ("reconciling", "execution_in_progress", false),
     }
 }

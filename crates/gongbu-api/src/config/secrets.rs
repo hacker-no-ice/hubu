@@ -47,8 +47,18 @@ impl SecretReference {
 pub enum SecretError {
     #[error("invalid operator secret reference")]
     InvalidReference,
+    #[error("provider vault locked")]
+    VaultLocked,
     #[error("operator secret unavailable")]
     Unavailable,
+}
+impl SecretError {
+    pub(crate) fn provider_code(&self) -> &'static str {
+        match self {
+            Self::VaultLocked => "vault_locked",
+            Self::InvalidReference | Self::Unavailable => "provider_key_missing",
+        }
+    }
 }
 pub type Result<T> = std::result::Result<T, SecretError>;
 

@@ -28,7 +28,7 @@ use crate::{
         ExecutionScheduler, PersistedExecutionRunner, StartedTemporalWorker, TemporalWorkerConfig,
     },
     workflow::{
-        ActivityError as WorkflowActivityError, ArtifactActivities, HubuActivities,
+        ActivityError as WorkflowActivityError, ArtifactActivities, HubuActivities, ProviderAccess,
         ProviderActivities, ProviderArtifact, ProviderSubmission, ProviderSuccess,
     },
 };
@@ -66,6 +66,7 @@ pub struct GenericProviderActivities {
     repository: Repository,
     providers: ValidatedProviderCatalog,
     secrets: Arc<dyn SecretProvider>,
+    hubu: Arc<dyn HubuActivities + Send + Sync>,
     /// Where edit requests load their input images; without it, a request
     /// that references one is released before anything is sent.
     input_artifacts: Option<ArtifactService>,
@@ -74,21 +75,43 @@ pub struct GenericProviderActivities {
 }
 
 impl GenericProviderActivities {
-    pub fn production(repository: Repository, providers: ValidatedProviderCatalog) -> Self {
-        Self::new(repository, providers, Arc::new(MacOsKeychain))
+    pub fn production(
+        repository: Repository,
+        providers: ValidatedProviderCatalog,
+        hubu: Arc<dyn HubuActivities + Send + Sync>,
+    ) -> Self {
+        Self::new(repository, providers, Arc::new(MacOsKeychain), hubu)
     }
 
     pub fn new(
         repository: Repository,
         providers: ValidatedProviderCatalog,
         secrets: Arc<dyn SecretProvider>,
+        hubu: Arc<dyn HubuActivities + Send + Sync>,
     ) -> Self {
         Self {
             repository,
             providers,
             secrets,
+            hubu,
             input_artifacts: None,
             reference_images: None,
+        }
+    }
+
+    fn observer<'a>(
+        &'a self,
+        execution: &'a Execution,
+        attempt_id: &'a str,
+        access: ProviderAccess,
+    ) -> DurableProviderTransportObserver<'a> {
+        DurableProviderTransportObserver {
+            repository: &self.repository,
+            attempt_id,
+            access,
+            execution,
+            hubu: self.hubu.as_ref(),
+            refusal: std::sync::OnceLock::new(),
         }
     }
 
@@ -252,14 +275,9 @@ impl ProviderActivities for GenericProviderActivities {
         attempt_id: &str,
     ) -> Result<ProviderSuccess, WorkflowActivityError> {
         let (target, adapter, request, normalized_input) = self.selected(execution)?;
-        let secret = self
-            .secrets
-            .resolve(
-                &target
-                    .secret_reference()
-                    .map_err(|_| WorkflowActivityError::Proven("secret_unavailable".into()))?,
-            )
-            .map_err(|_| WorkflowActivityError::Proven("secret_unavailable".into()))?;
+        let observer = self.observer(execution, attempt_id, ProviderAccess::Submit);
+        let secret = crate::secrets::resolve_selected(self.secrets.as_ref(), target)
+            .map_err(|error| WorkflowActivityError::Proven(error.provider_code().into()))?;
         let idempotency_key = ValidatedProviderCatalog::needs_stable_idempotency_key(target)
             .then(|| {
                 vendor_idempotency_key(
@@ -277,12 +295,9 @@ impl ProviderActivities for GenericProviderActivities {
                 &normalized_input,
                 &secret,
                 idempotency_key.as_deref(),
-                &DurableProviderTransportObserver {
-                    repository: &self.repository,
-                    attempt_id,
-                },
+                &observer,
             )
-            .map_err(map_provider_failure)?;
+            .map_err(|failure| observer.failure(failure))?;
         normalize_provider_success(outcome)
     }
 
@@ -292,14 +307,9 @@ impl ProviderActivities for GenericProviderActivities {
         attempt_id: &str,
     ) -> Result<ProviderSubmission, WorkflowActivityError> {
         let (target, adapter, request, normalized_input) = self.selected(execution)?;
-        let secret = self
-            .secrets
-            .resolve(
-                &target
-                    .secret_reference()
-                    .map_err(|_| WorkflowActivityError::Proven("secret_unavailable".into()))?,
-            )
-            .map_err(|_| WorkflowActivityError::Proven("secret_unavailable".into()))?;
+        let observer = self.observer(execution, attempt_id, ProviderAccess::Submit);
+        let secret = crate::secrets::resolve_selected(self.secrets.as_ref(), target)
+            .map_err(|error| WorkflowActivityError::Proven(error.provider_code().into()))?;
         let idempotency_key = ValidatedProviderCatalog::needs_stable_idempotency_key(target)
             .then(|| {
                 vendor_idempotency_key(
@@ -319,13 +329,10 @@ impl ProviderActivities for GenericProviderActivities {
                     images,
                     &secret,
                     idempotency_key.as_deref(),
-                    &DurableProviderTransportObserver {
-                        repository: &self.repository,
-                        attempt_id,
-                    },
+                    &observer,
                 )
             })
-            .map_err(map_provider_failure)?;
+            .map_err(|failure| observer.failure(failure))?;
         normalize_provider_submission(submission)
     }
 
@@ -338,32 +345,13 @@ impl ProviderActivities for GenericProviderActivities {
         let (target, adapter, request, normalized_input) = self
             .selected(execution)
             .map_err(|error| reconcile_local_poll_failure(error, operation))?;
-        let secret = self
-            .secrets
-            .resolve(&target.secret_reference().map_err(|_| {
-                reconcile_local_poll_failure(
-                    WorkflowActivityError::Proven("secret_unavailable".into()),
-                    operation,
-                )
-            })?)
-            .map_err(|_| {
-                reconcile_local_poll_failure(
-                    WorkflowActivityError::Proven("secret_unavailable".into()),
-                    operation,
-                )
-            })?;
+        let observer = self.observer(execution, attempt_id, ProviderAccess::Poll);
+        let secret = crate::secrets::resolve_selected(self.secrets.as_ref(), target)
+            .map_err(|error| WorkflowActivityError::Proven(error.provider_code().into()))
+            .map_err(|error| reconcile_local_poll_failure(error, operation))?;
         let outcome = adapter
-            .poll_observed(
-                &request,
-                &normalized_input,
-                &secret,
-                operation,
-                &DurableProviderTransportObserver {
-                    repository: &self.repository,
-                    attempt_id,
-                },
-            )
-            .map_err(map_provider_failure)?;
+            .poll_observed(&request, &normalized_input, &secret, operation, &observer)
+            .map_err(|failure| observer.failure(failure))?;
         normalize_provider_success(outcome)
             .map_err(|error| reconcile_local_poll_failure(error, operation))
     }
@@ -372,10 +360,57 @@ impl ProviderActivities for GenericProviderActivities {
 struct DurableProviderTransportObserver<'a> {
     repository: &'a Repository,
     attempt_id: &'a str,
+    access: ProviderAccess,
+    execution: &'a Execution,
+    hubu: &'a (dyn HubuActivities + Send + Sync),
+    refusal: std::sync::OnceLock<String>,
+}
+
+impl DurableProviderTransportObserver<'_> {
+    // An adapter can sleep between polls or load edit images for a long
+    // time. Recheck the live claim at each actual transport boundary.
+    fn permitted(&self) -> bool {
+        if self.refusal.get().is_some() {
+            return false;
+        }
+        // Only poll_existing has a durable submitted-operation checkpoint.
+        // An inline download during submit still needs the original grant.
+        let check = match self.access {
+            ProviderAccess::Submit => self.hubu.validate_claim(self.execution),
+            ProviderAccess::Poll => self
+                .hubu
+                .verify_provider_access(self.execution, ProviderAccess::Poll),
+        };
+        if let Err(error) = check {
+            let _ = self
+                .refusal
+                .set(crate::workflow::activity_error_code(error));
+            return false;
+        }
+        true
+    }
+
+    fn failure(&self, failure: ProviderFailure) -> WorkflowActivityError {
+        if let Some(code) = self.refusal.get() {
+            // Never release or resubmit when a transport guard refuses work.
+            return WorkflowActivityError::AmbiguousWithEvidence {
+                code: code.clone(),
+                request_id: failure.evidence.request_id,
+                operation_id: failure.evidence.operation_id,
+            };
+        }
+        map_provider_failure(failure)
+    }
 }
 
 impl ProviderTransportObserver for DurableProviderTransportObserver<'_> {
+    fn allow_submission(&self) -> bool {
+        matches!(self.access, ProviderAccess::Submit) && self.permitted()
+    }
     fn record(&self, interaction: ProviderTransportInteraction) -> bool {
+        if !self.permitted() {
+            return false;
+        }
         match interaction {
             ProviderTransportInteraction::Poll => {
                 self.repository.record_provider_poll(self.attempt_id)
@@ -542,9 +577,9 @@ pub fn provider_execution_runner(
     let artifact_now = now.clone();
     Arc::new(PersistedExecutionRunner::new(
         repository.clone(),
-        hubu,
+        hubu.clone(),
         Arc::new(
-            GenericProviderActivities::new(repository, providers, secrets)
+            GenericProviderActivities::new(repository, providers, secrets, hubu)
                 .with_input_artifacts(artifacts.clone()),
         ),
         Arc::new(ArtifactServiceActivities::new(artifacts, artifact_now)),
@@ -609,6 +644,7 @@ struct ApplicationState {
     api: Api,
     authenticator: Arc<dyn Authenticator>,
     ready: Arc<AtomicBool>,
+    hubu_ready: Arc<AtomicBool>,
 }
 
 /// Bind the v1 HTTP surface and poll the Temporal execution queue until shutdown.
@@ -630,6 +666,7 @@ where
                 dependencies.repository.clone(),
                 dependencies.providers.clone(),
                 dependencies.secrets.clone(),
+                dependencies.hubu.clone(),
             )
             .with_input_artifacts(dependencies.artifacts.clone())
             .with_reference_images(dependencies.reference_images.clone()),
@@ -692,10 +729,12 @@ where
     .with_redaction_attestation_secrets(redaction_attestation_secrets)
     .with_reference_images(dependencies.reference_images);
     let ready = Arc::new(AtomicBool::new(true));
+    let hubu_ready = Arc::new(AtomicBool::new(true));
     let state = ApplicationState {
         api,
         authenticator: dependencies.authenticator,
         ready: ready.clone(),
+        hubu_ready: hubu_ready.clone(),
     };
     let completion = worker.take_completion();
     let supervised_ready = ready.clone();
@@ -711,7 +750,7 @@ where
                 dependencies.dependency_check_interval,
                 dependencies.dependency_failure_grace,
                 dependencies.dependency_checker,
-                dependency_ready,
+                (dependency_ready, hubu_ready),
             ),
             supervised_ready,
         )
@@ -757,7 +796,7 @@ async fn monitor_temporal(
     interval: Duration,
     failure_grace: Duration,
     dependency_checker: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    ready: Arc<AtomicBool>,
+    (ready, hubu_ready): (Arc<AtomicBool>, Arc<AtomicBool>),
 ) -> Infallible {
     // The listener is exposed only after both Temporal polling and Hubu
     // compatibility have been positively proved during startup. Seed those
@@ -801,6 +840,7 @@ async fn monitor_temporal(
             Instant::now(),
             failure_grace,
         );
+        hubu_ready.store(hubu_health.is_ready(), Ordering::SeqCst);
         update_dependency_readiness(&ready, &temporal_health, &hubu_health);
     }
 }
@@ -1022,6 +1062,12 @@ async fn dispatch(State(state): State<ApplicationState>, request: Request<Body>)
         return json_transport(StatusCode::OK, json!({"status":"live"}));
     }
     if method == "GET" && path == "/readyz" {
+        if !state.hubu_ready.load(Ordering::SeqCst) {
+            return json_transport(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"status":"not_ready", "reason_code":"hubu_unavailable"}),
+            );
+        }
         return readiness_response(&state.ready);
     }
     if method == "GET" && path == "/version" {
@@ -1033,6 +1079,9 @@ async fn dispatch(State(state): State<ApplicationState>, request: Request<Body>)
     }
     if method == "POST" && path == "/v2/executions" && !state.ready.load(Ordering::SeqCst) {
         let schema_version = crate::http::SCHEMA_VERSION;
+        if !state.hubu_ready.load(Ordering::SeqCst) {
+            return into_axum(crate::http::ApiError::hubu_unavailable().response(schema_version));
+        }
         return json_transport(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"schema_version":schema_version,"error":{"code":"not_ready","message":"execution admission is temporarily unavailable"}}),
@@ -1714,6 +1763,7 @@ mod tests {
                 repository.clone(),
                 providers,
                 Arc::new(FixtureSecrets),
+                hubu.clone(),
             )),
             Arc::new(ArtifactServiceActivities::new(
                 artifact_service.clone(),
@@ -1992,6 +2042,7 @@ mod tests {
                     repository.clone(),
                     providers,
                     Arc::new(FixtureSecrets),
+                    hubu.clone(),
                 )
                 .with_input_artifacts(artifact_service.clone())
                 .with_reference_images(Some(
@@ -2764,6 +2815,7 @@ mod tests {
                 repository.clone(),
                 providers,
                 Arc::new(Secrets),
+                hubu.clone(),
             )),
             Arc::new(ArtifactServiceActivities::new(
                 ArtifactService::new(
@@ -2823,6 +2875,7 @@ mod tests {
 
         struct Secrets {
             calls: AtomicUsize,
+            locked: bool,
             available: bool,
         }
         impl SecretProvider for Secrets {
@@ -2830,6 +2883,9 @@ mod tests {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(reference.service(), "gongbu.bfl.test");
                 assert_eq!(reference.account(), "hub-172-fixture");
+                if self.locked {
+                    return Err(SecretError::VaultLocked);
+                }
                 if self.available {
                     Ok(crate::secrets::secret_for_test(
                         "synthetic-managed-flux-fixture",
@@ -3041,50 +3097,68 @@ mod tests {
         let hubu = Arc::new(Hubu::default());
 
         let valid_root = tempdir().unwrap();
-        let missing_secrets = Arc::new(Secrets {
-            calls: AtomicUsize::new(0),
-            available: false,
-        });
-        let missing_runner = PersistedExecutionRunner::new(
-            repository.clone(),
-            hubu.clone(),
-            Arc::new(GenericProviderActivities::new(
+        for (locked, code) in [(false, "provider_key_missing"), (true, "vault_locked")] {
+            let credential_execution = if locked {
+                create("locked-credential")
+            } else {
+                missing_credential.clone()
+            };
+            let missing_secrets = Arc::new(Secrets {
+                calls: AtomicUsize::new(0),
+                available: false,
+                locked,
+            });
+            let missing_runner = PersistedExecutionRunner::new(
                 repository.clone(),
-                providers.clone(),
-                missing_secrets.clone(),
-            )),
-            Arc::new(ArtifactServiceActivities::new(
-                ArtifactService::new(
+                hubu.clone(),
+                Arc::new(GenericProviderActivities::new(
                     repository.clone(),
-                    LocalFsStorage::new(valid_root.path()),
-                    ArtifactLimits::default(),
-                ),
+                    providers.clone(),
+                    missing_secrets.clone(),
+                    hubu.clone(),
+                )),
+                Arc::new(ArtifactServiceActivities::new(
+                    ArtifactService::new(
+                        repository.clone(),
+                        LocalFsStorage::new(valid_root.path()),
+                        ArtifactLimits::default(),
+                    ),
+                    || "now".into(),
+                )),
                 || "now".into(),
-            )),
-            || "now".into(),
-        );
-        assert_eq!(
-            missing_runner
-                .run_execution(&missing_credential.execution_id)
-                .unwrap(),
-            "released"
-        );
-        assert_eq!(
-            repository
-                .get_provider_attempt_for_execution(&missing_credential.execution_id)
-                .unwrap()
-                .failure_code
-                .as_deref(),
-            Some("secret_unavailable")
-        );
-        assert_eq!(missing_secrets.calls.load(Ordering::SeqCst), 1);
+            );
+            assert_eq!(
+                missing_runner
+                    .run_execution(&credential_execution.execution_id)
+                    .unwrap(),
+                "released"
+            );
+            assert_eq!(
+                repository
+                    .get_provider_attempt_for_execution(&credential_execution.execution_id)
+                    .unwrap()
+                    .failure_code
+                    .as_deref(),
+                Some(code)
+            );
+            assert_eq!(missing_secrets.calls.load(Ordering::SeqCst), 1);
 
+            let refused = repository
+                .get_execution(&credential_execution.execution_id)
+                .unwrap();
+            assert_eq!(refused.failure_code.as_deref(), Some(code));
+            assert!(refused
+                .failure_message_redacted
+                .unwrap()
+                .contains("Do not retry"));
+        }
         let blocked = tempdir().unwrap();
         let blocker = blocked.path().join("not-a-directory");
         fs::write(&blocker, b"blocked").unwrap();
         let available_secrets = Arc::new(Secrets {
             calls: AtomicUsize::new(0),
             available: true,
+            locked: false,
         });
         crate::hubu::tests::exercise_signed_claim_refusals(
             &repository,
@@ -3093,6 +3167,7 @@ mod tests {
                 repository.clone(),
                 providers.clone(),
                 available_secrets.clone(),
+                hubu.clone(),
             ),
             &ArtifactServiceActivities::new(
                 ArtifactService::new(
@@ -3112,6 +3187,7 @@ mod tests {
                 repository.clone(),
                 providers,
                 available_secrets.clone(),
+                hubu.clone(),
             )),
             Arc::new(ArtifactServiceActivities::new(
                 ArtifactService::new(
@@ -3153,10 +3229,10 @@ mod tests {
                 .get_receipt_for_execution(&execution.execution_id)
                 .is_err());
         }
-        assert_eq!(hubu.preflights.load(Ordering::SeqCst), 2);
-        assert_eq!(hubu.claims.load(Ordering::SeqCst), 1);
+        assert_eq!(hubu.preflights.load(Ordering::SeqCst), 3);
+        assert_eq!(hubu.claims.load(Ordering::SeqCst), 2);
         assert_eq!(hubu.settlements.load(Ordering::SeqCst), 0);
-        assert_eq!(hubu.releases.load(Ordering::SeqCst), 1);
+        assert_eq!(hubu.releases.load(Ordering::SeqCst), 2);
         assert_eq!(transport_calls.load(Ordering::SeqCst), 0);
     }
 
@@ -3640,8 +3716,8 @@ mod tests {
             }
         }
 
-        // Accepts "a lighthouse" as a job; loses the submission response for
-        // anything else. Polls report the job ready.
+        // Normal jobs need polling. The inline case returns a URL in the
+        // submission response. A lost response never authorizes a retry.
         #[derive(Clone, Default)]
         struct Transport {
             posts: Arc<Mutex<Vec<String>>>,
@@ -3659,6 +3735,14 @@ mod tests {
             ) -> Result<TransportResponse, TransportFailure> {
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
                 self.posts.lock().unwrap().push(prompt.clone());
+                if prompt == "instant" {
+                    return Ok(TransportResponse {
+                        status: 200,
+                        headers: BTreeMap::from([("x-request-id".into(), "req-inline".into())]),
+                        body: json!({"id":"job-inline","status":"Ready",
+                            "result":{"sample":"https://delivery.us1.async-image.test/out.png"}}),
+                    });
+                }
                 if prompt != "a lighthouse" {
                     return Err(TransportFailure::UnknownOutcome { request_id: None });
                 }
@@ -3698,7 +3782,11 @@ mod tests {
         }
 
         #[derive(Default)]
-        struct Hubu(AtomicUsize, Mutex<Vec<i64>>);
+        struct Hubu {
+            settlements: Mutex<Vec<i64>>,
+            reads: AtomicUsize,
+            inline_checks: AtomicUsize,
+        }
         impl HubuActivities for Hubu {
             fn preflight(&self, _: &Execution) -> Result<(), WorkflowActivityError> {
                 Ok(())
@@ -3706,7 +3794,28 @@ mod tests {
             fn claim(&self, _: &Execution) -> Result<String, WorkflowActivityError> {
                 Ok("claim".into())
             }
-            fn validate_claim(&self, _: &Execution) -> Result<(), WorkflowActivityError> {
+            fn validate_claim(&self, execution: &Execution) -> Result<(), WorkflowActivityError> {
+                if execution.operation_key == "async-inline" {
+                    self.inline_checks.fetch_add(1, Ordering::SeqCst);
+                }
+                // Simulate rotation after checkpointing. A stale submission
+                // grant can no longer authorize any reads.
+                if execution.operation_key == "async-ok" && self.reads.load(Ordering::SeqCst) > 0 {
+                    return Err(WorkflowActivityError::Proven(
+                        "authorization_signature_invalid".into(),
+                    ));
+                }
+                Ok(())
+            }
+            fn verify_provider_access(
+                &self,
+                execution: &Execution,
+                access: ProviderAccess,
+            ) -> Result<(), WorkflowActivityError> {
+                if matches!(access, ProviderAccess::Poll) {
+                    assert_eq!(execution.operation_key, "async-ok");
+                    self.reads.fetch_add(1, Ordering::SeqCst);
+                }
                 Ok(())
             }
             fn settle(
@@ -3715,11 +3824,9 @@ mod tests {
                 _: &str,
                 units: i64,
             ) -> Result<String, WorkflowActivityError> {
-                self.1.lock().unwrap().push(units);
-                Ok(format!(
-                    "settlement-{}",
-                    self.0.fetch_add(1, Ordering::SeqCst)
-                ))
+                let mut settlements = self.settlements.lock().unwrap();
+                settlements.push(units);
+                Ok(format!("settlement-{}", settlements.len()))
             }
             fn release(&self, _: &Execution) -> Result<(), WorkflowActivityError> {
                 Ok(())
@@ -3852,7 +3959,10 @@ mod tests {
             Some("req-ok")
         );
         // 0.5¢ per request + 3¢ per image, settled exactly once.
-        assert_eq!(hubu.1.lock().unwrap().as_slice(), [35_000]);
+        assert_eq!(hubu.settlements.lock().unwrap().as_slice(), [35_000]);
+        // One fresh proof before resolving the key, another before the
+        // status GET and a third before the artifact download.
+        assert_eq!(hubu.reads.load(Ordering::SeqCst), 3);
         assert_eq!(
             repository
                 .get_receipt_for_execution(&delivered.execution_id)
@@ -3871,6 +3981,17 @@ mod tests {
             .list_for_account(&lost.execution_id, "account")
             .unwrap()
             .is_empty());
+
+        let inline = create("async-inline", "instant");
+        assert_eq!(
+            runner.run_execution(&inline.execution_id, None).unwrap(),
+            "succeeded"
+        );
+        // Initial claim validation, the POST, and the inline download each
+        // check the current submission grant. No checkpoint was created.
+        assert_eq!(hubu.inline_checks.load(Ordering::SeqCst), 3);
+        assert_eq!(hubu.reads.load(Ordering::SeqCst), 3);
+        assert_eq!(transport.polls.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -4363,11 +4484,11 @@ mod tests {
         };
         assert_eq!(
             reconcile_local_poll_failure(
-                WorkflowActivityError::Proven("secret_unavailable".into()),
+                WorkflowActivityError::Proven("provider_key_missing".into()),
                 &checkpoint,
             ),
             WorkflowActivityError::AmbiguousWithEvidence {
-                code: "secret_unavailable".into(),
+                code: "provider_key_missing".into(),
                 request_id: Some("request-170".into()),
                 operation_id: Some("operation-170".into()),
             }

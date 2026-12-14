@@ -19,6 +19,37 @@ use crate::BackendClient;
 
 pub(crate) use transport::{CallOutcome, DurableCallError, DurableExecutionObservation};
 
+pub(crate) const HUBU_UNAVAILABLE: &str =
+    "Hubu is unavailable. Report to the owner and do not retry another way.";
+
+/// Never copy arbitrary backend diagnostics into operation status or guidance.
+pub(crate) fn refusal_code(code: Option<&str>) -> Option<&'static str> {
+    const CODES: &[&str] = &[
+        "hubu_unavailable",
+        "executor_credential_invalid",
+        "authorization_signature_invalid",
+        "authorization_expired",
+        "authorization_mismatch",
+        "authorization_replayed",
+        "vault_locked",
+        "provider_key_missing",
+        "hubu_request_rejected",
+        "hubu_claim_not_active",
+        "hubu_transport_ambiguous",
+    ];
+    CODES
+        .iter()
+        .copied()
+        .find(|candidate| Some(*candidate) == code)
+}
+
+pub(crate) fn refusal_guidance(code: Option<&str>) -> Option<&'static str> {
+    refusal_code(code).map(|code| match code {
+        "hubu_unavailable" => HUBU_UNAVAILABLE,
+        _ => "Report this refusal to the owner. Do not retry another way.",
+    })
+}
+
 const TARGET_ID_FIELDS: &[&str] = &["target_id"];
 const PRICING_SELECTOR_FIELDS: &[&str] = &["input.image_size"];
 const INPUT_ARTIFACT_FIELDS: &[&str] = &["input.input_images"];
