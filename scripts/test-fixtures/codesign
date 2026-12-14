@@ -7,7 +7,7 @@ case "${1:-}" in
     [[ "$#" -eq 7 && "$2" == --sign && "$3" == - && "$4" == --options &&
        "$5" == runtime && "$6" == --timestamp=none ]]
     case "${7##*/}" in
-      hubu|hubu-server) ;;
+      hubu|hubu-server|hubu-unified-mcp|gongbu-server) ;;
       *) exit 2 ;;
     esac
     printf '%s\n' "${marker}" >>"$7"
@@ -17,8 +17,11 @@ case "${1:-}" in
     grep -Fxq "${marker}" "$3"
     ;;
   --display)
-    [[ "$#" -eq 3 && "$2" == --verbose=2 ]]
-    grep -Fxq "${marker}" "$3"
+    [[ "$#" -eq 5 && "$2" == --verbose=2 && "$3" == --entitlements && "$4" == - ]]
+    grep -Fxq "${marker}" "$5"
+    if [[ "${STUB_CODESIGN_DEBUG:-0}" == 1 && "${5##*/}" == gongbu-server ]]; then
+      echo '<key>com.apple.security.get-task-allow</key><true/>'
+    fi
     if [[ "${STUB_CODESIGN_RUNTIME:-1}" == 1 ]]; then
       echo 'CodeDirectory v=20500 flags=0x10002(adhoc,runtime)' >&2
     else

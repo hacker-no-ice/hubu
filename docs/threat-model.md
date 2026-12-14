@@ -152,11 +152,33 @@ and model are self-reported. Sessions can span conversations.
 The [fixed C3 cases](../break-hubu/README.md) exercise this boundary on synthetic
 accounts. HUB-363 owns final release qualification and the owner balance check.
 
+### Managed live provider keys in v0.3.2
+
+The owner unlocks an [encrypted provider vault](operations/live-providers.md#ownership-and-credential-boundary)
+at each start. On macOS the default is a Secure Enclave key bound to
+the current biometric enrollment. Gongbu requests Touch ID for
+`hubu stack start`. Only approve it immediately after starting the stack
+yourself. For passphrase vaults the launcher sends the passphrase only to
+Gongbu over its startup pipe.
+Gongbu disables core dumps. The launcher checks the protected binaries and
+generated configuration before requesting an unlock. Review the staged
+files before installation and only respond to a prompt immediately after
+running the protected command yourself. A compromised staging environment
+or a convincing fake prompt can still expose the keys.
+
+The vault does not protect copies left in Keychain, CLI configuration or
+shell profiles. Remove copies and rotate any previously readable key.
+On the tested Mac, a process running under the same user could not obtain
+a task port for the hardened Gongbu build. The release checks require
+hardened runtime and reject the debug entitlement. The protection excludes
+debugging authorized by the owner, developer privileges and an owner
+approving a deceptive prompt. Ad hoc signing cannot bind the encrypted
+key blob exclusively to this application.
+This change covers provider keys. Hubu owner and agent bearer files have
+separate exposure and rotation rules.
+
 ### Later releases
 
-- **Key vault.** Loading Hubu and unified MCP credentials from the macOS
-  Keychain instead of files
-  ([HUB-112](https://linear.app/hubu/issue/HUB-112)).
 - **Tamper evidence and approval attestation.** Recording who approved what,
   with evidence that can be checked later
   ([HUB-87](https://linear.app/hubu/issue/HUB-87)).

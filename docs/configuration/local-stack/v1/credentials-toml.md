@@ -4,8 +4,7 @@
 local stack it contains only the schema version plus any provider references:
 
 See the [complete Gemini + FLUX example](examples.md#edit-credentialstoml) for
-copyable provider references and the exact macOS Keychain **Where**/**Account**
-mapping.
+copyable provider references and the vault lookup pairs.
 
 ```toml
 schema_version = 1
@@ -166,20 +165,22 @@ selection and revision semantics remain explicit in each target.
 ### FLUX provider contract credential
 
 For `hubu.flux-2-pro.text-to-image/v1`, create the BFL API key yourself and
-store it with the macOS **Keychain Access** app. Never paste, print, export, or
-shell the key, and never place it in an environment variable, command, source
-file, log, SQLite database, or support conversation. Hubu records only the
+store it with the protected `hubu provider-key set bfl_flux2_pro` command.
+New macOS vaults default to Touch ID. To choose a passphrase vault at
+creation, use `hubu provider-key set bfl_flux2_pro --passphrase`.
+Enter the key only at the private prompt and keep it out of environment
+variables, commands, source files, logs, SQLite and support conversations. Hubu records only the
 operator-chosen service/account lookup pair:
 
 ```toml
 [opaque.bfl_flux2_pro]
-service = "operator-owned BFL Keychain service"
-account = "operator-owned BFL Keychain account"
+service = "operator-owned BFL vault service"
+account = "operator-owned BFL vault account"
 ```
 
 The corresponding `[[contract_bindings]]` entry uses
-`credential = "bfl_flux2_pro"`. Doctor asks Keychain only whether that item is
-present; it does not request or compare its value and it does not call BFL.
+`credential = "bfl_flux2_pro"`. Doctor checks vault metadata and
+exposure without calling BFL.
 Apply the shared [live provider operations
 guide](../../../operations/live-providers.md), then read the
 [FLUX.2 provider contract](../../../operations/flux-provider-contract.md) before
@@ -200,9 +201,9 @@ For an advanced external file reference, do not overwrite a value in place:
 5. Keep the previous credential until the new generation is verified.
 6. Rerun `hubu init codex --stack-profile ...` when the handoff changes.
 
-For an opaque reference, create a new secret item or coordinate according to
-Gongbu's credential procedure, then change its `service` or `account`. Never
-copy secret values into TOML.
+For provider rotation, finish or reconcile pending work, stop the stack and
+use `hubu provider-key set` with the same alias and coordinates. Never copy
+secret values into TOML.
 
 ## Common mistakes
 

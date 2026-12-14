@@ -59,19 +59,17 @@ FLUX.2 Pro contract. Live execution can incur provider charges after this
 profile is validated, rendered, activated, started, and selected for a governed
 request.
 
-### Store two provider credentials in macOS Keychain
+### Choose two vault references
 
-Create the Google AI Studio API key and BFL API key with **Keychain Access**.
-The two items must use different lookup coordinates. In Hubu configuration:
+Give the Google AI Studio and BFL API keys separate service and account
+pairs. For a one-time import from an existing macOS Keychain, preserve the
+original lookup pair. A matching **Name** alone is insufficient.
 
-- `service` maps to the Keychain Access **Where** field;
-- `account` maps to the Keychain Access **Account** field; and
-- a matching **Name** alone is insufficient because Gongbu looks up the exact
-  **Where** and **Account** pair.
+- `service` maps to the Keychain Access **Where** field.
+- `account` maps to the Keychain Access **Account** field.
 
-Use the same non-secret **Where** and **Account** values below. Hubu and Gongbu
-must run as the macOS user allowed to access these Keychain items. Doctor checks
-that each exact reference exists without retrieving or printing its value.
+For new keys, choose distinct pairs and enter the values only at the vault
+prompt after the protected installation.
 
 ### Edit credentials.toml
 
@@ -90,8 +88,7 @@ account = "flux-image"
 ```
 
 The opaque table names are local aliases. Both Gemini contracts intentionally
-share `google_gemini`; FLUX uses the separate `bfl_flux` alias and Keychain
-item.
+share `google_gemini`; FLUX uses the separate `bfl_flux` alias and vault entry.
 
 ### Edit providers.toml
 
@@ -140,29 +137,21 @@ new contract is shipped.
 
 ### Validate with doctor
 
-`hubu stack doctor` is the authoritative validation path for the whole profile:
+`hubu stack doctor` is the authoritative validation path for the selected
+profile. A new profile reports `production_validated = false` until a generation has been
+rendered and checked by the production validator.
+
+Stop the stack and follow the [protected installation and vault setup](../../../operations/live-providers.md#install-a-protected-live-stack).
+Run `hubu stack render --stage-live` from the staging directory, review the
+generation and install the protected copies. Use the protected launcher to
+set or import the keys under `google_gemini` and `bfl_flux`.
 
 ```sh
-hubu stack doctor
+/Library/Hubu/bin/hubu stack doctor --json
 ```
 
-Follow its field-specific diagnostics until it reports `ready_to_render`.
-Doctor verifies the source shape, credential-reference existence, contract and
-target expansion, selector-complete rational pricing, and live-spend gate
-without printing a credential or contacting a provider. For a new profile,
-doctor reports `production_validated = false` until a generation has been
-rendered. Render it, then rerun doctor so its contract readiness report confirms
-the rendered generation passed production validation:
-
-```sh
-hubu stack render
-hubu stack doctor
-```
-
-Use `--json` for the same authoritative results in automation. Do not replace
-doctor with a manual live-profile checklist. Review the generation before
-activation as described in
-[Managing a local stack](../../../operations/managing-a-stack.md#apply-a-configuration-change).
+Address any exposure warnings before starting. Doctor and rendering do not
+contact providers or verify that a key will be accepted.
 
 Advanced raw-provider configuration, external Hubu/Gongbu/Temporal ownership,
 and provider-specific recovery details remain available in the

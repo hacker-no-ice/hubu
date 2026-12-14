@@ -16,6 +16,7 @@ publish = false
 local-fixture-canary = []
 
 [dependencies]
+provider-vault.workspace = true
 stack-bootstrap.workspace = true
 zeroize.workspace = true
 serde.workspace = true

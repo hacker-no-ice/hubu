@@ -232,7 +232,7 @@ export function StackBento({ policy }: { policy: PolicyExcerpt }) {
               </div>
               <div className="t-keys">
                 <h3>Connect provider keys</h3>
-                <p>Keep your BFL and Google AI Studio keys in macOS Keychain. <code>credentials.toml</code> names them; <code>providers.toml</code> binds each model to a key and caps what any single request may cost.</p>
+                <p>In v0.3.2, use the <a href="/configuration/local-stack/v1/examples#live-gemini-developer-api-and-flux2">protected launcher and vault</a>. <code>credentials.toml</code> names each key. <code>providers.toml</code> binds models to keys and caps request cost.</p>
                 <pre className="term toml">
                   <span className="c"># providers.toml</span>{"\n"}
                   <span className="k">[[contract_bindings]]</span>{"\n"}

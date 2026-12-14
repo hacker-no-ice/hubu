@@ -20,6 +20,8 @@ name = "hubu"
 path = "src/main.rs"
 
 [dependencies]
+zeroize.workspace = true
+provider-vault.workspace = true
 stack-bootstrap.workspace = true
 getrandom.workspace = true
 hubu-feedback.workspace = true

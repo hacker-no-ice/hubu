@@ -59,7 +59,7 @@ verify_package() {
   if [[ "${target}" == *-apple-darwin ]]; then
     PATH="${root_dir}/scripts/test-fixtures:${PATH}" \
       "${root_dir}/scripts/sign-hubu-macos-binaries.sh" verify "${package_dir}"
-  elif grep -Fq '# hardened ad hoc signature fixture' "${package_dir}/hubu" "${package_dir}/hubu-server"; then
+  elif grep -Fq '# hardened ad hoc signature fixture' "${package_dir}/"{hubu,hubu-server,hubu-unified-mcp,gongbu-server}; then
     echo "release packaging signed binaries for a non-macOS target" >&2
     exit 1
   fi
@@ -122,7 +122,7 @@ for target in "${packaging_test_targets[@]}"; do
   verify_package "${target}"
 done
 
-if grep -Fq '# hardened ad hoc signature fixture' "${test_dir}/bin/hubu" "${test_dir}/bin/hubu-server"; then
+if grep -Fq '# hardened ad hoc signature fixture' "${test_dir}/bin/"{hubu,hubu-server,hubu-unified-mcp,gongbu-server}; then
   echo "release packaging modified its input binaries" >&2
   exit 1
 fi

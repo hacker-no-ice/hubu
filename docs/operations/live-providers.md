@@ -15,7 +15,7 @@ contract pages; the provider sections below summarize them and add the
 provider-specific qualification steps.
 
 Begin with the [complete Gemini + FLUX profile](../configuration/local-stack/v1/examples.md#live-gemini-developer-api-and-flux2)
-for the copyable `credentials.toml` and `providers.toml`, Keychain field
+for the copyable `credentials.toml` and `providers.toml`, vault reference
 mapping, frozen targets and pricing, and doctor-based validation flow.
 
 Live provider execution can incur charges. Ordinary tests, demos, CI, catalog
@@ -44,27 +44,87 @@ provider-attempt evidence, Temporal recovery, receipts, and artifacts. Their
 processes, databases, credentials, artifacts, and failure domains remain
 separate even in one managed local stack.
 
-Gongbu resolves provider credentials from the logged-in operator's macOS
-Keychain. Configuration contains only an opaque local alias whose `service` and
-`account` locate the Keychain item. Never place secret values in JSON, TOML,
-environment variables, command arguments, SQLite, Temporal payloads, fixtures,
-logs, source control, documentation, or support messages.
+The managed live stack stores provider keys in an encrypted vault in the
+profile at `state/vault/provider-keys.v1`. Only the owner enters keys at a
+private terminal. The `service` and `account` in each `credentials.toml`
+reference identify an entry in that vault. Never put a key or passphrase in a
+command, environment variable, config file, log, support message or chat.
 
-Create or rotate the secret with Keychain Access so its value never appears on
-a command line, and never paste it into Hubu. Run Gongbu as the macOS user
-allowed to access the item. A missing item, denied access, or missing
-credential reference fails before an authorization claim, `ProviderAttempt`
-creation, or provider traffic.
+### Install a protected live stack
 
-Treat the selected Keychain `service` and `account` as part of the immutable
-provider-target revision. Do not change those coordinates while an execution
-can still resume: doing so would make its frozen target digest unavailable. To
-rotate, first let submitted work finish or preserve ambiguous work for
-reconciliation, stop the stack, and verify no execution still depends on the
-old credential. Then replace the value yourself in the same Keychain item,
-keeping its coordinates stable, restart Gongbu, and rerun catalog, doctor,
-render, review, and activation. Never make a replacement provider call merely
-to test recovery.
+New macOS vaults use Touch ID by default. Use a passphrase vault if this
+Mac lacks an enrolled Touch ID device or if you need a portable vault.
+Keep existing deployments on a qualified build until the upgrade has
+been verified. Sandbox profiles do not need this installation.
+
+1. Stop the stack. Use the [exact source installer](releases.md#install-an-exact-release-from-source-macos)
+   as the logged-in owner. Check all four binaries against the reviewed build.
+   Set `bin` below to that staging directory. Use a separate live profile with
+   the provider aliases and bindings filled in. Live profiles use the final
+   paths under `/Library/Hubu/bin` on macOS. For managed Temporal, review
+   the configured CLI and its location separately. It remains an operator-
+   supplied dependency outside this installation.
+2. Stage the stopped profile with the new launcher. This selects the generation
+   in the profile. Review its five JSON files, including provider destinations,
+   prices, spend ceiling, paths and credential references. Compare the hashes
+   printed by the installer against the reviewed files. Recheck them at install
+   time. Ad hoc signatures alone do not authenticate a build.
+3. From the reviewed checkout, run the installer as the owner. Only the fixed
+   copy step uses sudo. It places all four binaries and the selected generation
+   under `/Library/Hubu`. The bin directory is shared by live profiles, so
+   stop every affected stack and keep their release versions aligned.
+
+```sh
+profile=/absolute/path/to/hubu-live
+bin=/absolute/path/to/staged/bin
+"$bin/hubu" stack render --stage-live --profile "$profile"
+python3 -I scripts/install-managed-stack.py --profile "$profile" --bin-dir "$bin" --check
+python3 -I scripts/install-managed-stack.py --profile "$profile" --bin-dir "$bin"
+```
+
+### Add or import keys
+
+Use the protected launcher from now on. Substitute an alias from your own
+profile. Approve the Touch ID prompt naming `hubu provider-key` only when
+you initiated the operation. Enter the key at the hidden terminal prompt.
+Repeat the set command for each distinct provider reference.
+
+```sh
+launcher=/Library/Hubu/bin/hubu
+"$launcher" provider-key set bfl_flux2_pro --profile "$profile"
+"$launcher" doctor --profile "$profile"
+"$launcher" stack start --profile "$profile"
+```
+
+For an existing macOS profile, use
+`"$launcher" provider-key import --profile "$profile"` in place
+of the first set command. This one-time operation reads the configured
+Keychain items. Verify the references, delete the old items yourself and
+rotate keys that were readable without a prompt. Remove other copies from
+shell startup files and provider tools. Review the exposure warnings in
+doctor. A clean report cannot prove that no copies exist.
+
+A Touch ID vault depends on this Mac and its current biometric enrollment.
+Keep the opaque `state/vault/provider-keys.v1.enclave` file with the vault.
+Changing enrolled fingerprints or replacing the Mac can make it unusable.
+Plan for provider key replacement before making either change.
+
+To choose a passphrase vault, add `--passphrase` to the **first** set or
+import command. Enter a strong, unique passphrase at the hidden prompts.
+Subsequent operations use the saved method. A failed Touch ID unlock
+cannot be retried with a passphrase.
+
+The owner must unlock at each live start. Approve a Touch ID prompt naming
+`hubu stack start` only immediately after running that command yourself.
+Gongbu performs the unlock. For a passphrase vault the launcher instead
+asks for the passphrase and sends it to Gongbu through the startup pipe.
+A cancellation, locked vault or missing entry prevents provider use.
+
+For a configuration change, repeat staging, review
+and installation before restarting. For key rotation, first finish submitted
+work or reconcile ambiguous attempts. Stop the stack and use `provider-key set`
+on the existing alias. Keep its coordinates stable so a frozen target remains
+identifiable. Never repeat a provider call to test recovery.
 
 ## Configure governance, pricing, and spend
 
@@ -87,17 +147,9 @@ availability, billing units, and current account price against authoritative
 provider documentation before activation. Documentation prices and examples
 are versioned structure or frozen evidence, never timeless current prices.
 
-Run these non-provider checks before activation:
-
-```sh
-hubu stack catalog --profile /absolute/path/to/profile --json
-hubu stack doctor --profile /absolute/path/to/profile --json
-hubu stack render --profile /absolute/path/to/profile
-```
-
-Review the generated plan, immutable versions, sanitized target catalog,
-pricing selectors, spend ceiling, and affected components. Activate and start
-only the reviewed generation.
+After the [protected installation](#install-a-protected-live-stack), inspect
+`hubu stack catalog --json` and `hubu stack doctor --json` for the selected
+profile. Both checks are non-billable.
 
 ## Submission, retry, and reconciliation
 
@@ -137,8 +189,9 @@ storage path, or raw provider body as safe public evidence.
 The sanitized provider catalog reports independent facts:
 
 - `configured`: source validation resolved the exact provider contract;
-- `credential_reference_present`: the referenced Keychain item exists for the
-  local process identity; neither its value nor its coordinates are returned;
+- `credential_reference_present`: the process reports reference readiness.
+  Confirm key availability with the unlocked service. A reference alone
+  cannot prove that the provider accepts the key.
 - `production_validated`: the rendered target, versioned policies, and frozen
   pricing rules passed Gongbu's production validator;
 - `live_qualified` and `live_qualification`: whether a live qualification was
@@ -149,7 +202,7 @@ cannot establish live qualification. The running Gongbu service exposes the
 same sanitized schema-v1 projection through authenticated
 `GET /v1/provider-catalog` for operators. Agents use
 `gongbu_list_execution_targets` for selectable targets and pricing. Neither
-surface exposes Keychain coordinates or secret values.
+surface exposes vault coordinates or secret values.
 
 Ignored live tests are focused operator tools, not ordinary test-suite steps.
 Run one only with explicit human authorization, an exact confirmation string,
@@ -197,7 +250,7 @@ The [FLUX.2 provider contract](flux-provider-contract.md) owns the managed
 dimensions, dated rational prices, settled-cost conversion, zero generation
 retries, no fallback, asynchronous submit-and-poll transport, delivery-host
 policy, activation, and durable recovery. The operator supplies only an opaque
-Keychain credential alias and the two explicit spend choices.
+vault credential alias and the two explicit spend choices.
 
 FLUX submission is asynchronous: Gongbu sends one generation POST, checkpoints
 the operation, and performs bounded read-only polling; restart resumes that same

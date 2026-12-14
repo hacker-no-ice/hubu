@@ -277,6 +277,8 @@ fn run() -> Result<()> {
     match command.as_str() {
         "init" => init(&client, args),
         "stack" => stack::command(args, &hubu_home),
+        "provider-key" => stack::provider_key::command(args, &hubu_home),
+        "doctor" => stack::doctor::command(args, &hubu_home),
         "register" => register(&client, args),
         "protocol" => protocol(&client, args),
         "user" => user(&client, args),
@@ -3686,6 +3688,8 @@ Usage:
 
 Commands:
   stack      Configure and operate a unified local stack profile
+  doctor     Inspect stack readiness and provider key exposure
+  provider-key  Set or import keys in the encrypted provider vault
   register   Register human users and agents
   protocol   Read Hubu protocol payloads
   user       List human users and manage advisory spending targets

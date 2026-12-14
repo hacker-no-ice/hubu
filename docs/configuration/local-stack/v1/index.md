@@ -72,7 +72,7 @@ Never put any of these values in the TOML files:
 - provider API keys;
 - approval or reconciliation capabilities;
 - credential-file contents;
-- secrets copied out of Keychain.
+- raw provider keys or vault passphrases.
 
 `credentials.toml` contains references only. For managed services, omitted
 references are derived internally and may remain pending until `stack start`.
@@ -142,7 +142,7 @@ providers.toml [[pricing_rules]]
 maximum_spend_minor → authorization → budget hold → settlement
 ```
 
-The opaque table name is a local reference key. Its `service` and `account` values are Gongbu-owned Keychain coordinates. A provider target refers to the local key, never to a raw provider secret.
+The opaque table name is a local reference key. Its `service` and `account` values are provider vault coordinates. A provider target refers to the local key, never to a raw provider secret.
 
 ## Reference index
 

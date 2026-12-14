@@ -17,8 +17,8 @@ use crate::{
     redaction::Redactor,
     reference::ReferenceLibrary,
     secrets::{
-        MacOsKeychain, ManagedStackSecrets, SandboxFixtureSecrets, SecretProvider, SecretReference,
-        MANAGED_CREDENTIAL_DIR_ENV,
+        ManagedStackSecrets, SandboxFixtureSecrets, SecretError, SecretProvider, SecretReference,
+        VaultSecrets, MANAGED_CREDENTIAL_DIR_ENV,
     },
     temporal::TemporalWorkerConfig,
     workflow::HubuActivities,
@@ -312,7 +312,23 @@ impl ServerConfig {
                 gongbu_build_info::SERVER_CONFIG_SCHEMA_VERSION
             )));
         }
-        let config: Self = serde_json::from_value(document)?;
+        let mut config: Self = serde_json::from_value(document)?;
+        // A managed live generation is a unit. When the installer copies it,
+        // its absolute staging paths must never point validation or startup
+        // back at writable catalogs in the profile.
+        if config.providers.mode == ProviderMode::Live
+            && !local_fixture()
+            && path
+                .file_name()
+                .is_some_and(|name| name == "gongbu-server.json")
+            && config.authentication.bearer_credential_reference.service
+                == crate::secrets::MANAGED_STACK_SERVICE
+        {
+            config.providers.target_catalog_path =
+                Some(path.with_file_name("provider-targets.json"));
+            config.providers.pricing_catalog_path =
+                Some(path.with_file_name("pricing-catalog.json"));
+        }
         config.validate()?;
         Ok(config)
     }
@@ -573,7 +589,8 @@ pub fn validate_runtime_inputs(config_path: impl AsRef<Path>) -> Result<ServerCo
 }
 
 pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
-    let bootstrap = stack_bootstrap::Gongbu::from_stdin().inspect_err(|_| {
+    stack_bootstrap::disable_core_dumps()?;
+    let mut bootstrap = stack_bootstrap::Gongbu::from_stdin().inspect_err(|_| {
         eprintln!("bootstrap_invalid: report to the owner and restart the stack together");
     })?;
     let mut startup = StartupLifecycleGuard::armed();
@@ -582,11 +599,12 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
     normalize_paths(&mut config)?;
 
     // Authenticate the pair before resolving any caller or provider credential.
+    let passphrase = bootstrap.passphrase.take();
     let hubu_secret = bootstrap.executor_token();
     let hubu_client = HubuClient::new(&config.hubu.endpoint).with_bootstrap(bootstrap);
     wait_for_hubu_compatibility(&config.hubu, &hubu_client).await?;
     let bootstrap_secrets = startup_bootstrap_secret_provider()?;
-    let provider_secrets = startup_provider_secret_provider(config.providers.mode)?;
+    let provider_secrets = startup_provider_secret_provider(config.providers.mode, passphrase)?;
     let caller_secret = bootstrap_secrets
         .resolve(
             &config
@@ -611,7 +629,7 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
                     .secret_reference()
                     .map_err(|_| invalid("provider credential reference is invalid"))?,
             )
-            .map_err(|_| invalid("an enabled provider credential is unavailable"))?;
+            .map_err(provider_startup_error)?;
         register_provider_secret_for_persistence_guard(
             config.providers.mode,
             &mut redaction_values,
@@ -863,22 +881,48 @@ fn startup_bootstrap_secret_provider() -> Result<Arc<dyn SecretProvider>, Server
             .map(|provider| Arc::new(provider) as Arc<dyn SecretProvider>)
             .map_err(|_| invalid("local fixture credential directory is unavailable"));
     }
-    Ok(Arc::new(MacOsKeychain))
+    Err(invalid("managed caller credential is required"))
+}
+
+fn local_fixture() -> bool {
+    cfg!(feature = "local-fixture-canary")
+        && std::env::var("GONGBU_LOCAL_FIXTURE_CANARY").as_deref() == Ok("1")
+}
+
+fn provider_startup_error(error: SecretError) -> ServerError {
+    eprintln!(
+        "{}: report to the owner and restart the stack together",
+        error.provider_code()
+    );
+    invalid(error.provider_code())
 }
 
 fn startup_provider_secret_provider(
     mode: ProviderMode,
+    passphrase: Option<provider_vault::Bytes>,
 ) -> Result<Arc<dyn SecretProvider>, ServerError> {
-    if mode == ProviderMode::Sandbox {
+    if mode != ProviderMode::Live {
         return Ok(Arc::new(SandboxFixtureSecrets));
     }
     #[cfg(feature = "local-fixture-canary")]
-    if std::env::var("GONGBU_LOCAL_FIXTURE_CANARY").as_deref() == Ok("1") {
+    if local_fixture() {
         return crate::secrets::LocalFixtureSecrets::from_environment()
             .map(|provider| Arc::new(provider) as Arc<dyn SecretProvider>)
             .map_err(|_| invalid("local fixture credential directory is unavailable"));
     }
-    Ok(Arc::new(MacOsKeychain))
+    // The caller directory is always state/credentials/gongbu. No provider
+    // secret file or Keychain fallback exists for the managed server.
+    let state = std::env::var_os(MANAGED_CREDENTIAL_DIR_ENV)
+        .map(PathBuf::from)
+        .filter(|dir| dir.ends_with("credentials/gongbu"))
+        .and_then(|dir| dir.ancestors().nth(2).map(Path::to_owned))
+        .ok_or_else(|| provider_startup_error(SecretError::VaultLocked))?;
+    VaultSecrets::unlock(
+        &state.join("vault"),
+        passphrase.as_ref().map(|s| s.as_slice()),
+    )
+    .map(|provider| Arc::new(provider) as Arc<dyn SecretProvider>)
+    .map_err(provider_startup_error)
 }
 
 fn validated_provider_catalog(
@@ -1265,6 +1309,30 @@ mod tests {
             },
             reference_images: None,
         }
+    }
+
+    #[test]
+    fn managed_snapshot_uses_only_installed_catalog_siblings() {
+        let root = tempdir().unwrap();
+        let mut current = config(root.path());
+        current.authentication.bearer_credential_reference = SecretReferenceConfig {
+            service: crate::secrets::MANAGED_STACK_SERVICE.into(),
+            account: crate::secrets::MANAGED_CALLER_ACCOUNT.into(),
+        };
+        let dir = root.path().join("snapshot");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("gongbu-server.json");
+        fs::write(&path, serde_json::to_vec(&current).unwrap()).unwrap();
+        // Even though the original (writable) files still exist, an
+        // incomplete protected generation must be refused.
+        assert!(ServerConfig::from_path(&path).is_err());
+        let targets = dir.join("provider-targets.json");
+        let prices = dir.join("pricing-catalog.json");
+        fs::write(&targets, "{}").unwrap();
+        fs::write(&prices, "{}").unwrap();
+        let loaded = ServerConfig::from_path(&path).unwrap();
+        assert_eq!(loaded.providers.target_catalog_path, Some(targets));
+        assert_eq!(loaded.providers.pricing_catalog_path, Some(prices));
     }
 
     #[test]

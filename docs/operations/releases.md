@@ -146,6 +146,15 @@ performs this verification before replacing the destination files. These
 release-stamped local builds work with the normal managed-stack lineage checks;
 keep `allow_development_builds = false`.
 
+### Protected live installation
+
+The macOS source installer and release packager apply hardened ad hoc
+signatures to all four production binaries. Verification requires hardened
+runtime and rejects the `get-task-allow` debug entitlement. Building and
+staging stay unprivileged. The [managed live installation](live-providers.md#install-a-protected-live-stack)
+adds a separate owner-approved copy step for the binaries and reviewed
+configuration. Never run Cargo, the source installer or the stack as root.
+
 ### Local-build trust model and cost
 
 This path avoids recommending an unsigned downloaded executable. Because the

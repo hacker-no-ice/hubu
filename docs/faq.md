@@ -75,9 +75,9 @@ results Hubu returns to it, to whichever model provider it uses.
 
 ## Where are my provider keys stored?
 
-In your macOS Keychain. Configuration files hold only the Keychain service and
-account names, and Gongbu reads the key when it calls the provider. Agents
-never receive provider keys or payment authority.
+The managed live stack keeps keys in an [encrypted vault](operations/live-providers.md#ownership-and-credential-boundary).
+Configuration holds references. You unlock the vault at startup and Gongbu
+uses the keys in memory. The agent interface never returns them.
 
 ## What happens if a provider call fails after funds are reserved?
 

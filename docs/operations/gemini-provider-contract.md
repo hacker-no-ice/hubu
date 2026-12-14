@@ -6,7 +6,7 @@ Gemini 3.1 Flash Image and Flash Lite Image, and the
 [v2 contracts](#v2-contracts-aspect-ratios-and-gemini-3-pro-image), which add
 aspect ratios, Gemini Nano Banana 2.1 and Gemini 3 Pro Image. Operators
 select contracts and provide
-only an opaque Keychain credential reference; the renderer supplies each
+only an opaque vault credential reference; the renderer supplies each
 immutable target, transport, capability, policy, and price.
 
 Start with [live provider operations](live-providers.md) for the shared
@@ -240,7 +240,7 @@ for `1k`, `2k`, or `4k`. The adapter verifies the selected size against the
 frozen schema-v2 pricing selector before calling the provider and never
 derives the authorized price from returned artifact dimensions.
 
-The adapter reads an AI Studio API key from Keychain and sends it only in the
+The adapter reads an AI Studio API key from the unlocked vault and sends it only in the
 `x-goog-api-key` header to the configured Google API endpoint. The default
 `ProviderAdapter` lifecycle performs one synchronous submission. A successful response completes immediately; an
 ambiguous timeout has no pollable checkpoint and requires reconciliation, not

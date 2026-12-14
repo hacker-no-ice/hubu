@@ -133,7 +133,7 @@ impl DoctorReport {
     }
 }
 
-pub(super) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
+pub(crate) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
     if take_help(&mut args) {
         print_help();
         return Ok(());
@@ -143,6 +143,12 @@ pub(super) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
     ensure_no_args(args)?;
     let mut report = inspect_profile(&profile);
     report_platform_checks(&profile, &mut report.checks);
+    report_provider_exposure(
+        &profile,
+        dirs::home_dir().as_deref(),
+        &mut report,
+        opaque_reference_exists,
+    );
     if json_output {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -153,7 +159,20 @@ pub(super) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
 
 pub(super) fn inspect_profile(profile: &Path) -> DoctorReport {
     let renderer = env::current_exe().ok();
-    inspect_profile_with(profile, opaque_reference_exists, renderer.as_deref())
+    inspect_profile_with(
+        profile,
+        |reference| {
+            // Live references are encrypted. Only the feature-gated local
+            // fixture has a file-existence probe for individual providers.
+            #[cfg(feature = "local-fixture-canary")]
+            if let Some(available) = local_fixture_reference_exists(reference) {
+                return Some(available);
+            }
+            let _ = reference;
+            None
+        },
+        renderer.as_deref(),
+    )
 }
 
 fn inspect_profile_with(
@@ -360,6 +379,17 @@ fn inspect_profile_with(
         "topology and provider source constraints are coherent",
     ));
 
+    if renderer == Some(install::binary("hubu").as_path())
+        && install::needs_vault(&providers)
+        && install::check_binaries(&stack).is_err()
+    {
+        report.checks.push(runtime_fail(
+            "managed_installation_unsafe",
+            "binaries",
+            "live stack requires the protected installation",
+        ));
+        return report;
+    }
     let Some(binaries) = stack.binaries.as_ref() else {
         return report;
     };
@@ -662,6 +692,14 @@ fn inspect_profile_with(
                     Some(format!("credentials.toml:opaque.{key}")),
                     "the owning service cannot resolve this opaque credential reference",
                 ));
+            }
+            None if install::needs_vault(&providers) && key != "gongbu_caller" => {
+                // The map is encrypted. Keep individual reference presence
+                // unknown until Gongbu authenticates and opens the vault.
+                if provider_vault::was_imported(&profile.join("state/vault")).is_err() {
+                    opaque_available = false;
+                    report.checks.push(runtime_fail("vault_locked","credentials","provider vault missing or unsafe. The owner must run hubu provider-key set or import before stack start."));
+                }
             }
             None => {
                 opaque_available = false;
@@ -993,10 +1031,27 @@ fn inspect_active_generation(
         ));
         return None;
     }
+    // The validator may run the operator-selected Temporal CLI. During
+    // live startup it must read the reviewed path from the installed copy.
+    let validation_dir = if install::needs_vault(providers)
+        && binaries.get("hubu") == Some(&install::binary("hubu"))
+    {
+        let Ok(dir) = install::generation(profile, &manifest) else {
+            checks.push(runtime_fail(
+                "managed_generation_unsafe",
+                "generated",
+                "install the reviewed live generation before startup",
+            ));
+            return None;
+        };
+        dir
+    } else {
+        generation.clone()
+    };
     if stack.hubu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed) {
         if let Err(error) = validate_with_binary_bounded(
             binaries.get("hubu-server").expect("resolved"),
-            &generation.join("hubu-launch.json"),
+            &validation_dir.join("hubu-launch.json"),
         ) {
             checks.push(check(
                 CheckLayer::Renderability,
@@ -1020,7 +1075,7 @@ fn inspect_active_generation(
     if stack.gongbu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed) {
         if let Err(error) = validate_with_binary_bounded(
             binaries.get("gongbu-server").expect("resolved"),
-            &generation.join("gongbu-server.json"),
+            &validation_dir.join("gongbu-server.json"),
         ) {
             checks.push(check(
                 CheckLayer::Renderability,
@@ -1193,6 +1248,153 @@ fn validate_handoff(
             == handoff.gongbu_endpoint.as_ref()
 }
 
+const PROVIDER_ENV: [&str; 5] = [
+    "BFL_API_KEY",
+    "BFL_KEY",
+    "FLUX_API_KEY",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+];
+
+/// Only the explicit doctor commands inspect possible legacy locations.
+/// Never unlock the vault, ask Keychain for a password, or report values.
+fn report_provider_exposure(
+    profile: &Path,
+    home: Option<&Path>,
+    report: &mut DoctorReport,
+    keychain: fn(&OpaqueReference) -> Option<bool>,
+) {
+    if cfg!(feature = "local-fixture-canary")
+        && env::var("HUBU_LOCAL_FIXTURE_CANARY").as_deref() == Ok("1")
+    {
+        return;
+    }
+    let dir = profile.join("state/vault");
+    if !dir.join(provider_vault::FILE_NAME).exists() && report.mode != Some("live") {
+        return;
+    }
+    let ready = report.component_ready("gongbu");
+    let mut warn = |code, field: Option<String>, message: &str| {
+        report.checks.push(check(
+            CheckLayer::RuntimeReadiness,
+            CheckStatus::Warning,
+            code,
+            "credentials",
+            field,
+            message,
+        ));
+    };
+    if let Ok(true) = provider_vault::was_imported(&dir) {
+        warn("provider_key_previously_readable",None,"Keychain keys may have been readable before migration. Rotate the imported keys at the provider, replace them in the vault, and rotate the previous owner bearer.");
+    }
+    if let Some(credentials) = fs::read_to_string(profile.join("credentials.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<CredentialsSource>(&text).ok())
+    {
+        for (name, reference) in &credentials.opaque {
+            if matches!(name.as_str(), "gongbu_caller" | "gongbu_hubu") {
+                continue;
+            }
+            if keychain(reference) == Some(true) {
+                warn("provider_key_keychain_copy",Some(format!("credentials.toml:opaque.{name}")),"Delete this leftover Keychain item after import. Rotate the key if it was previously readable.");
+            }
+        }
+    }
+    for name in PROVIDER_ENV {
+        if env::var_os(name).is_some() {
+            warn(
+                "provider_key_environment",
+                Some(name.to_owned()),
+                "Remove this provider variable from the environment and rotate any matching key.",
+            );
+        }
+    }
+    for name in [
+        ".env",
+        "state/credentials/gongbu/provider",
+        "state/credentials/gongbu/provider-key",
+        "state/credentials/gongbu/bfl",
+        "state/credentials/gongbu/gemini",
+        "state/credentials/provider",
+        "provider.key",
+        "provider-keys.json",
+    ] {
+        if profile.join(name).is_file() {
+            warn("provider_key_plaintext_copy",Some(name.into()),"Check this possible plaintext provider file. Remove copies of vault keys and rotate exposed keys.");
+        }
+    }
+    if let Some(home) = home {
+        for name in [
+            ".zshrc",
+            ".zprofile",
+            ".zshenv",
+            ".bashrc",
+            ".bash_profile",
+            ".profile",
+            ".config/fish/config.fish",
+        ] {
+            if shell_mentions_provider(&home.join(name)) {
+                warn("provider_key_shell_profile",Some(name.into()),"A shell profile mentions a provider key variable. Remove any saved value and rotate the exposed key.");
+            }
+        }
+        for name in [
+            ".config/bfl",
+            ".config/gemini",
+            ".config/flux",
+            ".gemini",
+            ".bfl",
+            ".flux",
+        ] {
+            if home.join(name).exists() {
+                warn("provider_key_cli_config",Some(name.into()),"Review this provider CLI location for saved keys and remove any copies of vault keys.");
+            }
+        }
+    }
+    if let Ok(method) = provider_vault::unlock_method(&dir) {
+        let method = match method {
+            provider_vault::UnlockMethod::TouchId => "Touch ID",
+            provider_vault::UnlockMethod::Passphrase => "passphrase",
+        };
+        let status = if ready {
+            "Gongbu readiness indicates startup unlock succeeded."
+        } else {
+            "Unlock is required at stack start. Doctor did not decrypt the vault."
+        };
+        report.checks.push(check(
+            CheckLayer::RuntimeReadiness,
+            CheckStatus::Pass,
+            "provider_vault_present",
+            "credentials",
+            None,
+            format!("Provider vault metadata present ({method}). {status}"),
+        ));
+    }
+}
+
+fn shell_mentions_provider(path: &Path) -> bool {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(file) = options.open(path) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    const LIMIT: usize = 256 * 1024;
+    let mut buffer = zeroize::Zeroizing::new(Vec::with_capacity(LIMIT));
+    file.take(LIMIT as u64).read_to_end(&mut buffer).is_ok()
+        && PROVIDER_ENV.iter().any(|name| {
+            buffer
+                .windows(name.len())
+                .any(|text| text == name.as_bytes())
+        })
+}
+
 fn report_platform_checks(profile: &Path, checks: &mut Vec<DoctorCheck>) {
     if env::var("HUBU_OWNER_PRESENCE_PROVIDER").as_deref() == Ok("fixture") {
         checks.push(check(
@@ -1218,6 +1420,8 @@ fn report_platform_checks(profile: &Path, checks: &mut Vec<DoctorCheck>) {
         let managed = stack.hubu.and_then(|hubu| hubu.ownership) == Some(Ownership::Managed);
         for (component, path) in [
             ("hubu", binaries.hubu.as_deref()),
+            ("gongbu-server", binaries.gongbu_server.as_deref()),
+            ("hubu-unified-mcp", binaries.hubu_unified_mcp.as_deref()),
             (
                 "hubu-server",
                 binaries.hubu_server.as_deref().filter(|_| managed),
@@ -2288,6 +2492,51 @@ mod tests {
                     "complete the profile before probing runtime readiness",
                 ),
             ],
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_exposures_without_disclosing_or_authenticating_secrets() {
+        let home = tempdir().unwrap();
+        let profile = home.path().join("profile");
+        let vault_dir = profile.join("state/vault");
+        create_secure_dir(&vault_dir).unwrap();
+        let mut vault = provider_vault::Vault::default();
+        vault.mark_imported();
+        vault.save(&vault_dir, b"test-only-passphrase").unwrap();
+        fs::write(
+            home.path().join(".zshrc"),
+            "export BFL_API_KEY=secret-canary",
+        )
+        .unwrap();
+        fs::create_dir(home.path().join(".gemini")).unwrap();
+        fs::write(profile.join("provider.key"), "another-secret-canary").unwrap();
+        fs::write(
+            profile.join("credentials.toml"),
+            r#"schema_version=1
+[opaque.bfl]
+service="fixture"
+account="fixture-account"
+"#,
+        )
+        .unwrap();
+        let mut report = presentation_report();
+        report_provider_exposure(&profile, Some(home.path()), &mut report, opaque_available);
+        for code in [
+            "provider_key_keychain_copy",
+            "provider_key_shell_profile",
+            "provider_key_cli_config",
+            "provider_key_plaintext_copy",
+            "provider_key_previously_readable",
+            "provider_vault_present",
+        ] {
+            assert!(report.checks.iter().any(|item| item.code == code), "{code}");
+        }
+        let text = serde_json::to_string(&report).unwrap();
+        assert!(text.contains("metadata present (passphrase)"));
+        for forbidden in ["secret-canary", "test-only-passphrase", "fixture-account"] {
+            assert!(!text.contains(forbidden));
         }
     }
 

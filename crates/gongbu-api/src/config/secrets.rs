@@ -6,6 +6,7 @@ use std::{
     process::Command,
 };
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 #[cfg(feature = "local-fixture-canary")]
 use std::fs;
@@ -63,27 +64,54 @@ impl SecretError {
 pub type Result<T> = std::result::Result<T, SecretError>;
 
 /// Secret bytes deliberately have no `Debug`, `Display`, serde, or clone implementation.
-pub struct ProviderSecret(Vec<u8>);
+pub struct ProviderSecret(Zeroizing<Vec<u8>>);
 impl ProviderSecret {
     fn new(bytes: Vec<u8>) -> Result<Self> {
         if bytes.is_empty() {
             Err(SecretError::Unavailable)
         } else {
-            Ok(Self(bytes))
+            Ok(Self(Zeroizing::new(bytes)))
         }
     }
     pub fn expose(&self) -> &[u8] {
         &self.0
     }
 }
-impl Drop for ProviderSecret {
-    fn drop(&mut self) {
-        self.0.fill(0);
+pub trait SecretProvider: Send + Sync {
+    fn resolve(&self, reference: &SecretReference) -> Result<ProviderSecret>;
+}
+
+/// The entire decrypted vault belongs to the service. No passphrase, data
+/// key, or disk handle is retained after startup.
+pub struct VaultSecrets(std::collections::BTreeMap<provider_vault::Reference, ProviderSecret>);
+
+impl VaultSecrets {
+    pub fn unlock(dir: &Path, passphrase: Option<&[u8]>) -> Result<Self> {
+        use provider_vault::{TouchIdPurpose, Vault};
+        // Each entry point validates its own authenticated format. Never try
+        // another method on cancellation, a missing passphrase or a bad tag.
+        let vault = match passphrase {
+            Some(secret) => Vault::open(dir, secret),
+            None => Vault::open_touch_id(dir, TouchIdPurpose::StackStart),
+        }
+        .map_err(|_| SecretError::VaultLocked)?;
+        Ok(Self(
+            vault
+                .into_entries()
+                .map(|(reference, bytes)| (reference, ProviderSecret(bytes)))
+                .collect(),
+        ))
     }
 }
 
-pub trait SecretProvider: Send + Sync {
-    fn resolve(&self, reference: &SecretReference) -> Result<ProviderSecret>;
+impl SecretProvider for VaultSecrets {
+    fn resolve(&self, reference: &SecretReference) -> Result<ProviderSecret> {
+        let key = self
+            .0
+            .get(&(reference.service.clone(), reference.account.clone()))
+            .ok_or(SecretError::Unavailable)?;
+        ProviderSecret::new(key.expose().to_vec())
+    }
 }
 
 /// Credential-free provider boundary used only by the explicit server sandbox mode.
@@ -320,6 +348,41 @@ mod tests {
             provider.0.lock().unwrap().as_slice(),
             &[SecretReference::new("gongbu.vendor", "production").unwrap()]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_provider_resolves_exact_coordinates_and_refuses_missing_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let reference = SecretReference::new("service", "account").unwrap();
+        let mut vault = provider_vault::Vault::default();
+        vault
+            .insert(
+                ("service".into(), "account".into()),
+                Zeroizing::new(b"fixture-canary".to_vec()),
+            )
+            .unwrap();
+        vault.save(root.path(), b"fixture passphrase").unwrap();
+        let provider = VaultSecrets::unlock(root.path(), Some(b"fixture passphrase")).unwrap();
+        assert_eq!(
+            provider.resolve(&reference).unwrap().expose(),
+            b"fixture-canary"
+        );
+        let different = SecretReference::new("service", "other").unwrap();
+        assert!(matches!(
+            provider.resolve(&different),
+            Err(SecretError::Unavailable)
+        ));
+        assert!(matches!(
+            VaultSecrets::unlock(root.path(), None),
+            Err(SecretError::VaultLocked)
+        ));
+        assert!(matches!(
+            VaultSecrets::unlock(root.path(), Some(b"")),
+            Err(SecretError::VaultLocked)
+        ));
     }
 
     #[cfg(unix)]
