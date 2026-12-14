@@ -58,6 +58,20 @@ changelog = CHANGELOG.read_text(encoding="utf-8")
 release_doc = RELEASE_DOC.read_text(encoding="utf-8")
 workflow_lines = [line.strip() for line in workflow.splitlines()]
 
+# Production builds use default features only. Clippy may still use all
+# features, and the dedicated non-release custody job opts in explicitly.
+for name, source in (
+    ("release", workflow),
+    ("source installer", source_installer),
+    ("CI", ci_workflow),
+):
+    builds = re.findall(r"\bcargo build\b[^\n]*(?:\n[ \t]+-[^\n]*)*", source)
+    for build in builds:
+        if "--release" in build and re.search(r"\s(?:--all-features|--features\b|-F)", build):
+            fail(f"{name} must use default features without the custody proof provider")
+if '"${package_dir}/gongbu-server" --custody-proof' not in smoke_script:
+    fail("release smoke must reject the custody proof provider")
+
 source_lines = workflow.splitlines()
 on_lines = [index for index, line in enumerate(source_lines) if line == "on:"]
 if len(on_lines) != 1:

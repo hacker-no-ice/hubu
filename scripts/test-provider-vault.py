@@ -16,14 +16,14 @@ PASSPHRASE = b"synthetic-unlock-" + os.urandom(18).hex().encode()
 KEY = b"synthetic-provider-" + os.urandom(18).hex().encode()
 
 
-def enter(cmd, env, prompts, success=True):
+def enter(cmd, env, prompts, success=True, timeout=30):
     pid, fd = pty.fork()
     if not pid:
         os.execve(cmd[0], cmd, env)
     output = b""
     try:
         while True:
-            if not select.select([fd], [], [], 30)[0]:
+            if not select.select([fd], [], [], timeout)[0]:
                 raise TimeoutError("private prompt timed out")
             try:
                 data = os.read(fd, 4096)
@@ -40,8 +40,10 @@ def enter(cmd, env, prompts, success=True):
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
-    assert KEY not in output and PASSPHRASE not in output, "terminal echoed private input"
-    assert not prompts and ((status == 0) == success), "unexpected prompt sequence or exit status"
+    if KEY in output or PASSPHRASE in output:
+        raise RuntimeError("terminal echoed private input")
+    if prompts or ((status == 0) != success):
+        raise RuntimeError("unexpected prompt sequence or exit status")
 
 
 def smoke(source, work):
@@ -99,6 +101,7 @@ credential = "fixture_bfl"
             data = path.read_bytes()
             assert KEY not in data and PASSPHRASE not in data, "found private input in profile"
     print("Verified live staging, private prompts, wrong-passphrase refusal and launcher refusal")
+    return env
 
 
 if __name__ == "__main__":

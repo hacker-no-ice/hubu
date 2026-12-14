@@ -146,8 +146,8 @@ The default branch must use an enforced ruleset with:
 - pull requests required;
 - strict, up-to-date required checks;
 - `Test workspace`, exact Rust 1.89 MSRV, and `Security policy` required
-  (`Test workspace` aggregates the parallel lint, test, and push-only
-  release-build jobs and fails unless each one succeeded);
+  (`Test workspace` aggregates the parallel lint, test, macOS custody,
+  and push-only release-build jobs and fails unless each applicable job succeeded);
 - deletion and non-fast-forward updates prohibited; and
 - no unreviewed bypass actor.
 
