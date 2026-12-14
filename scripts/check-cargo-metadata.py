@@ -12,6 +12,7 @@ HOMEPAGE = f"{REPOSITORY}#readme"
 DOCUMENTATION = f"{REPOSITORY}/tree/main/docs"
 PLACEHOLDER_MARKERS = ("your-org", "example.com/hubu", "private/hubu")
 EXPECTED_PACKAGES = {
+    "provider-vault",
     "stack-bootstrap",
     "gongbu-api",
     "gongbu-build-info",

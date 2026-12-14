@@ -1,0 +1,21 @@
+[package]
+name = "provider-vault"
+version = "0.3.1"
+description = "Encrypted provider credential format for local stack startup"
+edition.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["bootstrap", "credentials"]
+categories = ["authentication"]
+publish = false
+
+[dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+getrandom.workspace = true
+libc.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true

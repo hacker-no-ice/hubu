@@ -1082,7 +1082,10 @@ test("promotes complete mode-specific stack examples", async () => {
   assert.match(examples, /hubu\.flux-2-pro\.text-to-image\/v1/);
   assert.match(examples, /`hubu stack doctor` is the authoritative validation path/);
   assert.match(examples, /production_validated = false` until a generation has been\s+rendered/);
-  assert.match(examples, /hubu stack render[\s\S]*hubu stack doctor/);
+  assert.match(examples, /one-time import from an existing macOS Keychain/);
+  assert.match(examples, /hubu stack render --stage-live[\s\S]*hubu stack doctor/);
+  assert.match(examplesHtml, /href="[^"]*live-providers#install-a-protected-live-stack"/);
+  assert.match(credentialsHtml, /hubu provider-key set bfl_flux2_pro --passphrase/);
   assert.match(examples, /## Keep sandbox and live profiles separate/);
   assert.doesNotMatch(examples, /Provider-disabled local-stack variation/);
   assert.doesNotMatch(examples, /Live-profile review checklist/);

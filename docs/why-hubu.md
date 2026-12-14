@@ -24,7 +24,7 @@ Hubu is worth running when you need more than a spending ceiling.
   authorization records show which spending was authorized and how it was
   settled.
 - **Agents never hold keys.** Provider keys stay with
-  [Gongbu](gongbu-execution.md), read from your macOS Keychain. Payment
+  [Gongbu](gongbu-execution.md), in a vault you unlock at startup. Payment
   authority stays with Hubu. The agent only submits structured requests.
 
 ## How it compares

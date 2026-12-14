@@ -184,7 +184,7 @@ With this pack, `{"prompt": "a red circle", "image_count": 2, "quality":
 | `allowed_hosts` | Required. Host names that receive the credential, including the endpoint host as an exact name. |
 | `api_version` | Required slug. |
 | `auth_header` | Required HTTP header name that carries the credential. |
-| `credential` | Required credential alias. The stack profile binds it to a Keychain item; the secret never appears in a pack. |
+| `credential` | Required credential alias. The stack profile binds it to a provider vault entry. The key never appears in a pack. |
 | `timeout_ms` | Required overall deadline, within Gongbu's provider deadline range. |
 | `headers` | Optional non-secret headers. `authorization`, `cookie` and the auth header are rejected. |
 | `auth_scheme` | Optional: `raw` (default, the secret as is) or `bearer` (`Bearer <secret>`). |

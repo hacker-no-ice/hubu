@@ -205,6 +205,7 @@ run_installer() {
     STUB_TOOLCHAIN_FAIL="${STUB_TOOLCHAIN_FAIL:-0}" \
     STUB_BAD_METADATA="${STUB_BAD_METADATA:-0}" \
     STUB_BAD_BUILD_ID="${STUB_BAD_BUILD_ID:-0}" \
+    STUB_CODESIGN_DEBUG="${STUB_CODESIGN_DEBUG:-0}" \
     STUB_CODESIGN_RUNTIME="${STUB_CODESIGN_RUNTIME:-1}" \
     STUB_CREATE_DEV_BINARIES="${STUB_CREATE_DEV_BINARIES:-0}" \
     STUB_FAIL_INSTALLED_PATH="${STUB_FAIL_INSTALLED_PATH:-}" \
@@ -238,15 +239,8 @@ for binary in hubu hubu-server hubu-unified-mcp gongbu-server; do
   test -x "${success_case}/prefix/bin/${binary}" || fail_test "${binary} was not installed"
   "${success_case}/prefix/bin/${binary}" --version | \
     grep -F "\"source_commit\": \"${expected_commit}\"" >/dev/null
-done
-for binary in hubu hubu-server; do
   grep -Fxq '# hardened ad hoc signature fixture' "${success_case}/prefix/bin/${binary}" || \
     fail_test "${binary} was installed without a hardened ad hoc signature"
-done
-for binary in hubu-unified-mcp gongbu-server; do
-  if grep -Fxq '# hardened ad hoc signature fixture' "${success_case}/prefix/bin/${binary}"; then
-    fail_test "${binary} was signed outside the owner-presence binary set"
-  fi
 done
 test ! -e "${success_case}/prefix/bin/hubu-bench"
 test ! -e "${success_case}/prefix/bin/gongbu-sandbox"
@@ -359,6 +353,15 @@ assert_failure \
 unset STUB_CODESIGN_RUNTIME
 [[ ! -e "${signature_case}/prefix/bin" ]] || fail_test "bad staged signature touched the prefix"
 
+debug_case="$(make_case debug-entitlement)"
+STUB_CODESIGN_DEBUG=1
+assert_failure \
+  "debug entitlement forbidden on a release binary" \
+  "${debug_case}/output" \
+  run_installer "${debug_case}" --expected-commit "${expected_commit}" --prefix "${debug_case}/prefix"
+unset STUB_CODESIGN_DEBUG
+[[ ! -e "${debug_case}/prefix/bin" ]] || fail_test "debug entitlement reached the prefix"
+
 remove_failure_case="$(make_case remove-failure)"
 mkdir -p "${remove_failure_case}/prefix/bin"
 printf '%s\n' 'old-hubu' >"${remove_failure_case}/prefix/bin/hubu"
@@ -418,5 +421,7 @@ if grep -Eq '(^|[[:space:]])(sudo|xattr|spctl)([[:space:]]|$)' "${installer}" ||
    grep -Eq 'curl.*\|.*(sh|bash)' "${installer}"; then
   fail_test "installer contains a privilege, Gatekeeper, or download-pipe workaround"
 fi
+
+python3 -I "${root_dir}/scripts/test-install-managed-stack.py"
 
 echo "Source installer tests passed: exact identity, prerequisites, bounded build, build metadata, staging, and rollback-safe installation"

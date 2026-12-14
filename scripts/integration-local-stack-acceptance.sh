@@ -98,6 +98,7 @@ exec $(quote "${real_hubu_server_bin}") "\$@"
 EOF
 chmod 700 "${hubu_server_bin}"
 
+export HUBU_LOCAL_FIXTURE_CANARY=1
 init_output="$("${hubu_bin}" stack init --mode live --profile "${profile}")"
 "${hubu_bin}" stack select --profile "${profile}" >/dev/null
 profile_canonical="$(cd "${profile}" && pwd -P)"
@@ -231,7 +232,6 @@ fi
 
 export GONGBU_LOCAL_FIXTURE_CANARY=1
 export GONGBU_LOCAL_FIXTURE_SECRET_DIR="${workspace}"
-export HUBU_LOCAL_FIXTURE_CANARY=1
 # This dedicated test database lives outside the managed profile. Never prompt
 # the logged-in owner while exercising registration and approvals.
 export HUBU_OWNER_PRESENCE_PROVIDER=fixture

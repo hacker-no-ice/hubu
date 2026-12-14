@@ -131,7 +131,7 @@ monitor-sample count separately.
 
 ## Validate and start
 
-Validation creates no state, reads no Keychain secret, and connects to no
+Validation creates no state, reads no provider key, and connects to no
 dependency:
 
 ```sh
@@ -160,7 +160,7 @@ An authenticated `GET /v1/provider-catalog` returns the sanitized schema-v1
 provider contract projection. For the shipped FLUX provider contract it includes the
 exact target, model, presets, rational USD pricing, policy versions, and the
 separate configured, credential-reference-present, production-validated, and
-live-qualified facts. It never exposes Keychain coordinates or values and does
+live-qualified facts. It never exposes vault coordinates or values and does
 not call BFL. `credential_reference_present` becomes true only after server
 startup resolved the configured item; `live_qualified` remains false with
 `not_performed` in this release.

@@ -1,6 +1,6 @@
 //! Wire contract shared by the launcher and its two children. No service code.
-//! One fixed-length frame: magic, recipient, run ID, secret/hash, Ed25519
-//! seed/public key, then EOF. No serde diagnostics containing secret bytes.
+//! One frame: magic, recipient, run ID, secret/hash, Ed25519
+//! seed/public key, optional Gongbu-only passphrase, then EOF. No serde diagnostics containing secret bytes.
 pub mod grant;
 
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -12,6 +12,32 @@ use zeroize::Zeroizing;
 const VERSION: &[u8] = b"hubu-bootstrap/v1";
 const HUBU: u8 = 1;
 const GONGBU: u8 = 2;
+const GONGBU_PASSPHRASE: u8 = 3;
+const PASSPHRASE_LIMIT: usize = 4096;
+type Passphrase = Zeroizing<Vec<u8>>;
+
+/// Apply before acquiring any vault or bootstrap material. Lower both limits
+/// so a descendant cannot re-enable core dumps.
+#[cfg(unix)]
+pub fn disable_core_dumps() -> io::Result<()> {
+    let limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limits is a valid rlimit for this process.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limits) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn disable_core_dumps() -> io::Result<()> {
+    Err(io::Error::other(
+        "cannot disable core dumps on this platform",
+    ))
+}
+
 type Secret = Zeroizing<[u8; 32]>;
 
 pub struct Hubu {
@@ -24,6 +50,7 @@ pub struct Gongbu {
     pub run_id: [u8; 16],
     executor_secret: Secret,
     pub verify_key: [u8; 32],
+    pub passphrase: Option<Passphrase>,
 }
 
 /// Only one literal loopback socket may receive the executor credential.
@@ -77,6 +104,7 @@ pub fn generate() -> io::Result<(Hubu, Gongbu)> {
             run_id,
             executor_secret,
             verify_key,
+            passphrase: None,
         },
     ))
 }
@@ -117,7 +145,12 @@ impl Hubu {
     }
 
     pub fn from_stdin() -> io::Result<Self> {
-        let (run_id, executor_hash, signing_seed) = read_frame(pipe()?, HUBU)?;
+        let Frame {
+            run_id,
+            credential: executor_hash,
+            key: signing_seed,
+            ..
+        } = read_frame(pipe()?, HUBU)?;
         Ok(Self {
             run_id,
             executor_hash,
@@ -136,22 +169,41 @@ impl Gongbu {
         token
     }
 
-    pub fn write(&self, writer: impl Write) -> io::Result<()> {
+    pub fn write(&self, mut writer: impl Write) -> io::Result<()> {
+        let role = match &self.passphrase {
+            Some(value) if value.is_empty() || value.len() > PASSPHRASE_LIMIT => {
+                return Err(invalid())
+            }
+            Some(_) => GONGBU_PASSPHRASE,
+            None => GONGBU,
+        };
         write_frame(
-            writer,
-            GONGBU,
+            &mut writer,
+            role,
             &self.run_id,
             &self.executor_secret,
             &self.verify_key,
-        )
+        )?;
+        if let Some(value) = &self.passphrase {
+            writer.write_all(&(value.len() as u16).to_be_bytes())?;
+            writer.write_all(value)?;
+            writer.flush()?;
+        }
+        Ok(())
     }
 
     pub fn from_stdin() -> io::Result<Self> {
-        let (run_id, executor_secret, verify_key) = read_frame(pipe()?, GONGBU)?;
+        let Frame {
+            run_id,
+            credential: executor_secret,
+            key: verify_key,
+            passphrase,
+        } = read_frame(pipe()?, GONGBU)?;
         Ok(Self {
             run_id,
             executor_secret,
             verify_key: *verify_key,
+            passphrase,
         })
     }
 }
@@ -230,7 +282,14 @@ fn pipe() -> io::Result<std::fs::File> {
     Err(invalid())
 }
 
-fn read_frame(mut reader: impl Read, role: u8) -> io::Result<([u8; 16], Secret, Secret)> {
+struct Frame {
+    run_id: [u8; 16],
+    credential: Secret,
+    key: Secret,
+    passphrase: Option<Passphrase>,
+}
+
+fn read_frame(mut reader: impl Read, role: u8) -> io::Result<Frame> {
     let mut magic = [0; VERSION.len()];
     let mut recipient = [0];
     let mut run_id = [0; 16];
@@ -246,15 +305,35 @@ fn read_frame(mut reader: impl Read, role: u8) -> io::Result<([u8; 16], Secret, 
         reader.read_exact(field).map_err(|_| invalid())?;
     }
     if magic != VERSION
-        || recipient != [role]
+        || (recipient != [role] && !(role == GONGBU && recipient == [GONGBU_PASSPHRASE]))
         || run_id == [0; 16]
         || *credential == [0; 32]
         || *key == [0; 32]
-        || reader.read(&mut [0]).map_err(|_| invalid())? != 0
     {
         return Err(invalid());
     }
-    Ok((run_id, credential, key))
+    let passphrase = if recipient == [GONGBU_PASSPHRASE] {
+        let mut len = [0; 2];
+        reader.read_exact(&mut len).map_err(|_| invalid())?;
+        let len = usize::from(u16::from_be_bytes(len));
+        if !(1..=PASSPHRASE_LIMIT).contains(&len) {
+            return Err(invalid());
+        }
+        let mut value = Passphrase::new(vec![0; len]);
+        reader.read_exact(&mut value).map_err(|_| invalid())?;
+        Some(value)
+    } else {
+        None
+    };
+    if reader.read(&mut [0]).map_err(|_| invalid())? != 0 {
+        return Err(invalid());
+    }
+    Ok(Frame {
+        run_id,
+        credential,
+        key,
+        passphrase,
+    })
 }
 
 #[cfg(test)]
@@ -296,7 +375,13 @@ mod tests {
         hubu.write(&mut first).unwrap();
         gongbu.write(&mut second).unwrap();
         for (frame, role) in [(&first, HUBU), (&second, GONGBU)] {
-            let (id, credential, key) = read_frame(frame.as_slice(), role).unwrap();
+            let Frame {
+                run_id: id,
+                credential,
+                key,
+                passphrase,
+            } = read_frame(frame.as_slice(), role).unwrap();
+            assert!(passphrase.is_none());
             assert_eq!(id, hubu.run_id);
             assert!(!credential.iter().all(|&b| b == 0));
             assert!(!key.iter().all(|&b| b == 0));
@@ -319,6 +404,52 @@ mod tests {
         assert!(!second
             .windows(32)
             .any(|w| w == hubu.signing_seed.as_slice()));
+    }
+
+    #[test]
+    fn passphrase_is_bounded_and_gongbu_only() {
+        let (_, mut gongbu) = generate().unwrap();
+        let value = b"fixture passphrase";
+        gongbu.passphrase = Some(Passphrase::new(value.to_vec()));
+        let mut frame = Vec::new();
+        gongbu.write(&mut frame).unwrap();
+        assert!(read_frame(&frame[..], HUBU).is_err());
+        let decoded = read_frame(&frame[..], GONGBU).unwrap();
+        assert_eq!(&**decoded.passphrase.as_ref().unwrap(), value);
+        for n in 0..frame.len() {
+            assert!(read_frame(&frame[..n], GONGBU).is_err());
+        }
+        frame.push(0);
+        assert!(read_frame(&frame[..], GONGBU).is_err());
+        for n in [0, PASSPHRASE_LIMIT + 1] {
+            gongbu.passphrase = Some(Passphrase::new(vec![1; n]));
+            assert!(gongbu.write(Vec::new()).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn core_dumps_are_disabled() {
+        if std::env::var_os("HUBU_TEST_CORE_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("HUBU_TEST_CORE_CHILD", "1")
+                .args(["--exact", "tests::core_dumps_are_disabled"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        disable_core_dumps().unwrap();
+        let mut limits = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        // SAFETY: limits is a writable rlimit.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limits) },
+            0
+        );
+        assert_eq!((limits.rlim_cur, limits.rlim_max), (0, 0));
     }
 
     #[test]

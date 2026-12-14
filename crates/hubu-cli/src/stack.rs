@@ -14,8 +14,10 @@ use std::{
 };
 use uuid::Uuid;
 
-mod doctor;
+pub(crate) mod doctor;
+mod install;
 mod lifecycle;
+pub(crate) mod provider_key;
 
 const SOURCE_SCHEMA_VERSION: u32 = 1;
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -1014,12 +1016,12 @@ fn sanitized_provider_config(config: &Value) -> Value {
     })
 }
 
-fn active_credential_paths(
+fn credential_paths_in_generation(
     profile: &Path,
     manifest: &ActiveManifest,
+    generation: &Path,
 ) -> Result<(ResolvedCredentialPaths, u64)> {
-    let generation = active_generation_path(&profile.join("generated"), manifest)?;
-    verify_generated_file(&generation, manifest, "client-handoff.json")?;
+    verify_generated_file(generation, manifest, "client-handoff.json")?;
     let handoff: CodexHandoff = read_json(&generation.join("client-handoff.json"))?;
     if handoff.schema_version != 2 {
         bail!("active client handoff has an unsupported schema_version");
@@ -1033,7 +1035,7 @@ fn active_credential_paths(
         .generated_file_digests
         .contains_key("gongbu-server.json")
     {
-        verify_generated_file(&generation, manifest, "gongbu-server.json")?;
+        verify_generated_file(generation, manifest, "gongbu-server.json")?;
         let config: Value = read_json(&generation.join("gongbu-server.json"))?;
         let caller_reference = &config["authentication"]["bearer_credential_reference"];
         managed_gongbu_handoff = caller_reference["service"].as_str()
@@ -1362,9 +1364,16 @@ fn render(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
         print_render_help();
         return Ok(());
     }
+    let stage_live = take_flag(&mut args, "--stage-live");
     let profile = take_profile(&mut args, hubu_home)?;
     ensure_no_args(args)?;
     let _lock = lifecycle::acquire_lifecycle_lock(&profile)?;
+    if stage_live {
+        lifecycle::ensure_profile_stopped(&profile)?;
+        let renderer = env::current_exe()?.canonicalize()?;
+        render_profile_using(&profile, &renderer, true)?;
+        return Ok(());
+    }
     render_profile(&profile).map(|_| ())
 }
 
@@ -1597,6 +1606,14 @@ fn render_profile_with_renderer(profile: &Path, renderer: &Path) -> Result<()> {
 }
 
 fn render_profile_with_renderer_outcome(profile: &Path, renderer: &Path) -> Result<RenderOutcome> {
+    render_profile_using(profile, renderer, false)
+}
+
+fn render_profile_using(
+    profile: &Path,
+    renderer: &Path,
+    stage_live: bool,
+) -> Result<RenderOutcome> {
     let stack_path = profile.join("stack.toml");
     let credentials_path = profile.join("credentials.toml");
     let providers_path = profile.join("providers.toml");
@@ -1622,30 +1639,30 @@ fn render_profile_with_renderer_outcome(profile: &Path, renderer: &Path) -> Resu
     validate_credential_resource_separation(profile, &stack, &credential_paths)?;
 
     let binaries = stack.binaries.as_ref().expect("checked");
-    let hubu_bin = existing_absolute(binaries.hubu.as_deref().expect("checked"), "binaries.hubu")?;
+    if stage_live {
+        install::check_paths(&stack)?;
+        if !install::needs_vault(&providers) || !credential_paths.managed_gongbu_handoff {
+            bail!("--stage-live requires live providers and a managed caller");
+        }
+    }
+    let resolve = |name: &str, path: &Option<PathBuf>| {
+        let selected = if stage_live {
+            renderer.with_file_name(name)
+        } else {
+            path.clone().expect("checked")
+        };
+        existing_absolute(&selected, &format!("binaries.{}", name.replace('-', "_")))
+    };
+    let hubu_bin = resolve("hubu", &binaries.hubu)?;
     validate_renderer_identity(renderer, &hubu_bin)?;
-    let hubu_server =
-        if stack.hubu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed) {
-            Some(existing_absolute(
-                binaries.hubu_server.as_deref().expect("checked"),
-                "binaries.hubu_server",
-            )?)
-        } else {
-            None
-        };
-    let gongbu_server =
-        if stack.gongbu.as_ref().and_then(|value| value.ownership) == Some(Ownership::Managed) {
-            Some(existing_absolute(
-                binaries.gongbu_server.as_deref().expect("checked"),
-                "binaries.gongbu_server",
-            )?)
-        } else {
-            None
-        };
-    let unified_mcp = existing_absolute(
-        binaries.hubu_unified_mcp.as_deref().expect("checked"),
-        "binaries.hubu_unified_mcp",
-    )?;
+    let hubu_server = (stack.hubu.as_ref().and_then(|s| s.ownership) == Some(Ownership::Managed))
+        .then(|| resolve("hubu-server", &binaries.hubu_server))
+        .transpose()?;
+    let gongbu_server = (stack.gongbu.as_ref().and_then(|s| s.ownership)
+        == Some(Ownership::Managed))
+    .then(|| resolve("gongbu-server", &binaries.gongbu_server))
+    .transpose()?;
+    let mut unified_mcp = resolve("hubu-unified-mcp", &binaries.hubu_unified_mcp)?;
     let mut provenances = vec![binary_provenance("hubu", &hubu_bin)?];
     if let Some(path) = &hubu_server {
         provenances.push(binary_provenance("hubu-server", path)?);
@@ -1654,6 +1671,12 @@ fn render_profile_with_renderer_outcome(profile: &Path, renderer: &Path) -> Resu
         provenances.push(binary_provenance("gongbu-server", path)?);
     }
     provenances.push(binary_provenance("hubu-unified-mcp", &unified_mcp)?);
+    if stage_live {
+        for item in &mut provenances {
+            item.path = install::binary(&item.component);
+        }
+        unified_mcp = install::binary("hubu-unified-mcp");
+    }
     validate_release_lineage(&provenances, stack.allow_development_builds)?;
     if let Some(gongbu) = provenances
         .iter()
@@ -1790,6 +1813,12 @@ fn render_profile_with_renderer_outcome(profile: &Path, renderer: &Path) -> Resu
                 hubu_server.as_deref(),
                 gongbu_server.as_deref(),
             )?;
+            if stage_live {
+                lifecycle::ensure_profile_stopped(profile)?;
+                activate_manifest(&generated, &staged)?;
+                println!("Staged for protected installation: {generation_id}");
+                return Ok(render_outcome(previous_active.as_ref(), &staged, true));
+            }
             let outcome = render_outcome(previous_active.as_ref(), &staged, false);
             print_staged_plan(profile, &outcome);
             return Ok(outcome);
@@ -1840,7 +1869,7 @@ fn render_profile_with_renderer_outcome(profile: &Path, renderer: &Path) -> Resu
         let _ = fs::remove_dir_all(&generation);
         return Err(error).context("persist staged generation manifest");
     }
-    if previous_active.is_none() {
+    if previous_active.is_none() || stage_live {
         lifecycle::ensure_profile_stopped(profile)?;
         activate_manifest(&generated, &manifest)?;
         let style = crate::terminal::stdout();
@@ -3063,6 +3092,20 @@ fn validate_credential_resource_separation(
         ));
     }
 
+    let vault_root = profile.join("state/vault");
+    let vault = (
+        "provider vault",
+        vault_root.as_path(),
+        ManagedResourceKind::Directory,
+    );
+    if has_managed_credentials {
+        for credential in &credential_resources {
+            if managed_resources_overlap(credential, &vault)? {
+                bail!("{} must not overlap the provider vault", credential.0);
+            }
+        }
+        credential_resources.push(vault);
+    }
     for credential in &credential_resources {
         for backend in &backend_resources {
             if managed_resources_overlap(credential, backend)? {
@@ -4076,6 +4119,16 @@ fn parse_temporal_cli_version(output: &str) -> Option<String> {
 
 fn stack_template(profile: &Path, mode: StackMode) -> Result<String> {
     let state = profile.join("state");
+    let binary_line = |key: &str, executable: &str| {
+        if mode == StackMode::Live {
+            format!(
+                "{key} = {}",
+                quote(install::binary(executable).display().to_string())
+            )
+        } else {
+            binary_line(key, executable)
+        }
+    };
     let gongbu = format!(
         r#"
 [gongbu]
@@ -4171,12 +4224,12 @@ schema_version = 1
 # Add one section per live provider credential, then reference its key from
 # providers.toml, for example [opaque.provider_image].
 
-# FLUX provider contract example. The operator creates the BFL key and stores
-# its value themselves with macOS Keychain Access; only its non-secret lookup
+# FLUX provider contract example. Use the private prompt from
+# hubu provider-key set bfl_flux2_pro. Only non-secret lookup
 # coordinates belong here. Never paste, export, print, or shell the key value.
 # [opaque.bfl_flux2_pro]
-# service = "<operator-owned Keychain service>"
-# account = "<operator-owned Keychain account>"
+# service = "gongbu.bfl"
+# account = "production"
 "#
     .into()
 }
@@ -4354,13 +4407,13 @@ fn print_profiles_help() {
 
 fn print_catalog_help() {
     println!(
-        "Show the exact sanitized provider contract and independent readiness facts without calling a provider\n\nUsage:\n  hubu stack catalog [--profile ABSOLUTE_DIR] [--json]\n\nThe command may inspect only source files, selected local validators, macOS Keychain item existence, and local service health. It never reads a provider secret or calls a provider."
+        "Show the exact sanitized provider contract and independent readiness facts without calling a provider\n\nUsage:\n  hubu stack catalog [--profile ABSOLUTE_DIR] [--json]\n\nThe command may inspect only source files, selected local validators, vault metadata, and local service health. It never reads a provider secret or calls a provider."
     );
 }
 
 fn print_render_help() {
     println!(
-        "Render and production-validate a complete local stack profile\n\nUsage:\n  hubu stack render [--profile ABSOLUTE_DIR]\n\nThe first valid generation activates automatically. Later changes are staged and require stack activate after review."
+        "Render and production-validate a complete local stack profile\n\nUsage:\n  hubu stack render [--stage-live] [--profile ABSOLUTE_DIR]\n\nThe first valid generation activates automatically. Later changes are staged and require stack activate after review. With --stage-live, validate with sibling binaries and select the generation for protected installation while stopped."
     );
 }
 
@@ -5131,6 +5184,16 @@ log_file = {}
         .to_string()
         .contains("gongbu.log_file"));
 
+        let vault_log = stack(
+            &profile.join("state/vault").join(provider_vault::FILE_NAME),
+            &distinct_artifacts,
+        );
+        assert!(
+            validate_credential_resource_separation(&profile, &vault_log, &paths)
+                .unwrap_err()
+                .to_string()
+                .contains("provider vault")
+        );
         let credential_artifacts = profile.join("state/credentials/gongbu");
         let distinct_log = profile.join("logs/gongbu.jsonl");
         let stack_with_artifact_collision = stack(&distinct_log, &credential_artifacts);

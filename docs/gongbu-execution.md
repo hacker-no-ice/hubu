@@ -88,6 +88,11 @@ download directly from the submission response require the original grant
 to verify under the current key. Settlement and release use the stored claim
 ID and the current executor credential.
 
+The [managed live stack](operations/live-providers.md#ownership-and-credential-boundary)
+requires an owner unlock at startup. Gongbu resolves provider references
+from its in-memory vault after checking the grant. A locked vault or a
+missing provider key stops the attempt before provider contact.
+
 Preview APIs are optional UX and are
 never authority for admission or price. Gongbu recomputes from its active
 catalog immediately before persistence.

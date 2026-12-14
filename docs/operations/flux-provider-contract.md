@@ -435,10 +435,10 @@ ceiling conversion is defined by the
 
 The operator owns the BFL account and key lifecycle. Follow BFL's
 [account and API-key setup](https://docs.bfl.ai/quick_start/get_started), then
-create and store the key yourself with the macOS **Keychain Access** app under
+use the protected `hubu provider-key set bfl_flux2_pro` command with
 an operator-chosen service and account, following the shared
 [credential boundary](live-providers.md#ownership-and-credential-boundary).
-Hubu should never ask for, print, export, or persist its value.
+Enter the key only at the private terminal prompt.
 
 `credentials.toml` stores only the non-secret lookup coordinates:
 
@@ -446,11 +446,11 @@ Hubu should never ask for, print, export, or persist its value.
 schema_version = 1
 
 [opaque.bfl_flux2_pro]
-service = "operator-owned BFL Keychain service"
-account = "operator-owned BFL Keychain account"
+service = "operator-owned BFL vault service"
+account = "operator-owned BFL vault account"
 ```
 
-Doctor checks item existence without retrieving its value.
+Doctor checks vault metadata without retrieving the key.
 
 ## Select and review the contract binding
 
@@ -680,6 +680,6 @@ or host policy to make a predecessor caveat disappear.
 
 Follow the shared
 [credential rotation procedure](live-providers.md#ownership-and-credential-boundary):
-keep the selected Keychain `service` and `account` stable while any FLUX
+keep the selected vault `service` and `account` stable while any FLUX
 execution can still resume. Never make a replacement provider call merely to
 test recovery.

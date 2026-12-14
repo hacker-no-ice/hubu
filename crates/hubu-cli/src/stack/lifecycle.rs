@@ -711,8 +711,19 @@ fn render_log_section(
 }
 
 fn start_profile(profile: &Path) -> Result<()> {
-    prepare_startable_profile(profile)?;
     let stack = read_toml::<StackSource>(&profile.join("stack.toml"))?;
+    let providers = read_toml::<ProvidersSource>(&profile.join("providers.toml"))?;
+    let live = install::needs_vault(&providers);
+    if live {
+        // No profile-selected program may run before this check, not even
+        // for a version or validation probe.
+        install::check_binaries(&stack)?;
+        install::generation(profile, &read_active_manifest(profile)?)?;
+        provider_vault::was_imported(&profile.join("state/vault")).context(
+            "vault_locked: the owner must initialize or repair the provider vault before startup",
+        )?;
+    }
+    prepare_startable_profile(profile, live)?;
     let manifest = read_active_manifest(profile)?;
     let mut state = read_runtime_state(profile)?.unwrap_or_else(|| RuntimeState {
         schema_version: RUNTIME_STATE_SCHEMA_VERSION,
@@ -737,17 +748,20 @@ fn start_profile(profile: &Path) -> Result<()> {
     state.generation_id = manifest.generation_id.clone();
     write_or_remove_runtime_state(profile, &state)?;
 
-    start_missing_components(profile, &stack, &manifest, state)
+    start_missing_components(profile, &stack, &manifest, state, live)
 }
 
-fn prepare_startable_profile(profile: &Path) -> Result<()> {
+fn prepare_startable_profile(profile: &Path, live: bool) -> Result<()> {
     let renderer = env::current_exe().context("locate the running hubu executable")?;
     let initial = doctor::inspect_profile(profile);
     if !initial.is_source_complete() {
         doctor::print_human(profile, &initial);
         bail!("stack source is incomplete or invalid; no process was started");
     }
-    if !initial.is_startable() {
+    if live && !initial.check_passed("active_render_valid") {
+        bail!("live startup needs a current protected generation. Review hubu stack render --stage-live and reinstall the reviewed generation.");
+    }
+    if !live && !initial.is_startable() {
         let outcome = render_profile_with_renderer_outcome(profile, &renderer)?;
         if !outcome.activated {
             bail!(
@@ -827,12 +841,32 @@ fn start_missing_components(
     stack: &StackSource,
     manifest: &ActiveManifest,
     mut state: RuntimeState,
+    live: bool,
 ) -> Result<()> {
     validate_start_prerequisites(profile, stack)?;
-    prepare_managed_credential_storage(profile, manifest)?;
-    let (hubu, gongbu) = stack_bootstrap::generate()?;
+    let generation = if live {
+        install::check_binaries(stack)?;
+        install::generation(profile, manifest)?
+    } else {
+        active_generation_path(&profile.join("generated"), manifest)?
+    };
+    prepare_managed_credential_storage(profile, manifest, &generation)?;
+    stack_bootstrap::disable_core_dumps()?;
+    let (hubu, mut gongbu) = stack_bootstrap::generate()?;
     // Decide once. Never fill a missing partner with material from another run.
     let starting = state.processes.is_empty();
+    if starting && live {
+        match provider_vault::unlock_method(&profile.join("state/vault"))? {
+            provider_vault::UnlockMethod::TouchId => {
+                eprintln!("Gongbu will request Touch ID for hubu stack start.");
+            }
+            provider_vault::UnlockMethod::Passphrase => {
+                gongbu.passphrase = Some(provider_key::prompt(
+                    "hubu stack start — vault passphrase: ",
+                )?);
+            }
+        }
+    }
     let mut started = Vec::<StartedProcess>::new();
     let mut preserve_started_on_error = false;
     let result = (|| {
@@ -840,8 +874,14 @@ fn start_missing_components(
             && starting
         {
             refuse_duplicate_owned_spawn(&state, "hubu-server")?;
-            let process =
-                spawn_component(profile, manifest, "hubu-server", |pipe| hubu.write(pipe))?;
+            let process = spawn_component(
+                profile,
+                manifest,
+                &generation,
+                live,
+                "hubu-server",
+                |pipe| hubu.write(pipe),
+            )?;
             drop(hubu);
             state
                 .processes
@@ -852,6 +892,7 @@ fn start_missing_components(
             wait_for_component(
                 profile,
                 "hubu",
+                live,
                 started.last_mut().expect("started"),
                 timeout,
             )?;
@@ -865,10 +906,15 @@ fn start_missing_components(
             if !doctor::inspect_profile(profile).component_ready("hubu") {
                 bail!("Hubu did not pass its dependency gate before Gongbu startup");
             }
-            bootstrap_managed_gongbu_credentials(profile, manifest)?;
-            let process = spawn_component(profile, manifest, "gongbu-server", |pipe| {
-                gongbu.write(pipe)
-            })?;
+            bootstrap_managed_gongbu_credentials(profile, manifest, &generation)?;
+            let process = spawn_component(
+                profile,
+                manifest,
+                &generation,
+                live,
+                "gongbu-server",
+                |pipe| gongbu.write(pipe),
+            )?;
             drop(gongbu);
             state
                 .processes
@@ -881,6 +927,7 @@ fn start_missing_components(
             wait_for_component(
                 profile,
                 "gongbu",
+                live,
                 started.last_mut().expect("started"),
                 timeout,
             )?;
@@ -931,9 +978,13 @@ fn start_missing_components(
     Ok(())
 }
 
-fn prepare_managed_credential_storage(profile: &Path, manifest: &ActiveManifest) -> Result<()> {
+fn prepare_managed_credential_storage(
+    profile: &Path,
+    manifest: &ActiveManifest,
+    generation: &Path,
+) -> Result<()> {
     ensure_managed_credential_ignore(profile)?;
-    let (paths, _) = active_credential_paths(profile, manifest)?;
+    let (paths, _) = credential_paths_in_generation(profile, manifest, generation)?;
     let mut directories = Vec::new();
     if manifest
         .generated_file_digests
@@ -966,13 +1017,17 @@ fn prepare_managed_credential_storage(profile: &Path, manifest: &ActiveManifest)
     Ok(())
 }
 
-fn bootstrap_managed_gongbu_credentials(profile: &Path, manifest: &ActiveManifest) -> Result<()> {
-    let (paths, startup_timeout_ms) = active_credential_paths(profile, manifest)?;
+fn bootstrap_managed_gongbu_credentials(
+    profile: &Path,
+    manifest: &ActiveManifest,
+    generation: &Path,
+) -> Result<()> {
+    let (paths, startup_timeout_ms) =
+        credential_paths_in_generation(profile, manifest, generation)?;
     if !paths.managed_gongbu_handoff {
         return Ok(());
     }
-    let generation = active_generation_path(&profile.join("generated"), manifest)?;
-    verify_generated_file(&generation, manifest, "gongbu-server.json")?;
+    verify_generated_file(generation, manifest, "gongbu-server.json")?;
     let binary = manifest
         .binary_provenance
         .iter()
@@ -1147,10 +1202,11 @@ struct StartedProcess {
 fn spawn_component(
     profile: &Path,
     manifest: &ActiveManifest,
+    generation: &Path,
+    live: bool,
     component: &str,
     bootstrap: impl FnOnce(std::process::ChildStdin) -> std::io::Result<()>,
 ) -> Result<StartedProcess> {
-    let generation = active_generation_path(&profile.join("generated"), manifest)?;
     let (config_name, default_log_name) = match component {
         "hubu-server" => ("hubu-launch.json", "hubu-server.log"),
         "gongbu-server" => ("gongbu-server.json", "gongbu-server.log"),
@@ -1163,7 +1219,7 @@ fn spawn_component(
         .map(|value| value.path.clone())
         .ok_or_else(|| anyhow!("active manifest has no `{component}` binary provenance"))?;
     let config = generation.join(config_name);
-    verify_generated_file(&generation, manifest, config_name)?;
+    verify_generated_file(generation, manifest, config_name)?;
     let config_digest = manifest
         .generated_file_digests
         .get(config_name)
@@ -1178,12 +1234,22 @@ fn spawn_component(
         create_secure_dir(parent)?;
     }
     let mut command = Command::new(&binary);
+    if live {
+        // Do not pass provider variables, proxies or library overrides to
+        // either member of the trusted pair.
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+        for name in ["HOME", "TMPDIR", "LANG"] {
+            if let Some(value) = env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     command
         .args(["serve", "--config"])
         .arg(&config)
         .stdin(Stdio::piped());
     if component == "gongbu-server" {
-        let (paths, _) = active_credential_paths(profile, manifest)?;
+        let (paths, _) = credential_paths_in_generation(profile, manifest, generation)?;
         if paths.managed_gongbu_handoff {
             command.env("GONGBU_MANAGED_CREDENTIAL_DIR", paths.gongbu_secret_dir);
         } else {
@@ -1266,6 +1332,7 @@ fn spawn_component(
 fn wait_for_component(
     profile: &Path,
     component: &str,
+    live: bool,
     process: &mut StartedProcess,
     timeout: Duration,
 ) -> Result<()> {
@@ -1275,6 +1342,9 @@ fn wait_for_component(
             return Ok(());
         }
         if let Some(status) = process.child.try_wait()? {
+            if component == "gongbu" && live {
+                bail!("Gongbu exited before readiness with {status}. Check its log for vault_locked or provider_key_missing. Report to the owner and restart together.");
+            }
             bail!("{component} exited before readiness with {status}");
         }
         if Instant::now() >= deadline {
