@@ -18,6 +18,8 @@ pub(crate) mod doctor;
 mod install;
 mod lifecycle;
 pub(crate) mod provider_key;
+#[cfg(unix)]
+mod upgrade;
 
 const SOURCE_SCHEMA_VERSION: u32 = 1;
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -844,6 +846,8 @@ pub(crate) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
         "catalog" => catalog(args, hubu_home),
         "doctor" => doctor::command(args, hubu_home),
         "render" => render(args, hubu_home),
+        #[cfg(unix)]
+        "upgrade" => upgrade::command(args),
         "activate" => activate(args, hubu_home),
         "rollback" => rollback(args, hubu_home),
         "generations" => generations(args, hubu_home),
@@ -1615,15 +1619,82 @@ fn render_profile_using(
     stage_live: bool,
 ) -> Result<RenderOutcome> {
     let stack_path = profile.join("stack.toml");
-    let credentials_path = profile.join("credentials.toml");
-    let providers_path = profile.join("providers.toml");
     let stack_bytes =
         fs::read(&stack_path).with_context(|| format!("read `{}`", stack_path.display()))?;
+    let prepared = prepare_generation(profile, renderer, stage_live, &stack_bytes)?;
+    let active = prepared.previous.as_ref();
+    let manifest = &prepared.manifest;
+    let generated = profile.join("generated");
+    let generation_id = &manifest.generation_id;
+    let already_active = active.is_some_and(|old| old.generation_id == *generation_id);
+    let activate = active.is_none() || stage_live;
+    if already_active {
+        persist_generation_manifest(&generated, manifest)?;
+    } else if activate {
+        lifecycle::ensure_profile_stopped(profile)?;
+        activate_manifest(&generated, manifest)?;
+        if prepared.reused {
+            println!("Staged for protected installation: {generation_id}");
+            return Ok(render_outcome(active, manifest, true));
+        }
+    } else {
+        let outcome = render_outcome(active, manifest, false);
+        print_staged_plan(profile, &outcome);
+        return Ok(outcome);
+    }
+    let style = crate::terminal::stdout();
+    println!(
+        "{}: {}",
+        if already_active {
+            style.muted("render unchanged")
+        } else {
+            style.success("rendered generation")
+        },
+        style.accent(generation_id)
+    );
+    println!(
+        "{}: {}",
+        style.label("active manifest"),
+        style.accent(generated.join("active-manifest.json").display())
+    );
+    if !already_active {
+        println!(
+            "{}: {}",
+            style.label("next"),
+            style.command(format!("hubu stack doctor --profile {}", profile.display()))
+        );
+        return Ok(render_outcome(None, manifest, true));
+    }
+    Ok(RenderOutcome {
+        generation_id: generation_id.clone(),
+        activated: true,
+        changed_source_files: Vec::new(),
+        affected_components: Vec::new(),
+    })
+}
+
+struct PreparedGeneration {
+    previous: Option<ActiveManifest>,
+    manifest: ActiveManifest,
+    reused: bool,
+}
+
+// Validate the proposed operator source before changing it or selecting the generation.
+// Upgrade and ordinary render use the same validators and provenance checks.
+fn prepare_generation(
+    profile: &Path,
+    renderer: &Path,
+    stage_live: bool,
+    stack_bytes: &[u8],
+) -> Result<PreparedGeneration> {
+    let stack_path = profile.join("stack.toml");
+    let credentials_path = profile.join("credentials.toml");
+    let providers_path = profile.join("providers.toml");
     let credential_bytes = fs::read(&credentials_path)
         .with_context(|| format!("read `{}`", credentials_path.display()))?;
     let provider_bytes = fs::read(&providers_path)
         .with_context(|| format!("read `{}`", providers_path.display()))?;
-    let stack: StackSource = parse_toml(&stack_path, &stack_bytes)?;
+    let stack: StackSource = parse_toml(&stack_path, stack_bytes)?;
     let credentials: CredentialsSource = parse_toml(&credentials_path, &credential_bytes)?;
     let providers: ProvidersSource = parse_toml(&providers_path, &provider_bytes)?;
     validate_schema_versions(&stack, &credentials, &providers)?;
@@ -1688,7 +1759,7 @@ fn render_profile_using(
     let source_digests = BTreeMap::from([
         ("credentials.toml".to_string(), digest(&credential_bytes)),
         ("providers.toml".to_string(), digest(&provider_bytes)),
-        ("stack.toml".to_string(), digest(&stack_bytes)),
+        ("stack.toml".to_string(), digest(stack_bytes)),
     ]);
     let generation_seed = serde_json::to_vec(&json!({
         "sources": source_digests,
@@ -1739,23 +1810,10 @@ fn render_profile_using(
                 hubu_server.as_deref(),
                 gongbu_server.as_deref(),
             )?;
-            persist_generation_manifest(&generated, active)?;
-            let style = crate::terminal::stdout();
-            println!(
-                "{}: {}",
-                style.muted("render unchanged"),
-                style.accent(&generation_id)
-            );
-            println!(
-                "{}: {}",
-                style.label("active manifest"),
-                style.accent(active_path.display())
-            );
-            return Ok(RenderOutcome {
-                generation_id,
-                activated: true,
-                changed_source_files: Vec::new(),
-                affected_components: Vec::new(),
+            return Ok(PreparedGeneration {
+                manifest: active.clone(),
+                previous: previous_active,
+                reused: true,
             });
         }
     }
@@ -1813,15 +1871,11 @@ fn render_profile_using(
                 hubu_server.as_deref(),
                 gongbu_server.as_deref(),
             )?;
-            if stage_live {
-                lifecycle::ensure_profile_stopped(profile)?;
-                activate_manifest(&generated, &staged)?;
-                println!("Staged for protected installation: {generation_id}");
-                return Ok(render_outcome(previous_active.as_ref(), &staged, true));
-            }
-            let outcome = render_outcome(previous_active.as_ref(), &staged, false);
-            print_staged_plan(profile, &outcome);
-            return Ok(outcome);
+            return Ok(PreparedGeneration {
+                previous: previous_active,
+                manifest: staged,
+                reused: true,
+            });
         }
         fs::remove_dir_all(&generation)
             .with_context(|| format!("discard incomplete generation `{generation_id}`"))?;
@@ -1869,30 +1923,11 @@ fn render_profile_using(
         let _ = fs::remove_dir_all(&generation);
         return Err(error).context("persist staged generation manifest");
     }
-    if previous_active.is_none() || stage_live {
-        lifecycle::ensure_profile_stopped(profile)?;
-        activate_manifest(&generated, &manifest)?;
-        let style = crate::terminal::stdout();
-        println!(
-            "{}: {}",
-            style.success("rendered generation"),
-            style.accent(&generation_id)
-        );
-        println!(
-            "{}: {}",
-            style.label("active manifest"),
-            style.accent(active_path.display())
-        );
-        println!(
-            "{}: {}",
-            style.label("next"),
-            style.command(format!("hubu stack doctor --profile {}", profile.display()))
-        );
-        return Ok(render_outcome(None, &manifest, true));
-    }
-    let outcome = render_outcome(previous_active.as_ref(), &manifest, false);
-    print_staged_plan(profile, &outcome);
-    Ok(outcome)
+    Ok(PreparedGeneration {
+        previous: previous_active,
+        manifest,
+        reused: false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4383,7 +4418,7 @@ https://hubustack.dev/configuration/local-stack/v1/
 
 fn print_help() {
     println!(
-        "Manage local Hubu stack profiles\n\nUsage:\n  hubu stack init [--mode sandbox|live] [--install-temporal] [--profile ABSOLUTE_DIR]\n  hubu stack select --profile ABSOLUTE_DIR\n  hubu stack profiles [--json]\n  hubu stack catalog [--profile ABSOLUTE_DIR] [--json]\n  hubu stack doctor [--profile ABSOLUTE_DIR] [--json]\n  hubu stack render [--profile ABSOLUTE_DIR]\n  hubu stack activate --generation ID [--profile ABSOLUTE_DIR]\n  hubu stack rollback --generation ID [--profile ABSOLUTE_DIR]\n  hubu stack generations [--profile ABSOLUTE_DIR]\n  hubu stack start [--profile ABSOLUTE_DIR]\n  hubu stack status [--profile ABSOLUTE_DIR] [--json]\n  hubu stack logs [--profile ABSOLUTE_DIR] [--component hubu|gongbu|all] [--execution-id ID] [--lines N]\n  hubu stack stop [--profile ABSOLUTE_DIR] [--forget-stale]\n\nProfile precedence:\n  explicit --profile, selected profile, platform default"
+        "Manage local Hubu stack profiles\n\nUsage:\n  hubu stack init [--mode sandbox|live] [--install-temporal] [--profile ABSOLUTE_DIR]\n  hubu stack select --profile ABSOLUTE_DIR\n  hubu stack profiles [--json]\n  hubu stack catalog [--profile ABSOLUTE_DIR] [--json]\n  hubu stack doctor [--profile ABSOLUTE_DIR] [--json]\n  hubu stack render [--profile ABSOLUTE_DIR]\n  hubu stack upgrade [--touch-id|--passphrase] --profile ABSOLUTE_DIR\n  hubu stack activate --generation ID [--profile ABSOLUTE_DIR]\n  hubu stack rollback --generation ID [--profile ABSOLUTE_DIR]\n  hubu stack generations [--profile ABSOLUTE_DIR]\n  hubu stack start [--profile ABSOLUTE_DIR]\n  hubu stack status [--profile ABSOLUTE_DIR] [--json]\n  hubu stack logs [--profile ABSOLUTE_DIR] [--component hubu|gongbu|all] [--execution-id ID] [--lines N]\n  hubu stack stop [--profile ABSOLUTE_DIR] [--forget-stale]\n\nProfile precedence:\n  explicit --profile, selected profile, platform default"
     );
 }
 
@@ -4441,7 +4476,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[cfg(unix)]
-    fn write_fake_binary(path: &Path, reject_validation: bool) {
+    pub(super) fn write_fake_binary(path: &Path, reject_validation: bool) {
         use std::os::unix::fs::PermissionsExt;
 
         let validation = if reject_validation {
@@ -4460,7 +4495,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn write_fake_gongbu_v3_binary(path: &Path, reject_validation: bool) {
+    pub(super) fn write_fake_gongbu_v3_binary(path: &Path, reject_validation: bool) {
         use std::os::unix::fs::PermissionsExt;
 
         let validation = if reject_validation {

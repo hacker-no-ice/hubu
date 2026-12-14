@@ -6,7 +6,7 @@ use super::*;
 const ROOT: &str = "/Library/Hubu";
 #[cfg(not(target_os = "macos"))]
 const ROOT: &str = "/opt/hubu";
-const BINARIES: [&str; 4] = ["hubu", "hubu-server", "gongbu-server", "hubu-unified-mcp"];
+pub(super) const BINARIES: [&str; 4] = ["hubu", "hubu-server", "gongbu-server", "hubu-unified-mcp"];
 const FILES: [&str; 5] = [
     "hubu-launch.json",
     "gongbu-server.json",

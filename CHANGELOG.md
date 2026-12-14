@@ -25,6 +25,12 @@ Future release template
 
 ## Unreleased
 
+- Follow the [v0.3.2 upgrade guide](docs/operations/upgrading-to-v0.3.2.md)
+  before starting an existing profile. Live providers require the owner to
+  unlock the provider vault. Import the old Keychain entries, retire the
+  executor file, rotate the BFL key and owner bearer, and review the
+  protected installation.
+
 - Executor contract v5 requires a per-start Hubu signature on the claim.
   Gongbu checks the grant against the frozen request and records single use
   before provider access. Upgrade both services together. Validate and claim

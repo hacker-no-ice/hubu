@@ -160,6 +160,23 @@ test("v0.2.5 release notes summarize the release and its upgrade", async () => {
   assert.doesNotMatch(html, /Break Hubu|linear\.app|HUB-\d+/);
 });
 
+test("operators can find the v0.3.2 vault migration from stack management", async () => {
+  const management = await render("/docs/operations/managing-a-stack");
+  const path = "/docs/operations/upgrading-to-v0.3.2";
+  assert.ok((await management.text()).includes(`href="${path}"`));
+  const response = await render(path);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /install-managed-stack\.py --upgrade \\/);
+  assert.match(html, /Touch ID by default/);
+  assert.match(html, /--upgrade --passphrase/);
+  assert.match(html, /provider-keys\.v1\.enclave/);
+  assert.match(html, /hubu stack start/);
+  assert.match(html, /state\/credentials\/gongbu\/hubu-executor/);
+  assert.match(html, /Hubu owner bearer/);
+  assert.match(html, /Keychain Access/);
+});
+
 test("v0.3.1 release notes link the credential migration and distinguish live evidence from the system card", async () => {
   const response = await render("/releases/v0.3.1");
   assert.equal(response.status, 200);

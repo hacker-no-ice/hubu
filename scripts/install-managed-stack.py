@@ -32,7 +32,42 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def snapshot(profile, binaries):
+def staged_binaries(binaries, upgrade_profile=None, *, passphrase=False):
+    images = {name: read_file(binaries / name, LIMIT) for name in BINARIES}
+    if sys.platform != "darwin" and upgrade_profile is None:
+        return images
+    # Verify, run and install the same snapshot, even if the staged files
+    # change while the owner reviews them. Python never handles a credential.
+    with tempfile.TemporaryDirectory() as scratch:
+        for name, data in images.items():
+            path = Path(scratch) / name
+            path.write_bytes(data)
+            path.chmod(0o500)
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", path], check=True)
+                details = subprocess.check_output(
+                    ["/usr/bin/codesign", "--display", "--verbose=2", "--entitlements", ":-", path],
+                    stderr=subprocess.STDOUT)
+                if (not re.search(rb"CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b", details)
+                        or b"Signature=adhoc" not in details or b"get-task-allow" in details):
+                    raise ValueError("expected hardened ad hoc binaries without debug access")
+        if upgrade_profile is not None:
+            print("Vault unlock:", "passphrase" if passphrase else "Touch ID")
+            print("Check these hashes against the reviewed release before granting Keychain access.")
+            for name, data in images.items():
+                print(digest(data), name)
+            if input("Type upgrade to migrate this stopped profile: ") != "upgrade":
+                raise ValueError("upgrade cancelled")
+            if any(read_file(Path(scratch) / name, LIMIT) != data for name, data in images.items()):
+                raise ValueError("reviewed binary changed during confirmation")
+            method = "--passphrase" if passphrase else "--touch-id"
+            subprocess.run([Path(scratch) / "hubu", "stack", "upgrade", method,
+                            "--profile", upgrade_profile], check=True)
+    return images
+
+
+def snapshot(profile, binaries, upgrade=False, *, passphrase=False):
+    images = staged_binaries(binaries, profile if upgrade else None, passphrase=passphrase)
     generated = profile.resolve(strict=True) / "generated"
     manifest = json.loads(read_file(generated / "active-manifest.json", 1024 * 1024))
     generation = manifest["generation_id"]
@@ -54,20 +89,6 @@ def snapshot(profile, binaries):
             or providers["target_catalog_path"] != str(directory / "provider-targets.json")
             or providers["pricing_catalog_path"] != str(directory / "pricing-catalog.json")):
         raise ValueError("expected a managed live generation with local catalogs")
-    images = {name: read_file(binaries / name, LIMIT) for name in BINARIES}
-    if sys.platform == "darwin":
-        with tempfile.TemporaryDirectory() as scratch:
-            for name, data in images.items():
-                path = Path(scratch) / name
-                path.write_bytes(data)
-                path.chmod(0o500)
-                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", path], check=True)
-                details = subprocess.check_output(
-                    ["/usr/bin/codesign", "--display", "--verbose=2", "--entitlements", ":-", path],
-                    stderr=subprocess.STDOUT)
-                if (not re.search(rb"CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b", details)
-                        or b"Signature=adhoc" not in details or b"get-task-allow" in details):
-                    raise ValueError("expected hardened ad hoc binaries without debug access")
     return generation, {**images, **configs}
 
 
@@ -160,14 +181,26 @@ def helper():
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--profile", type=Path, required=True)
     cli.add_argument("--bin-dir", type=Path, required=True)
     cli.add_argument("--check", action="store_true", help="verify and print the plan without sudo")
+    cli.add_argument("--upgrade", action="store_true",
+                     help="migrate a stopped managed live profile (Touch ID by default on macOS)")
+    cli.add_argument("--passphrase", action="store_true",
+                     help="use a passphrase vault for --upgrade (required on Linux)")
     args = cli.parse_args()
+    if args.passphrase and not args.upgrade:
+        cli.error("--passphrase requires --upgrade")
+    if args.upgrade and args.check:
+        cli.error("--upgrade cannot be combined with --check")
+    if args.upgrade and sys.platform != "darwin" and not args.passphrase:
+        cli.error("Touch ID requires macOS. Use --upgrade --passphrase with a passphrase vault")
+    if args.upgrade and not args.profile.is_absolute():
+        cli.error("upgrade requires an absolute profile directory")
     if os.geteuid() == 0 or sys.platform not in ("darwin", "linux"):
         cli.error("run as the unprivileged owner on macOS or Linux")
-    generation, files = snapshot(args.profile, args.bin_dir)
+    generation, files = snapshot(args.profile, args.bin_dir, args.upgrade, passphrase=args.passphrase)
     print(f"Install into {ROOT} for generation {generation}")
     hashes = [digest(data) for data in files.values()]
     for name, checksum in zip(files, hashes):

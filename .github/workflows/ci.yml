@@ -118,6 +118,9 @@ jobs:
       - name: Run all workspace tests
         run: cargo test --workspace --all-targets --locked
 
+      - name: Test protected installation and guided migration with fixtures
+        run: python3 -I scripts/test-install-managed-stack.py
+
       - name: Check default credentials cannot be committed
         run: ./scripts/check-default-credential-ignore.sh
 
@@ -138,6 +141,17 @@ jobs:
 
       - name: Qualify governance history and agent read queries
         run: ./scripts/integration-governance-observability.sh
+
+      - name: Verify tests left no credentials at the checkout root
+        if: always()
+        run: |
+          shopt -s nullglob dotglob
+          for path in ./*.auth-token ./*.agent-token ./*.approval-token ./*.reconciliation-token ./*.token ./hubu-executor; do
+            if [[ -e "$path" || -L "$path" ]]; then
+              echo "::error::A test left a credential file at the repository root"
+              exit 1
+            fi
+          done
 
   # The real installer is confined to a disposable GitHub-hosted Mac.
   # The kit runs with synthetic credentials and a loopback-only provider.

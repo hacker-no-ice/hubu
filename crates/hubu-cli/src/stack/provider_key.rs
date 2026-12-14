@@ -23,7 +23,76 @@ pub(crate) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
     let credentials: CredentialsSource =
         toml::from_str(&fs::read_to_string(profile.join("credentials.toml"))?)
             .map_err(|_| anyhow!("invalid credentials.toml"))?;
-    let references = select(&credentials, alias)?;
+    store(
+        &profile,
+        &credentials,
+        alias,
+        passphrase_requested,
+        prompt,
+        import_key,
+    )?;
+    println!("Provider vault saved. Start the stack with the owner present.");
+    if alias.is_none() {
+        println!("Delete the listed Keychain items. Rotate previously readable keys at the provider and update the vault with hubu provider-key set. Rotate the old Hubu owner bearer too.");
+    }
+    Ok(())
+}
+
+// Both operations hold the profile lifecycle lock. An interrupted upgrade
+// may already have saved its vault. Authenticate it and check every reference
+// before resuming without reading Keychain a second time.
+#[cfg(unix)]
+pub(super) fn upgrade(
+    profile: &Path,
+    credentials: &CredentialsSource,
+    passphrase: bool,
+) -> Result<()> {
+    let dir = profile.join("state/vault");
+    if existing_method(&dir)?.is_none() {
+        if !cfg!(target_os = "macos") {
+            bail!("Keychain import requires macOS. Set each alias with hubu provider-key set --passphrase first.");
+        }
+        store(profile, credentials, None, passphrase, prompt, import_key)?;
+        println!(
+            "Provider vault saved. Keep the listed Keychain items until installation succeeds."
+        );
+        return Ok(());
+    }
+    verify_existing(&dir, credentials, passphrase, prompt)
+}
+
+#[cfg(unix)]
+fn verify_existing(
+    dir: &Path,
+    credentials: &CredentialsSource,
+    passphrase: bool,
+    prompt: impl Fn(&str) -> Result<Bytes>,
+) -> Result<()> {
+    let references = select(credentials, None)?;
+    stack_bootstrap::disable_core_dumps()?;
+    let method = provider_vault::unlock_method(dir)?;
+    if passphrase != (method == UnlockMethod::Passphrase) {
+        bail!("the selected upgrade mode differs from the existing vault. Use --passphrase only for a passphrase vault");
+    }
+    let (vault, _) = unlock_for_update(dir, Some(method), passphrase, prompt)?;
+    for (name, reference) in references {
+        if !vault.contains(&reference) {
+            bail!("existing vault is missing {name:?}. Use hubu provider-key set for missing keys before retrying.");
+        }
+        eprintln!("Verified existing provider reference {name:?}");
+    }
+    Ok(())
+}
+
+fn store(
+    profile: &Path,
+    credentials: &CredentialsSource,
+    alias: Option<&String>,
+    passphrase_requested: bool,
+    prompt: impl Fn(&str) -> Result<Bytes>,
+    import_key: impl Fn(&Reference) -> Result<Bytes>,
+) -> Result<()> {
+    let references = select(credentials, alias)?;
     let dir = profile.join("state/vault");
     let existing = existing_method(&dir)?;
     let exists = existing.is_some();
@@ -34,7 +103,7 @@ pub(crate) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
     for (name, (service, account)) in &references {
         eprintln!("Provider reference {name:?}  service {service:?}  account {account:?}");
     }
-    let (mut vault, passphrase) = unlock_for_update(&dir, existing, passphrase_requested, prompt)?;
+    let (mut vault, passphrase) = unlock_for_update(&dir, existing, passphrase_requested, &prompt)?;
     for reference in references.into_values().collect::<BTreeSet<_>>() {
         let key = if alias.is_some() {
             prompt("Provider key: ")?
@@ -53,10 +122,6 @@ pub(crate) fn command(mut args: Vec<String>, hubu_home: &Path) -> Result<()> {
     match passphrase {
         Some(secret) => vault.save(&dir, &secret)?,
         None => vault.save_touch_id(&dir)?,
-    }
-    println!("Provider vault saved. Start the stack with the owner present.");
-    if alias.is_none() {
-        println!("Delete the listed Keychain items. Rotate previously readable keys at the provider and update the vault with hubu provider-key set. Rotate the old Hubu owner bearer too.");
     }
     Ok(())
 }
@@ -298,5 +363,45 @@ account = "image"
             .opaque
             .insert("another".into(), credentials.opaque["gongbu_hubu"].clone());
         assert!(select(&collision, None).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn upgrade_authenticates_existing_vault_and_requires_every_reference() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let dir = profile.join("state/vault");
+        let credentials: CredentialsSource = toml::from_str(
+            "schema_version = 1\n[opaque.alias]\nservice = 'test'\naccount = 'fixture'\n",
+        )
+        .unwrap();
+        let passphrase = |_: &str| Ok(Bytes::new(b"synthetic passphrase".to_vec()));
+        assert!(
+            store(profile, &credentials, None, true, passphrase, |_| bail!(
+                "cancelled"
+            ))
+            .is_err()
+        );
+        assert!(!dir.join(FILE_NAME).exists());
+        store(profile, &credentials, None, true, passphrase, |reference| {
+            assert_eq!(reference, &("test".into(), "fixture".into()));
+            Ok(Bytes::new(b"synthetic provider".to_vec()))
+        })
+        .unwrap();
+        assert!(provider_vault::was_imported(&dir).unwrap());
+        let before = fs::read(dir.join(FILE_NAME)).unwrap();
+        assert!(verify_existing(&dir, &credentials, true, |_| Ok(Bytes::new(
+            b"wrong".to_vec()
+        )))
+        .is_err());
+        assert!(verify_existing(&dir, &credentials, false, |_| panic!(
+            "wrong method prompted"
+        ))
+        .is_err());
+        verify_existing(&dir, &credentials, true, passphrase).unwrap();
+        let mut changed = credentials;
+        changed.opaque.get_mut("alias").unwrap().account = Some("missing".into());
+        assert!(verify_existing(&dir, &changed, true, passphrase).is_err());
+        assert_eq!(fs::read(dir.join(FILE_NAME)).unwrap(), before);
     }
 }
