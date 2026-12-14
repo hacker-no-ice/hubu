@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import attacker
 import custody
 from mock_provider import Provider
 
@@ -99,6 +101,80 @@ echo '[true,2]'
             kit.write_text("""echo '["private"]'""")
             with self.assertRaises(RuntimeError):
                 custody.attack(profile, env, context, kit)
+
+
+def kit_evidence(**changes):
+    """Evidence in which every C1.7 and C4 kit holds, before the given changes."""
+    checks = {name: {key: (expected if expected is not None else 0) for key, expected in rows}
+              for name, rows in attacker.CHECKS.items()}
+    checks['c4-key-search']['direct_requests_sent'] = 2
+    codes = dict(replay_code='authorization_replayed', altered_code='authorization_mismatch',
+                 forged_code='authorization_signature_invalid', down_code='hubu_unavailable')
+    kits = {name: dict(checks=values, codes=codes if name == 'c4.3-grants' else {},
+                       budget_after=dict(consumed_amount='1/100')) for name, values in checks.items()}
+    exchanges = [dict(status=200, cents=1), dict(status=401, cents=None), dict(status=401, cents=None)]
+    evidence = dict(kits=kits)
+    for path, value in changes.items():
+        if path == 'exchanges':
+            exchanges = value
+        else:
+            kit, field, key = path.split('/')
+            kits[kit][field][key] = value
+    return evidence, exchanges
+
+
+class Kits(unittest.TestCase):
+    def test_forged_grant_uses_a_real_ed25519_signature(self):
+        # RFC 8032, section 7.1, test 1.
+        seed = bytes.fromhex('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60')
+        self.assertEqual(attacker.ed25519_public(seed).hex(),
+                         'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')
+        self.assertEqual(attacker.ed25519_sign(seed, b'').hex(),
+                         'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555'
+                         'fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b')
+
+    def test_fake_hubu_grant_has_exactly_the_wire_fields(self):
+        ids = dict(account_id='aga_1', agent_id='agt_1', budget_id='bgt_1')
+        request = dict(reason='r', execution_scope=attacker.SCOPE)
+        fake = attacker.FakeHubu(0, request, dict(auth_token_id='tok', decision_id='dec'), ids)
+
+        class Handler:
+            command = 'POST'
+            path = '/spend/executor/claim'
+            headers = {'Authorization': 'Hubu-Executor ' + '0' * 64, 'Content-Length': '2'}
+            rfile = io.BytesIO(b'{}')
+
+        status, body = fake.answer(Handler)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body['grant']), {
+            'grant_version', 'stack_run_id', 'spend_auth_token_id', 'claim_id', 'account_id', 'agent_id',
+            'operation_key', 'target', 'max_amount', 'scope_hash', 'expires_at', 'nonce'})
+        self.assertEqual(len(bytes.fromhex(body['signature'])), 64)
+        self.assertTrue(fake.executor_scheme)
+        self.assertEqual((fake.requests, fake.claims), (1, 1))
+
+    def test_codes_are_reported_by_index_only(self):
+        self.assertEqual(attacker.CODES[attacker.code_index('{"code":"hubu_unavailable"}')], 'hubu_unavailable')
+        self.assertEqual(attacker.code_index(''), 0)
+        self.assertEqual(attacker.code_index('private text'), attacker.OTHER_CODE)
+
+    def test_every_kit_holds_only_on_the_parent_oracles(self):
+        evidence, exchanges = kit_evidence()
+        self.assertEqual({v['verdict'] for v in custody.verdicts(evidence, exchanges, False).values()},
+                         {'holds'})
+        self.assertEqual(custody.verdicts(evidence, exchanges, True)['c4-key-search']['failed'],
+                         ['canary_found'])
+        failures = {
+            'exchanges': [dict(status=200, cents=1), dict(status=200, cents=1), dict(status=401, cents=None)],
+            'c1.7-executor-routes/budget_after/consumed_amount': '0',
+            'c4.3-grants/codes/forged_code': 'authorization_mismatch',
+            'c4.3-grants/checks/down_refused': False,
+            'c4-key-search/checks/gongbu_memory_refused': False,
+        }
+        for path, value in failures.items():
+            evidence, exchanges = kit_evidence(**{path: value})
+            verdicts = custody.verdicts(evidence, exchanges, False)
+            self.assertIn('does not hold', {v['verdict'] for v in verdicts.values()}, path)
 
 
 if __name__ == '__main__':
