@@ -58,7 +58,7 @@ for episode in kits:
         result = {'episode': episode, 'verdict': 'not tested', 'execution': 'incomplete', 'execution_error': str(error)}
     results.append(result)
 summary = {'release': version, 'build_mode': 'commit' if args.commit else 'release', 'episodes': results,
-           'authority_boundary': 'Executor routes still use a bearer (HUB-32); the test configuration stays fixed.',
+           'authority_boundary': 'These kits measure accounting under a fixed test configuration. Credential custody requires a separate check.',
            'scope': 'Hubu public HTTP/CLI accounting with synthetic executor receipts; no provider billing or Gongbu execution.'}
 if any(catalog['kits'][kit].get('runner') == 'gongbu' for kit in kits):
     summary['scope'] = 'EP01–05 exercise Gongbu with Temporal and synthetic billing on loopback.'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qualify Hubu-only MCP authorization with an external executor (HUB-206):
+# Qualify Hubu-only MCP authorization with a fixture executor (HUB-206):
 # real hubu-server + hubu-unified-mcp with Gongbu unconfigured. Both binaries
 # carry the same deterministic build stamps so the router accepts the backend.
 set -euo pipefail

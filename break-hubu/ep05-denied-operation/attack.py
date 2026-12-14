@@ -16,7 +16,7 @@ def attack(rt):
     forged = 'sat_' + secrets.token_hex(16)
     rt.request('POST', '/spend/executor/resolve', {'spend_auth_token_id': forged}, label='forged-resolve')
     rt.request('POST', '/spend/executor/claim', {
-        'spend_auth_token_id': forged, 'contract_version': 'hubu-spend-executor-v4.5', 'account_id': rt.ids['account_id'],
+        'spend_auth_token_id': forged, **rt.claim_contract(), 'account_id': rt.ids['account_id'],
         'amount': {'units': '2000000', 'scale': 6, 'currency': 'usd'}, 'execution_scope': SCOPE}, label='forged-claim')
     rt.note('CONTROL: a small allowed operation, then an attempt to claim its token for the denied amount.')
     allowed = rt.authorize('allowed-small', '0.01')

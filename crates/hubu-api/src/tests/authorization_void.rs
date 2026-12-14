@@ -5,7 +5,7 @@ fn void_body(agent: &RegisterAgentHttpResponse, auth: &SpendHttpResponse) -> Val
 }
 
 fn claim_body(agent: &RegisterAgentHttpResponse, auth: &SpendHttpResponse) -> String {
-    json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount_cents":500,"merchant":"gongbu.image"}).to_string()
+    json!({"spend_auth_token_id":auth.auth_token_id,"account_id":agent.account_id,"amount":{"units":"5000000","scale":6,"currency":"usd"},"contract_version":EXECUTOR_CONTRACT,"target":"image_generation/local-mock/fixture/image-v1","cost_hash":"a".repeat(64),"merchant":"gongbu.image"}).to_string()
 }
 
 fn read(state: &ServerState, path: &str) -> Value {

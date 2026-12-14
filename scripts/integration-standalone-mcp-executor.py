@@ -4,7 +4,7 @@
 Starts a real ``hubu-server`` and the ``hubu-unified-mcp`` stdio router with
 Gongbu deliberately unconfigured. An agent authorizes through MCP; a minimal
 fixture executor then consumes only the authorization continuation through
-Hubu's ``hubu-spend-executor-v4.5`` HTTP API, never the private operation key
+Hubu's ``hubu-spend-executor-v5`` HTTP API, never the private operation key
 or agent. The script asserts that ``hubu_operation_status`` follows Hubu's
 authoritative authorization record at every stage and fails closed when Hubu is
 unreachable.
@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-from fixture_bootstrap import FixtureBootstrap
+from fixture_bootstrap import FixtureBootstrap, claim_binding
 from pathlib import Path
 
 import fixture_agent
@@ -255,7 +255,13 @@ class UnifiedMcp:
 
 
 def assert_no_private_identity(route: str, body) -> None:
-    """Executor responses never carry Hubu's private operation key (v4.4)."""
+    """Only the public decision identity may appear inside a signed grant."""
+    body = dict(body)
+    if "grant" in body:
+        grant = dict(body["grant"])
+        expected = "hubu-decision:" + body["spend"]["decision_id"]
+        check(grant.pop("operation_key") == expected, "unexpected grant identity")
+        body["grant"] = grant
     check(
         "operation_key" not in json.dumps(body) and "hubu:operation:v1:" not in json.dumps(body),
         f"{route} response exposed the private operation key: {body}",
@@ -277,7 +283,9 @@ class FixtureExecutor:
         request = {
             "spend_auth_token_id": token,
             "account_id": snapshot["account_id"],
-            "amount_cents": snapshot["amount_cents"],
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": snapshot["amount"],
+            **claim_binding(),
             "execution_scope": snapshot["execution_scope"],
         }
         self.claim_requests[token] = request

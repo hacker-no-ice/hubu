@@ -6,8 +6,8 @@ use gongbu_api::{
     hubu::{HubuClient, ProductionHubuActivities},
     provider::{
         contract::{
-            AdapterCapabilities, AdapterOutcome, NormalizedRequest, NormalizedUsage,
-            PricingCatalog, ProviderAdapter, ProviderFailure,
+            AdapterCapabilities, AdapterOutcome, AsyncProviderOperation, NormalizedRequest,
+            NormalizedUsage, PricingCatalog, ProviderAdapter, ProviderFailure,
         },
         registry::{ProviderRegistry, ValidatedProviderCatalog},
         targets::ProviderTargetConfig,
@@ -17,7 +17,7 @@ use gongbu_api::{
     temporal::{ExecutionScheduler, ScheduleError},
     workflow::{
         ActivityError, ExecutionWorkflow, HubuActivities, OperatorReconciliationRequest,
-        ProviderActivities, ProviderArtifact, ProviderSuccess,
+        ProviderAccess, ProviderActivities, ProviderArtifact, ProviderSuccess,
     },
 };
 use reqwest::blocking::Client;
@@ -290,7 +290,157 @@ fn deterministic_hubu_to_gongbu_executor_contract() {
         );
     }
 
+    recover_submitted_operation(
+        &mut workspace,
+        &repository,
+        &artifact_activities,
+        &admitted_a.execution_id,
+    );
     workspace.mark_success();
+}
+
+/// A durable accepted operation survives rotation, but its grant can never
+/// be used to submit again. All provider interactions use in-memory fixtures.
+fn recover_submitted_operation(
+    workspace: &mut TestWorkspace,
+    repository: &Repository,
+    artifacts: &ArtifactServiceActivities,
+    id: &str,
+) {
+    let hubu = ProductionHubuActivities::new(workspace.hubu_client(), repository.clone());
+    let provider = PollOnly(Cell::new(0));
+    let workflow = ExecutionWorkflow {
+        repository,
+        hubu: &hubu,
+        provider: &provider,
+        artifacts,
+    };
+    workflow.preflight_phase(id, NOW).unwrap();
+    workflow.claim_phase(id, NOW).unwrap();
+    let active = workflow.validate_claim_phase(id, NOW).unwrap();
+    assert_eq!(active.status, "executing");
+    let submit = || hubu.verify_provider_access(&active, ProviderAccess::Submit);
+    let poll = || hubu.verify_provider_access(&active, ProviderAccess::Poll);
+    submit().unwrap();
+    assert_eq!(
+        submit(),
+        Err(ActivityError::Proven("authorization_replayed".into()))
+    );
+    let attempt = repository.get_provider_attempt_for_execution(id).unwrap();
+    repository
+        .begin_provider_transmission(&attempt.provider_attempt_id, NOW)
+        .unwrap();
+    assert!(poll().is_err(), "no provider operation checkpoint");
+    let operation = AsyncProviderOperation {
+        provider_request_id: Some("request-367".into()),
+        provider_operation_id: "operation-367".into(),
+        polling_host: "fixture.invalid".into(),
+        polling_recovery: None,
+        deadline_unix_ms: chrono::Utc::now().timestamp_millis() + 120_000,
+    };
+    repository
+        .record_provider_operation(&attempt.provider_attempt_id, &operation, NOW)
+        .unwrap();
+    poll().unwrap();
+
+    // Even damage to the submitted flag cannot turn an accepted operation
+    // back into a new submission in the original run.
+    let conn = rusqlite::Connection::open(workspace.root().join("gongbu.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE hubu_claim_grants SET submitted=0 WHERE execution_id=?1",
+        [id],
+    )
+    .unwrap();
+    assert!(poll().is_err());
+    assert_eq!(
+        submit(),
+        Err(ActivityError::Proven("authorization_replayed".into()))
+    );
+    conn.execute(
+        "UPDATE hubu_claim_grants SET submitted=1 WHERE execution_id=?1",
+        [id],
+    )
+    .unwrap();
+    drop(conn);
+    workspace.restart();
+    assert!(poll().is_err(), "unreachable previous Hubu");
+    let db = workspace.root().join("gongbu.sqlite3");
+    let reopened = Repository::open(&db, Redactor::default()).unwrap();
+    let hubu = ProductionHubuActivities::new(workspace.hubu_client(), reopened.clone());
+    let poll = || hubu.verify_provider_access(&active, ProviderAccess::Poll);
+    let mismatch = Err(ActivityError::Proven("authorization_mismatch".into()));
+    assert_eq!(
+        hubu.verify_provider_access(&active, ProviderAccess::Submit),
+        Err(ActivityError::Proven(
+            "authorization_signature_invalid".into()
+        ))
+    );
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "UPDATE provider_attempts SET provider_operation_id='changed' WHERE execution_id=?1",
+        [id],
+    )
+    .unwrap();
+    assert_eq!(poll(), mismatch);
+    conn.execute(
+        "UPDATE provider_attempts SET provider_operation_id='operation-367' WHERE execution_id=?1",
+        [id],
+    )
+    .unwrap();
+    let original: String = conn
+        .query_row(
+            "SELECT signed_json FROM hubu_claim_grants WHERE execution_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute("UPDATE hubu_claim_grants SET signed_json=json_set(signed_json, '$.signature', 'changed') WHERE execution_id=?1", [id]).unwrap();
+    assert_eq!(poll(), mismatch);
+    conn.execute(
+        "UPDATE hubu_claim_grants SET signed_json=?1 WHERE execution_id=?2",
+        [original.as_str(), id],
+    )
+    .unwrap();
+
+    let workflow = ExecutionWorkflow {
+        repository: &reopened,
+        hubu: &hubu,
+        provider: &provider,
+        artifacts,
+    };
+    for _ in 0..2 {
+        assert_eq!(workflow.run(id, NOW).unwrap().status, "succeeded");
+    }
+    assert_eq!(provider.0.get(), 1);
+    let claim = workspace
+        .hubu_client()
+        .inspect_claim(active.hubu_claim_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(claim.status, "settled");
+    assert!(poll().is_err());
+}
+
+struct PollOnly(Cell<usize>);
+impl ProviderActivities for PollOnly {
+    fn preflight(&self, _: &Execution) -> Result<(), ActivityError> {
+        Ok(())
+    }
+    fn invoke(&self, _: &Execution, _: &str) -> Result<ProviderSuccess, ActivityError> {
+        panic!("recovery must never submit")
+    }
+    fn poll_existing(
+        &self,
+        execution: &Execution,
+        attempt: &str,
+        operation: &AsyncProviderOperation,
+    ) -> Result<ProviderSuccess, ActivityError> {
+        assert_eq!(operation.provider_operation_id, "operation-367");
+        self.0.set(self.0.get() + 1);
+        let mut result = DeterministicProvider::success().invoke(execution, attempt)?;
+        result.request_id = operation.provider_request_id.clone();
+        result.operation_id = Some(operation.provider_operation_id.clone());
+        Ok(result)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -833,6 +983,14 @@ impl FaultingProductionHubu {
 }
 
 impl HubuActivities for FaultingProductionHubu {
+    fn verify_provider_access(
+        &self,
+        execution: &Execution,
+        access: gongbu_api::workflow::ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        self.inner.verify_provider_access(execution, access)
+    }
+
     fn preflight(&self, execution: &Execution) -> Result<(), ActivityError> {
         self.inner.preflight(execution)
     }
@@ -1031,7 +1189,16 @@ struct TestWorkspace {
 
 impl TestWorkspace {
     fn start() -> Self {
-        let directory = tempdir().expect("create E2E state directory");
+        Self::start_in(tempdir().expect("create E2E state directory"))
+    }
+
+    fn restart(&mut self) {
+        self.server.kill().unwrap();
+        self.server.wait().unwrap();
+        *self = Self::start_in(self.directory.take().unwrap());
+    }
+
+    fn start_in(directory: TempDir) -> Self {
         let address = reserve_address();
         let base_url = format!("http://{address}");
         let log_path = directory.path().join("hubu-server.jsonl");
@@ -1039,7 +1206,7 @@ impl TestWorkspace {
         // Share the executor-neutral conformance corpus's Hubu server profile
         // so Gongbu is qualified against the same lease configuration.
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../fixtures/hubu-executor-conformance-v4.5.json"
+            "../../../fixtures/hubu-executor-conformance-v5.json"
         ))
         .expect("parse Hubu executor conformance corpus");
         fs::write(

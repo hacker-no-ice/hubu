@@ -2,8 +2,7 @@
 """Black-box Hubu spend-executor conformance runner.
 
 The runner replays a versioned fixture corpus (by default
-``fixtures/hubu-executor-conformance-v4.5.json``; ``--corpus`` selects the
-legacy v4.4 corpus) against the public HTTP contract of a real
+``fixtures/hubu-executor-conformance-v5.json``) against the public HTTP contract of a real
 ``hubu-server`` process. It never imports Hubu code or
 opens Hubu storage.
 
@@ -18,6 +17,7 @@ import argparse
 import copy
 import datetime as dt
 import json
+import hashlib
 import http.server
 import os
 import queue
@@ -40,7 +40,7 @@ from typing import Any
 import fixture_agent
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CORPUS = ROOT / "fixtures" / "hubu-executor-conformance-v4.5.json"
+DEFAULT_CORPUS = ROOT / "fixtures" / "hubu-executor-conformance-v5.json"
 CORPUS_SCHEMA = "hubu-executor-conformance-v1"
 PLUGIN_PROTOCOL = "hubu-executor-conformance-plugin-v1"
 RECONCILIATION_HEADER = "X-Hubu-Reconciliation-Capability"
@@ -98,6 +98,10 @@ def resolve_path(value: Any, path: str) -> Any:
                 raise ConformanceFailure(f"path {path!r} index {index} out of range")
             current = current[index]
     return current
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def parse_timestamp(value: Any) -> dt.datetime:
@@ -497,6 +501,104 @@ class Runner:
         self.run_id = args.run_id
         self.verbose = args.verbose
         self.transcript: list[dict[str, Any]] = []
+        self.grants = {}
+        self.grant_hashes = {}
+
+    def verify_claim(self, request, response):
+        """Independently check v5 signing and binding without either Rust service's verifier."""
+        claim = response["claim_id"]
+        bootstrap = self.target.bootstrap
+        prior = self.grants.get(claim)
+        if response["status"] != "claimed" or (prior and prior["stack_run_id"] != bootstrap.run.hex()):
+            if "grant" in response or "signature" in response:
+                raise ConformanceFailure("terminal or previous-run claim acquired a new grant")
+            if prior:
+                self.check_poll_inspection(response)
+            return
+        grant = response.get("grant")
+        signature = response.get("signature")
+        if not isinstance(grant, dict) or not isinstance(signature, str) or not re.fullmatch("[a-f0-9]{128}", signature):
+            raise ConformanceFailure("missing or malformed signed grant")
+        if prior and prior != grant:
+            raise ConformanceFailure("claim replay changed the grant")
+        if not re.fullmatch("[a-f0-9]{32}", grant.get("nonce", "")):
+            raise ConformanceFailure("expected a 16-byte nonce")
+        try:
+            expiry = dt.datetime.fromisoformat(grant["expires_at"].replace("Z", "+00:00"))
+            claimed = dt.datetime.fromisoformat(response["claimed_at"].replace("Z", "+00:00"))
+            lease = dt.datetime.fromisoformat(response["claim_expires_at"].replace("Z", "+00:00"))
+            if not claimed < expiry <= min(lease, claimed + dt.timedelta(minutes=10)):
+                raise ConformanceFailure("grant lifetime exceeds the claim signing window")
+        except (KeyError, ValueError, TypeError):
+            raise ConformanceFailure("invalid grant timestamps") from None
+
+        spend = response["spend"]
+        scope = {"execution_scope": spend["execution_scope"], "cost_hash": request["cost_hash"]}
+        expected = {
+            "grant_version": "hubu-claim-grant/v1", "stack_run_id": bootstrap.run.hex(),
+            "spend_auth_token_id": request["spend_auth_token_id"], "claim_id": claim,
+            "account_id": spend["account_id"], "agent_id": spend["agent_id"],
+            "operation_key": "hubu-decision:" + spend["decision_id"], "target": request["target"],
+            "max_amount": {k: spend["amount"][k] for k in ("units", "scale", "currency")},
+            "scope_hash": hashlib.sha256(canonical(scope)).hexdigest(),
+            "expires_at": grant["expires_at"], "nonce": grant["nonce"],
+        }
+        if grant != expected:
+            raise ConformanceFailure("incorrect grant fields: " + ", ".join(
+                k for k in sorted(expected.keys() | grant.keys()) if expected.get(k) != grant.get(k)))
+        self.verify_signature(grant, signature)
+        self.grants[claim] = grant
+        signed = {"grant": grant, "signature": signature}
+        self.grant_hashes[claim] = hashlib.sha256(canonical(signed)).hexdigest()
+
+    def verify_signature(self, document, signature):
+        if not isinstance(signature, str) or not re.fullmatch("[a-f0-9]{128}", signature):
+            raise ConformanceFailure("missing or malformed Ed25519 signature")
+        # OpenSSL's Ed25519 one-shot verifier needs a seekable message.
+        with tempfile.TemporaryDirectory() as directory:
+            message = Path(directory) / "grant"
+            sig = Path(directory) / "signature"
+            message.write_bytes(canonical(document))
+            sig.write_bytes(bytes.fromhex(signature))
+            result = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", "/dev/stdin",
+                 "-keyform", "DER", "-rawin", "-in", str(message), "-sigfile", str(sig)],
+                input=self.target.bootstrap.public_key_der(), capture_output=True, timeout=10,
+            )
+            if result.returncode:
+                raise ConformanceFailure("OpenSSL could not verify the v5 signature")
+
+    def check_poll_inspection(self, claim):
+        """A new Hubu run can attest an existing job without reissuing its grant."""
+        identity = claim["claim_id"]
+        nonce = os.urandom(16).hex()
+        operation = hashlib.sha256(b"fixture-checkpoint").hexdigest()
+        status, body = http_request(
+            self.target.base_url, "GET", self.corpus["operations"]["inspect_claim"]["path"],
+            bearer=None, headers={"Authorization": "Hubu-Executor " + self.target.bootstrap.secret.hex()},
+            query={"claim_id": identity, "poll_nonce": nonce, "operation_hash": operation},
+        )
+        if status != 200 or "grant" in body or "signature" in body:
+            raise ConformanceFailure("poll inspection failed or issued submission authority")
+        if claim["status"] != "claimed" or claim.get("reconciliation_required"):
+            if "poll_inspection" in body:
+                raise ConformanceFailure("inactive claim returned read authority")
+            return
+        proof = body.get("poll_inspection") or {}
+        record = proof.get("inspection") or {}
+        self.verify_signature(record, proof.get("signature"))
+        expected = {
+            "inspection_version": "hubu-poll-inspection/v1", "claim_id": identity,
+            "stack_run_id": self.target.bootstrap.run.hex(), "poll_nonce": nonce,
+            "operation_hash": operation, "grant_hash": self.grant_hashes[identity],
+            "claim_expires_at": claim["claim_expires_at"], "expires_at": record.get("expires_at"),
+        }
+        if record != expected:
+            raise ConformanceFailure("inspection failed to bind the original grant or current request")
+        expiry = parse_timestamp(record["expires_at"])
+        now = dt.datetime.now(dt.timezone.utc)
+        if not now < expiry <= min(now + dt.timedelta(seconds=10), parse_timestamp(claim["claim_expires_at"])):
+            raise ConformanceFailure("inspection expired or exceeded the read-only window")
 
     # -- setup ------------------------------------------------------------
 
@@ -504,10 +606,8 @@ class Runner:
         version = self.corpus["protocol_version"]
         for path in ("/spend/executor/guidance", "/.well-known/hubu-spend-executor.json"):
             status, guidance = http_request(self.target.base_url, "GET", path, bearer=None)
-            # A target speaks its current protocol_version and every older
-            # version it still lists as supported.
-            supported = guidance.get("supported_protocol_versions") or [guidance.get("protocol_version")]
-            if status != 200 or version not in supported:
+            if (status != 200 or guidance.get("protocol_version") != version
+                    or guidance.get("supported_protocol_versions") != [version]):
                 raise ConformanceFailure(f"{path} does not support {version}: {status} {guidance}")
         required = self.corpus["server_profile"]["required_lease_profiles"]
         published = guidance["lease"]["lease_profiles"]
@@ -622,6 +722,10 @@ class Runner:
                 self.transcript.append({"step": step["id"], "request": message, "status": None, "body": None})
                 return
             status, body = self.send(actor, message)
+            if step["operation"] == "claim" and status == 200:
+                self.verify_claim(message["body"], body)
+            if step["operation"] == "inspect_claim" and status == 200 and body["claim_id"] in self.grants:
+                self.check_poll_inspection(body)
             self.transcript.append({"step": step["id"], "request": message, "status": status, "body": body})
             if self.verbose:
                 print(f"  {scenario['id']}/{step['id']} -> {status}")
@@ -781,34 +885,7 @@ class Runner:
 
 
 def load_corpus(path: Path) -> dict[str, Any]:
-    corpus = json.loads(path.read_text())
-    if corpus.get("schema") != "hubu-executor-conformance-v4.4-variant-v1":
-        return corpus
-    # Share scenario setup, assertions and fault injection. Only executor
-    # amount encoding differs; v4.5's sub-cent wire scenario is not applicable.
-    description = corpus["description"]
-    base = corpus["base_corpus"]
-    if base != "hubu-executor-conformance-v4.5.json":
-        raise ConformanceFailure("v4.4 variant requires the canonical v4.5 corpus")
-    corpus = json.loads(path.with_name(base).read_text().replace("conformance:v4.5:", "conformance:v4.4:"))
-    validate_corpus(corpus)
-    if corpus["protocol_version"] != "hubu-spend-executor-v4.5":
-        raise ConformanceFailure("v4.4 variant requires v4.5 executor definitions")
-    corpus["protocol_version"] = "hubu-spend-executor-v4.4"
-    corpus["description"] = description
-    corpus["scenarios"] = [scenario for scenario in corpus["scenarios"] if scenario["id"] != "S13"]
-    for scenario in corpus["scenarios"]:
-        for step in scenario["steps"]:
-            body = step.get("body", {})
-            if not isinstance(body, dict) or body.get("contract_version") != "hubu-spend-executor-v4.5":
-                continue
-            amount = body.pop("amount")
-            units = int(amount["units"])
-            if amount["scale"] != 6 or amount["currency"] != "usd" or units % 10_000:
-                raise ConformanceFailure("shared v4.4 requests require whole-cent USD amounts")
-            del body["contract_version"]
-            body["amount_cents"] = units // 10_000
-    return corpus
+    return json.loads(path.read_text())
 
 
 def validate_corpus(corpus: dict[str, Any]) -> None:

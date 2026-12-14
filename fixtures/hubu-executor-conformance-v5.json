@@ -1,8 +1,8 @@
 {
   "schema": "hubu-executor-conformance-v1",
-  "corpus_version": "2026-11-16.1",
-  "protocol_version": "hubu-spend-executor-v4.5",
-  "description": "Executor-neutral black-box conformance fixtures for the Hubu spend-executor contract. Every request targets the public Hubu HTTP API. Agents authorize exact decimal amounts; executors send contract_version and the exact amount {units, scale, currency} instead of whole cents. Executors claim by the spend_auth_token_id and settle or release by the claim_id Hubu issued; the retired v4.3 agent_id/operation_key identity appears only in steps marked legacy_identity_probe, which must be rejected. Server-generated IDs and timestamps are captured and asserted by relation, never by literal value. Executor responses never carry the private operation key. Router-only admission voids use a private operation-key and account binding; they do not change claim-based executor release identity.",
+  "corpus_version": "2026-12-11.1",
+  "protocol_version": "hubu-spend-executor-v5",
+  "description": "Executor-neutral black-box conformance fixtures for the Hubu spend-executor contract. Every request targets the public Hubu HTTP API. Agents authorize exact decimal amounts; executors send contract_version and the exact amount {units, scale, currency} instead of whole cents. Executors claim with the spend_auth_token_id, target and hash of the cost inputs and settle or release by the claim_id Hubu issued; the retired v4.3 agent_id/operation_key identity appears only in steps marked legacy_identity_probe, which must be rejected. Server-generated IDs and timestamps are captured and asserted by relation, never by literal value. Executor responses never carry the private operation key. Router-only admission voids use a private operation-key and account binding; they do not change claim-based executor release identity.",
   "server_profile": {
     "lease_config_yaml": "authorization_ttl_seconds: 300\ndefault_lease_profile: default\nlease_profiles:\n  default:\n    claim_ttl_seconds: 900\n  conformance_short:\n    claim_ttl_seconds: 1\n",
     "required_lease_profiles": {
@@ -197,7 +197,9 @@
       "trigger": "A reconciliation-shaped request from an executor carried only the executor credential.",
       "observed": {
         "status": 401,
-        "match": {"error_code": "executor_credential_invalid"}
+        "match": {
+          "error_code": "executor_credential_invalid"
+        }
       },
       "executor_action": "Executors never reconcile; surface the claim to a human.",
       "gongbu_activity_class": "proven"
@@ -206,7 +208,9 @@
       "trigger": "A reconciliation-shaped request from an executor presented the executor credential as the retired human capability.",
       "observed": {
         "status": 401,
-        "match": {"error_code": "executor_credential_invalid"}
+        "match": {
+          "error_code": "executor_credential_invalid"
+        }
       },
       "executor_action": "Executors never reconcile; surface the claim to a human.",
       "gongbu_activity_class": "proven"
@@ -460,10 +464,10 @@
           "id": "authorize-op-a",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s01:op-a",
+            "operation_key": "conformance:v5:s01:op-a",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
-            "task_id": "conformance:v4.5:shared-task",
+            "task_id": "conformance:v5:shared-task",
             "reason": "Conformance provider operation A",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -472,7 +476,7 @@
             "status": 200,
             "match": {
               "decision": "allow",
-              "operation_key": "conformance:v4.5:s01:op-a",
+              "operation_key": "conformance:v5:s01:op-a",
               "agent_id": "${agent.agent_id}",
               "account_id": "${agent.account_id}",
               "revision": 1,
@@ -510,10 +514,10 @@
           "id": "authorize-op-b",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s01:op-b",
+            "operation_key": "conformance:v5:s01:op-b",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:shared-task",
+            "task_id": "conformance:v5:shared-task",
             "reason": "Conformance provider operation B",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -522,7 +526,7 @@
             "status": 200,
             "match": {
               "decision": "allow",
-              "operation_key": "conformance:v4.5:s01:op-b",
+              "operation_key": "conformance:v5:s01:op-b",
               "revision": 1,
               "idempotent_replay": false,
               "budget_hold.status": "frozen",
@@ -621,13 +625,15 @@
           "body": {
             "spend_auth_token_id": "${token_a}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "4000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -639,9 +645,13 @@
               "reconciliation_required": false,
               "spend.spend_auth_token_id": "${token_a}",
               "spend.decision_id": "${decision_a}",
-              "spend.task_id": "conformance:v4.5:shared-task",
+              "spend.task_id": "conformance:v5:shared-task",
               "spend.budget_hold.hold_id": "${hold_a}",
-              "spend.budget_hold.status": "claimed"
+              "spend.budget_hold.status": "claimed",
+              "grant.grant_version": "hubu-claim-grant/v1",
+              "grant.target": "image_generation/local-mock/fixture/image-v1",
+              "grant.spend_auth_token_id": "${token_a}",
+              "grant.max_amount.units": "4000000"
             },
             "capture": {
               "claim_a": "claim_id",
@@ -662,25 +672,81 @@
           }
         },
         {
+          "id": "claim-retry-changed-target",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token_a}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": {
+              "units": "4000000",
+              "scale": 6,
+              "currency": "usd"
+            },
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v2",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
+          },
+          "expect": {
+            "status": 400,
+            "error_contains": "target or cost_hash differs",
+            "absent": [
+              "grant",
+              "signature"
+            ]
+          }
+        },
+        {
+          "id": "claim-retry-changed-cost_hash",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token_a}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": {
+              "units": "4000000",
+              "scale": 6,
+              "currency": "usd"
+            },
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "expect": {
+            "status": 400,
+            "error_contains": "target or cost_hash differs",
+            "absent": [
+              "grant",
+              "signature"
+            ]
+          }
+        },
+        {
           "id": "claim-op-b",
           "operation": "claim",
           "body": {
             "spend_auth_token_id": "${token_b}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
             "match": {
               "status": "claimed",
               "spend.budget_hold.hold_id": "${hold_b}",
-              "spend.budget_hold.status": "claimed"
+              "spend.budget_hold.status": "claimed",
+              "grant.grant_version": "hubu-claim-grant/v1",
+              "grant.target": "image_generation/local-mock/fixture/image-v1",
+              "grant.spend_auth_token_id": "${token_b}",
+              "grant.max_amount.units": "3000000"
             },
             "capture": {
               "claim_b": "claim_id"
@@ -1132,10 +1198,10 @@
           "operation": "authorize",
           "fault": "drop_response",
           "body": {
-            "operation_key": "conformance:v4.5:s03:op",
+            "operation_key": "conformance:v5:s03:op",
             "account_id": "${agent.account_id}",
             "amount": "5.00",
-            "task_id": "conformance:v4.5:s03",
+            "task_id": "conformance:v5:s03",
             "reason": "Conformance ambiguous retry",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1145,10 +1211,10 @@
           "id": "authorize-retry",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s03:op",
+            "operation_key": "conformance:v5:s03:op",
             "account_id": "${agent.account_id}",
             "amount": "5.00",
-            "task_id": "conformance:v4.5:s03",
+            "task_id": "conformance:v5:s03",
             "reason": "Conformance ambiguous retry",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1179,10 +1245,10 @@
           "id": "authorize-second-retry",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s03:op",
+            "operation_key": "conformance:v5:s03:op",
             "account_id": "${agent.account_id}",
             "amount": "5.00",
-            "task_id": "conformance:v4.5:s03",
+            "task_id": "conformance:v5:s03",
             "reason": "Conformance ambiguous retry",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1218,13 +1284,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {}
         },
@@ -1234,13 +1302,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -1265,13 +1335,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -1438,10 +1510,10 @@
           "id": "authorize-original",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s04",
+            "task_id": "conformance:v5:s04",
             "reason": "Conformance immutable scope",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1463,10 +1535,10 @@
           "id": "changed-amount-rejected",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "account_id": "${agent.account_id}",
             "amount": "3.01",
-            "task_id": "conformance:v4.5:s04",
+            "task_id": "conformance:v5:s04",
             "reason": "Conformance immutable scope",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1474,7 +1546,7 @@
           "expect": {
             "retry_decision": "create_new_operation",
             "match": {
-              "retry_guidance.operation_key": "conformance:v4.5:s04:op"
+              "retry_guidance.operation_key": "conformance:v5:s04:op"
             }
           }
         },
@@ -1482,10 +1554,10 @@
           "id": "changed-provider-scope-rejected",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s04",
+            "task_id": "conformance:v5:s04",
             "reason": "Conformance immutable scope",
             "lease_profile": "default",
             "execution_scope": "${defs.scope_other_provider}"
@@ -1498,10 +1570,10 @@
           "id": "changed-lease-profile-rejected",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s04",
+            "task_id": "conformance:v5:s04",
             "reason": "Conformance immutable scope",
             "lease_profile": "conformance_short",
             "execution_scope": "${defs.scope}"
@@ -1531,13 +1603,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3010000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "retry_decision": "stop_claim_mismatch"
@@ -1549,13 +1623,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${defs.expanded_scope_other_provider}"
+            "execution_scope": "${defs.expanded_scope_other_provider}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "retry_decision": "stop_claim_mismatch"
@@ -1565,16 +1641,18 @@
           "id": "claim-with-retired-operation-key-rejected",
           "operation": "claim",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "retry_decision": "reject_retired_v4_3_identity"
@@ -1586,10 +1664,10 @@
           "operation": "validate",
           "legacy_identity_probe": true,
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
@@ -1617,10 +1695,10 @@
           "id": "exact-replay-still-recovers-original",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s04",
+            "task_id": "conformance:v5:s04",
             "reason": "Conformance immutable scope",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1642,25 +1720,69 @@
           }
         },
         {
-          "id": "exact-claim-succeeds",
+          "id": "claim-without-target-rejected",
           "operation": "claim",
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
+          },
+          "expect": {
+            "status": 400
+          }
+        },
+        {
+          "id": "claim-without-cost_hash-rejected",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": {
+              "units": "3000000",
+              "scale": 6,
+              "currency": "usd"
+            },
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1"
+          },
+          "expect": {
+            "status": 400
+          }
+        },
+        {
+          "id": "exact-claim-succeeds",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": {
+              "units": "3000000",
+              "scale": 6,
+              "currency": "usd"
+            },
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
             "match": {
               "status": "claimed",
               "spend.amount_cents": 300,
-              "spend.budget_hold.hold_id": "${hold}"
+              "spend.budget_hold.hold_id": "${hold}",
+              "grant.grant_version": "hubu-claim-grant/v1",
+              "grant.target": "image_generation/local-mock/fixture/image-v1",
+              "grant.spend_auth_token_id": "${token}",
+              "grant.max_amount.units": "3000000"
             },
             "absent": [
               "operation_key",
@@ -1672,10 +1794,10 @@
           "id": "changed-scope-after-claim-rejected",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s04:op",
+            "operation_key": "conformance:v5:s04:op",
             "account_id": "${agent.account_id}",
             "amount": "2.00",
-            "task_id": "conformance:v4.5:s04",
+            "task_id": "conformance:v5:s04",
             "reason": "Conformance immutable scope",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1712,10 +1834,10 @@
           "id": "authorize",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s05:op",
+            "operation_key": "conformance:v5:s05:op",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s05",
+            "task_id": "conformance:v5:s05",
             "reason": "Conformance pre-billing failure",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1740,13 +1862,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {}
         },
@@ -1756,7 +1880,7 @@
           "legacy_identity_probe": true,
           "body": {
             "agent_id": "${agent.agent_id}",
-            "operation_key": "conformance:v4.5:s05:op"
+            "operation_key": "conformance:v5:s05:op"
           },
           "expect": {
             "retry_decision": "reject_retired_v4_3_identity"
@@ -1768,13 +1892,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -1877,13 +2003,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -1954,10 +2082,10 @@
           "id": "authorize",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s06:op",
+            "operation_key": "conformance:v5:s06:op",
             "account_id": "${agent.account_id}",
             "amount": "5.00",
-            "task_id": "conformance:v4.5:s06",
+            "task_id": "conformance:v5:s06",
             "reason": "Conformance settlement response loss",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -1980,13 +2108,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -2176,10 +2306,10 @@
           "id": "authorize-short-lease",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s07:op",
+            "operation_key": "conformance:v5:s07:op",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s07",
+            "task_id": "conformance:v5:s07",
             "reason": "Conformance lease expiry",
             "lease_profile": "conformance_short",
             "execution_scope": "${defs.scope}"
@@ -2204,13 +2334,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -2379,10 +2511,10 @@
           "id": "authorize-billed",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s08:billed",
+            "operation_key": "conformance:v5:s08:billed",
             "account_id": "${agent.account_id}",
             "amount": "3.00",
-            "task_id": "conformance:v4.5:s08",
+            "task_id": "conformance:v5:s08",
             "reason": "Conformance reconciliation billed",
             "lease_profile": "conformance_short",
             "execution_scope": "${defs.scope}"
@@ -2403,10 +2535,10 @@
           "id": "authorize-not-billed",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s08:not-billed",
+            "operation_key": "conformance:v5:s08:not-billed",
             "account_id": "${agent.account_id}",
             "amount": "2.00",
-            "task_id": "conformance:v4.5:s08",
+            "task_id": "conformance:v5:s08",
             "reason": "Conformance reconciliation not billed",
             "lease_profile": "conformance_short",
             "execution_scope": "${defs.scope}"
@@ -2428,13 +2560,15 @@
           "body": {
             "spend_auth_token_id": "${token_billed}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "3000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -2453,13 +2587,15 @@
           "body": {
             "spend_auth_token_id": "${token_not_billed}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "2000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -2825,10 +2961,10 @@
           "id": "authorize",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s09:op",
+            "operation_key": "conformance:v5:s09:op",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
-            "task_id": "conformance:v4.5:s09",
+            "task_id": "conformance:v5:s09",
             "reason": "Conformance restart recovery",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -2852,10 +2988,10 @@
           "id": "denied-revision",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s09:corrected",
+            "operation_key": "conformance:v5:s09:corrected",
             "account_id": "${agent.account_id}",
             "amount": "10.01",
-            "task_id": "conformance:v4.5:s09",
+            "task_id": "conformance:v5:s09",
             "reason": "Conformance corrected retry across restart",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -2868,10 +3004,10 @@
           "id": "corrected-revision",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s09:corrected",
+            "operation_key": "conformance:v5:s09:corrected",
             "account_id": "${agent.account_id}",
             "amount": "1.00",
-            "task_id": "conformance:v4.5:s09",
+            "task_id": "conformance:v5:s09",
             "reason": "Conformance corrected retry across restart",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -2895,10 +3031,10 @@
           "id": "corrected-replay-after-restart",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s09:corrected",
+            "operation_key": "conformance:v5:s09:corrected",
             "account_id": "${agent.account_id}",
             "amount": "1.00",
-            "task_id": "conformance:v4.5:s09",
+            "task_id": "conformance:v5:s09",
             "reason": "Conformance corrected retry across restart",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -2922,10 +3058,10 @@
           "id": "authorize-replay-after-restart",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s09:op",
+            "operation_key": "conformance:v5:s09:op",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
-            "task_id": "conformance:v4.5:s09",
+            "task_id": "conformance:v5:s09",
             "reason": "Conformance restart recovery",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -2965,13 +3101,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "4000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -2999,13 +3137,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "4000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -3151,10 +3291,10 @@
           "id": "over-budget-authorization-denied",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:over-budget",
+            "operation_key": "conformance:v5:s10:over-budget",
             "account_id": "${agent.account_id}",
             "amount": "10.01",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance over budget",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3187,10 +3327,10 @@
           "id": "authorize-op-a",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:op-a",
+            "operation_key": "conformance:v5:s10:op-a",
             "account_id": "${agent.account_id}",
             "amount": "6.00",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance limit A",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3210,10 +3350,10 @@
           "id": "second-operation-exceeding-remaining-denied",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:op-b",
+            "operation_key": "conformance:v5:s10:op-b",
             "account_id": "${agent.account_id}",
             "amount": "5.00",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance limit B",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3226,10 +3366,10 @@
           "id": "authorize-exact-remaining",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:op-c",
+            "operation_key": "conformance:v5:s10:op-c",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance limit C",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3248,10 +3388,10 @@
           "id": "exhausted-budget-denies-one-cent",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:op-d",
+            "operation_key": "conformance:v5:s10:op-d",
             "account_id": "${agent.account_id}",
             "amount": "0.01",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance limit D",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3281,13 +3421,15 @@
           "body": {
             "spend_auth_token_id": "${token_a}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "6010000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "retry_decision": "stop_claim_mismatch"
@@ -3299,18 +3441,24 @@
           "body": {
             "spend_auth_token_id": "${token_a}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "6000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
             "match": {
-              "status": "claimed"
+              "status": "claimed",
+              "grant.grant_version": "hubu-claim-grant/v1",
+              "grant.target": "image_generation/local-mock/fixture/image-v1",
+              "grant.spend_auth_token_id": "${token_a}",
+              "grant.max_amount.units": "6000000"
             },
             "capture": {
               "claim_a": "claim_id"
@@ -3401,13 +3549,15 @@
           "body": {
             "spend_auth_token_id": "${token_c}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "4000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -3444,10 +3594,10 @@
           "id": "corrected-retry-of-denied-key-within-remaining",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:op-b",
+            "operation_key": "conformance:v5:s10:op-b",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance limit B",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3474,10 +3624,10 @@
           "id": "remaining-exhausted-again",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s10:op-e",
+            "operation_key": "conformance:v5:s10:op-e",
             "account_id": "${agent.account_id}",
             "amount": "0.01",
-            "task_id": "conformance:v4.5:s10",
+            "task_id": "conformance:v5:s10",
             "reason": "Conformance limit E",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3560,7 +3710,7 @@
             ]
           },
           "body": {
-            "operation_key": "conformance:v4.5:s11:void",
+            "operation_key": "conformance:v5:s11:void",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
             "reason": "Admission void conformance",
@@ -3610,7 +3760,7 @@
           "body": {
             "spend_auth_token_id": "${void_token}",
             "account_id": "${agent.account_id}",
-            "operation_key": "conformance:v4.5:s11:void"
+            "operation_key": "conformance:v5:s11:void"
           }
         },
         {
@@ -3642,7 +3792,7 @@
           "body": {
             "spend_auth_token_id": "${void_token}",
             "account_id": "${agent.account_id}",
-            "operation_key": "conformance:v4.5:s11:void"
+            "operation_key": "conformance:v5:s11:void"
           }
         },
         {
@@ -3654,13 +3804,15 @@
           "body": {
             "spend_auth_token_id": "${void_token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "4000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${void_scope}"
+            "execution_scope": "${void_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           }
         },
         {
@@ -3679,7 +3831,7 @@
           "body": {
             "spend_auth_token_id": "${void_token}",
             "account_id": "${agent.account_id}",
-            "operation_key": "conformance:v4.5:s11:void"
+            "operation_key": "conformance:v5:s11:void"
           }
         },
         {
@@ -3751,7 +3903,7 @@
             ]
           },
           "body": {
-            "operation_key": "conformance:v4.5:s12:void",
+            "operation_key": "conformance:v5:s12:void",
             "account_id": "${agent.account_id}",
             "amount": "4.00",
             "reason": "Admission void conformance",
@@ -3770,13 +3922,15 @@
           "body": {
             "spend_auth_token_id": "${void_token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "4000000",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${void_scope}"
+            "execution_scope": "${void_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           }
         },
         {
@@ -3791,7 +3945,7 @@
           "body": {
             "spend_auth_token_id": "${void_token}",
             "account_id": "${agent.account_id}",
-            "operation_key": "conformance:v4.5:s12:void"
+            "operation_key": "conformance:v5:s12:void"
           }
         },
         {
@@ -3815,7 +3969,7 @@
     },
     {
       "id": "S13",
-      "title": "authorize, claim and settle a sub-cent amount exactly, and reject malformed v4.5 amounts",
+      "title": "authorize, claim and settle a sub-cent amount exactly, and reject malformed v5 amounts",
       "setup": {
         "budget_cents": 100
       },
@@ -3824,10 +3978,10 @@
           "id": "authorize-half-cent",
           "operation": "authorize",
           "body": {
-            "operation_key": "conformance:v4.5:s13:op",
+            "operation_key": "conformance:v5:s13:op",
             "account_id": "${agent.account_id}",
             "amount": "0.005",
-            "task_id": "conformance:v4.5:s13",
+            "task_id": "conformance:v5:s13",
             "reason": "Conformance sub-cent call",
             "lease_profile": "default",
             "execution_scope": "${defs.scope}"
@@ -3877,12 +4031,14 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000",
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 400,
@@ -3895,17 +4051,38 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "500",
               "scale": 5,
+              "currency": "usd"
+            },
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
+          },
+          "expect": {
+            "status": 400,
+            "error_contains": "amount.scale must be 6"
+          }
+        },
+        {
+          "id": "claim-with-v4.5-rejected",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v4.5",
+            "amount": {
+              "units": "5000",
+              "scale": 6,
               "currency": "usd"
             },
             "execution_scope": "${expanded_scope}"
           },
           "expect": {
             "status": 400,
-            "error_contains": "amount.scale must be 6"
+            "error_contains": "unsupported executor contract_version"
           }
         },
         {
@@ -3933,14 +4110,16 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000",
               "scale": 6,
               "currency": "usd"
             },
             "execution_scope": "${expanded_scope}",
-            "amount_cents": 1
+            "amount_cents": 1,
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 400,
@@ -3953,13 +4132,15 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5001",
               "scale": 6,
               "currency": "usd"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "retry_decision": "stop_claim_mismatch"
@@ -3971,20 +4152,22 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000",
               "scale": 6,
               "currency": "usdc"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "retry_decision": "stop_claim_mismatch"
           }
         },
         {
-          "id": "legacy-cent-validation-still-accepted",
+          "id": "unversioned-cent-validation-rejected",
           "operation": "validate",
           "body": {
             "spend_auth_token_id": "${token}",
@@ -3993,12 +4176,48 @@
             "amount_cents": 1
           },
           "expect": {
-            "status": 200,
-            "match": {
-              "status": "available",
-              "amount.units": "5000",
-              "amount_cents": 1
-            }
+            "status": 400,
+            "error_contains": "requires contract_version"
+          }
+        },
+        {
+          "id": "claim-without-target-rejected",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": {
+              "units": "5000",
+              "scale": 6,
+              "currency": "usd",
+              "display": "0.005"
+            },
+            "execution_scope": "${expanded_scope}",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
+          },
+          "expect": {
+            "status": 400
+          }
+        },
+        {
+          "id": "claim-without-cost_hash-rejected",
+          "operation": "claim",
+          "body": {
+            "spend_auth_token_id": "${token}",
+            "account_id": "${agent.account_id}",
+            "contract_version": "hubu-spend-executor-v5",
+            "amount": {
+              "units": "5000",
+              "scale": 6,
+              "currency": "usd",
+              "display": "0.005"
+            },
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1"
+          },
+          "expect": {
+            "status": 400
           }
         },
         {
@@ -4007,14 +4226,16 @@
           "body": {
             "spend_auth_token_id": "${token}",
             "account_id": "${agent.account_id}",
-            "contract_version": "hubu-spend-executor-v4.5",
+            "contract_version": "hubu-spend-executor-v5",
             "amount": {
               "units": "5000",
               "scale": 6,
               "currency": "usd",
               "display": "0.005"
             },
-            "execution_scope": "${expanded_scope}"
+            "execution_scope": "${expanded_scope}",
+            "target": "image_generation/local-mock/fixture/image-v1",
+            "cost_hash": "79da5ede635709209507f84b27a2a4bace86974db69b2591af8205717bc66333"
           },
           "expect": {
             "status": 200,
@@ -4022,7 +4243,11 @@
               "status": "claimed",
               "spend.amount.units": "5000",
               "spend.amount_cents": 1,
-              "spend.budget_hold.hold_id": "${hold}"
+              "spend.budget_hold.hold_id": "${hold}",
+              "grant.grant_version": "hubu-claim-grant/v1",
+              "grant.target": "image_generation/local-mock/fixture/image-v1",
+              "grant.spend_auth_token_id": "${token}",
+              "grant.max_amount.units": "5000"
             },
             "capture": {
               "claim": "claim_id"

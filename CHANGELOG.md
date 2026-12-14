@@ -25,6 +25,12 @@ Future release template
 
 ## Unreleased
 
+- Executor contract v5 requires a per-start Hubu signature on the claim.
+  Gongbu checks the grant against the frozen request and records single use
+  before provider access. Upgrade both services together. Validate and claim
+  reject v4.5 and earlier requests. Agent authorization, MCP tools and
+  settlement and release bodies are unchanged.
+
 ## v0.3.1 — 2026-12-04
 
 ### Highlights

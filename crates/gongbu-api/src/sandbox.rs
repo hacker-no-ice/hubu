@@ -406,6 +406,9 @@ impl SandboxConfig {
     }
 
     fn validate_real_provider(&self) -> Result<(), SandboxError> {
+        if self.hubu.mode == BoundaryMode::Mock {
+            return invalid("real provider requires signed grants from real Hubu");
+        }
         if self.provider.scenario != ProviderScenario::Success
             || self.provider.execution_fault != BoundaryFault::None
             || self.provider.artifact_fault != BoundaryFault::None
@@ -1084,6 +1087,15 @@ impl MockHubu {
 }
 
 impl HubuActivities for MockHubu {
+    fn verify_provider_access(
+        &self,
+        _: &Execution,
+        _: crate::workflow::ProviderAccess,
+    ) -> Result<(), ActivityError> {
+        // This fixture can only reach an in-process, non-billable provider.
+        Ok(())
+    }
+
     fn preflight(&self, execution: &Execution) -> Result<(), ActivityError> {
         self.validate_execution(execution)
     }
@@ -1958,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn all_four_wiring_combinations_are_distinct() {
+    fn real_provider_requires_real_hubu_and_other_pairs_are_distinct() {
         let files = tempfile::tempdir().unwrap();
         let targets = files.path().join("targets.json");
         let pricing = files.path().join("pricing.json");
@@ -2037,6 +2049,14 @@ mod tests {
                 crate::redaction::Redactor::default(),
             )
             .unwrap();
+            if hubu == BoundaryMode::Mock && provider == BoundaryMode::Real {
+                assert!(config
+                    .validate()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("signed grants"));
+                continue;
+            }
             let wiring = SandboxWiring::from_config(&config, repository.clone()).unwrap();
             assert_eq!(
                 matches!(&wiring.hubu, HubuWiring::Mock(_)),

@@ -61,7 +61,7 @@ rejected before writes and must first upgrade through v0.2.4 or v0.2.5; the
 older cents-to-µ migration chain is retired.
 
 Stored policy `MoneyCents` payloads remain supported so hashed revisions do not
-change. Legacy ledger metadata remains readable. Executor v4.4 wire
-compatibility is retained until its separate retirement (HUB-299), including
-its authorization `amount_cents` assertion and projection. See
+change. Legacy ledger metadata remains readable. Executor v5 requires
+the exact amount on validate and claim. The `amount_cents` response projection
+is informational. See
 [spend-executor-contract.md](spend-executor-contract.md).

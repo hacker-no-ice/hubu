@@ -1,5 +1,0 @@
-{
-  "schema": "hubu-executor-conformance-v4.4-variant-v1",
-  "base_corpus": "hubu-executor-conformance-v4.5.json",
-  "description": "Run shared S01–S12 through the retained v4.4 whole-cent executor wire. Agent requests and accounting responses use the canonical exact contract. S13 tests the v4.5-only exact executor wire."
-}
