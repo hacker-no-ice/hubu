@@ -953,6 +953,13 @@ fn authorization_projection_for_outcome(
     let Some(object) = projection.as_object_mut() else {
         return projection;
     };
+    if let Some(message) = gongbu::refusal_guidance(result_code) {
+        object.insert(
+            "retry_guidance".into(),
+            json!({"action":"report_to_owner","message":message}),
+        );
+        return projection;
+    }
     if result_code == Some("authorization_expired_before_resume") {
         object.insert("requires_human_approval".into(), Value::Bool(false));
         object.insert(
@@ -1071,6 +1078,9 @@ fn redact_authorization_identity(value: &mut Value, private_values: &[&str]) {
 }
 
 fn outcome_guidance(outcome: &str, result_code: Option<&str>) -> &'static str {
+    if let Some(message) = gongbu::refusal_guidance(result_code) {
+        return message;
+    }
     if result_code == Some("authorization_expired_before_resume") {
         return "The approved authorization expired before resume. This operation is terminal and no provider work started; create a new logical operation.";
     }

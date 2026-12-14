@@ -1320,15 +1320,7 @@ impl ExecutionWorkflow<'_> {
         artifact: Option<&str>,
         settlement: Option<&str>,
     ) -> Result<Execution, WorkflowError> {
-        let refusal = outcome.filter(|code| {
-            matches!(
-                *code,
-                "authorization_signature_invalid"
-                    | "authorization_expired"
-                    | "authorization_mismatch"
-                    | "authorization_replayed"
-            )
-        });
+        let refusal = outcome.and_then(crate::lifecycle::refusal_message);
         let updated = self.repository.update_execution(
             &e.execution_id,
             e.version,
@@ -1338,23 +1330,19 @@ impl ExecutionWorkflow<'_> {
                 started_at: Some(now.into()),
                 completed_at: final_terminal(status).then(|| now.into()),
                 failure_code: outcome
-                    .filter(|_| matches!(status, "failed" | "reconciliation_required"))
+                    .filter(|_| {
+                        refusal.is_some() || matches!(status, "failed" | "reconciliation_required")
+                    })
                     .map(str::to_owned),
-                failure_message_redacted: refusal.map(|_| {
-                    "Report this refusal to the owner. Do not retry another way.".to_owned()
-                }),
+                failure_message_redacted: refusal.map(str::to_owned),
                 provider_outcome: provider.map(typed_outcome),
                 artifact_outcome: artifact.map(typed_outcome),
                 settlement_outcome: settlement.map(typed_outcome),
             },
             now,
         )?;
-        if let Some(code) = refusal {
-            // Fixed allowlist above. Never emit the response body or grant.
-            eprintln!(
-                "{}",
-                serde_json::json!({"event":"gongbu_governance_refusal","error_code":code})
-            );
+        if let Some(code) = outcome {
+            crate::lifecycle::log_refusal(code);
         }
         if status == "reconciliation_required" {
             self.repository
@@ -1448,7 +1436,7 @@ fn successful_attempt(success: &ProviderSuccess, now: &str) -> AttemptResult {
         provider_operation_id: success.operation_id.clone(),
     }
 }
-fn activity_error_code(error: ActivityError) -> String {
+pub(crate) fn activity_error_code(error: ActivityError) -> String {
     match error {
         ActivityError::Proven(code)
         | ActivityError::ProvenWithEvidence { code, .. }

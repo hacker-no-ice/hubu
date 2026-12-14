@@ -346,6 +346,25 @@ impl<T: SyncTransport> ProviderAdapter for SyncFixedEngine<T> {
             &NoInputImages,
             secret,
             vendor_idempotency_key,
+            &super::contract::NoopProviderTransportObserver,
+        )
+    }
+
+    fn invoke_observed(
+        &self,
+        request: &NormalizedRequest,
+        normalized_input: &Value,
+        secret: &ProviderSecret,
+        vendor_idempotency_key: Option<&str>,
+        observer: &dyn ProviderTransportObserver,
+    ) -> Result<AdapterOutcome, ProviderFailure> {
+        self.send(
+            request,
+            normalized_input,
+            &NoInputImages,
+            secret,
+            vendor_idempotency_key,
+            observer,
         )
     }
 
@@ -356,7 +375,7 @@ impl<T: SyncTransport> ProviderAdapter for SyncFixedEngine<T> {
         inputs: &dyn InputImageSource,
         secret: &ProviderSecret,
         vendor_idempotency_key: Option<&str>,
-        _observer: &dyn ProviderTransportObserver,
+        observer: &dyn ProviderTransportObserver,
     ) -> Result<AdapterSubmission, ProviderFailure> {
         self.send(
             request,
@@ -364,6 +383,7 @@ impl<T: SyncTransport> ProviderAdapter for SyncFixedEngine<T> {
             inputs,
             secret,
             vendor_idempotency_key,
+            observer,
         )
         .map(AdapterSubmission::Complete)
     }
@@ -379,6 +399,7 @@ impl<T: SyncTransport> SyncFixedEngine<T> {
         inputs: &dyn InputImageSource,
         secret: &ProviderSecret,
         vendor_idempotency_key: Option<&str>,
+        observer: &dyn ProviderTransportObserver,
     ) -> Result<AdapterOutcome, ProviderFailure> {
         let pre_send =
             |code: &str| ProviderFailure::release(code.to_owned(), ProviderPhase::PreSend);
@@ -400,6 +421,9 @@ impl<T: SyncTransport> SyncFixedEngine<T> {
         let transport = self.pack.transport();
         let secret_text =
             std::str::from_utf8(secret.expose()).map_err(|_| pre_send("credential_invalid"))?;
+        if !observer.allow_submission() {
+            return Err(pre_send("provider_transport_evidence_unavailable"));
+        }
         let deadline =
             InvocationDeadline::from_timeout(Duration::from_millis(transport.timeout_ms))
                 .map_err(|_| pre_send("config_invalid"))?;
@@ -451,7 +475,7 @@ impl<T: SyncTransport> SyncFixedEngine<T> {
             transport: &self.transport,
             max_bytes: self.max_artifact_bytes as u64,
             deadline,
-            observer: None,
+            observer: Some(observer),
         };
         self.pack.map_response(
             request,

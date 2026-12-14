@@ -113,6 +113,26 @@ the caller file can still contact Gongbu. The executor credential authenticates
 Gongbu to Hubu. It does not authenticate Hubu to Gongbu or protect process
 memory, a replaced binary, or a compromised operating system.
 
+### Service outages in the v0.3.2 candidate
+
+An agent with a shell can stop either service and deny availability. Gongbu
+requires Hubu's signed grant for the current run and a fresh active-claim
+check before provider traffic. Killing Hubu blocks the next submission, poll
+or download once that check fails. A substitute on the port cannot mint a
+valid grant. There is still a race between the last check and transmission,
+and a request already in flight can finish and incur a charge.
+
+Killing Gongbu leaves the reservations in Hubu's own database. A claim with
+an uncertain bill stays frozen through restart and expiry until reconciled.
+Gongbu can repeat the identical settlement with the current executor credential.
+It never resubmits generation to recover a bill. The owner should restart the
+pair and check billing evidence before resolving an uncertain charge.
+
+See [refusal codes and recovery](gongbu-execution.md#when-gongbu-refuses-provider-work)
+and the [service outage checks](../break-hubu/gongbu/README.md#service-outage-regression).
+These checks use synthetic credentials and cover loss of service. Real vault
+custody and same-user memory access need separate qualification.
+
 ### Per-agent credentials in the v0.3.1 candidate
 
 An agent can’t spend from another agent’s budget with its own credential.

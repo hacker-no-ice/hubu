@@ -780,6 +780,56 @@ fn ambiguous_provider_outcome_reconciles_then_fails_without_replacement_permissi
 
 #[test]
 #[ignore = "runs through scripts/integration-unified-mcp.sh with deterministic build stamps"]
+fn governance_refusals_survive_durable_routing_without_resubmission() {
+    for (status, code) in [
+        ("admission", "hubu_unavailable"),
+        ("released", "vault_locked"),
+        ("failed", "authorization_signature_invalid"),
+        ("reconciliation_required", "hubu_unavailable"),
+    ] {
+        let hubu = BackendStub::start(BackendKind::Hubu);
+        let gongbu = BackendStub::start(BackendKind::Gongbu);
+        let mut mcp = McpProcess::start(Some((&hubu, HUBU_TOKEN)), Some((&gongbu, GONGBU_TOKEN)));
+        mcp.initialize();
+        let authorized = mcp.call_with_meta(
+            40,
+            "hubu_authorize_spend",
+            json!({"account_id":"account-93","amount": "0.25","reason":"governance refusal"}),
+            json!({"callId":"governance-call"}),
+        );
+        let handle = authorized["result"]["structuredContent"]["operation_handle"]
+            .as_str()
+            .unwrap();
+        let key = private_operation_key(&mcp, "hubu-spend-token-93");
+        if status == "admission" {
+            gongbu.respond_json(
+                "POST",
+                "/v2/executions",
+                503,
+                json!({"schema_version":2,"error":{"code":code,"message":GONGBU_TOKEN}}),
+            );
+        } else {
+            let mut response = execution_response(&key, status);
+            response["outcome"] = json!(code);
+            gongbu.respond_json("POST", "/v2/executions", 200, response.clone());
+            response["schema_version"] = json!(1);
+            gongbu.respond_json("GET", "/v1/executions/exec-93", 200, response);
+        }
+        mcp.call(41, "gongbu_create_execution", execution_arguments());
+        let failed = wait_for_operation_state(&mut mcp, &mut 3000, handle, "failed");
+        let result = &failed["result"]["structuredContent"];
+        assert_eq!(result["result"]["code"], code);
+        assert_eq!(result["replacement_safe"], false);
+        let guidance = result["guidance"].as_str().unwrap().to_lowercase();
+        assert!(guidance.contains("owner") && guidance.contains("do not retry"));
+        assert_eq!(gongbu.request_count("POST", "/v2/executions"), 1);
+        assert_eq!(hubu.request_count("POST", "/spend/void"), 0);
+        mcp.finish(&[HUBU_TOKEN, GONGBU_TOKEN, &key]);
+    }
+}
+
+#[test]
+#[ignore = "runs through scripts/integration-unified-mcp.sh with deterministic build stamps"]
 fn transient_dispatch_exhaustion_reaches_safe_terminal_failure() {
     let hubu = BackendStub::start(BackendKind::Hubu);
     let gongbu = BackendStub::start(BackendKind::Gongbu);
@@ -2151,7 +2201,12 @@ fn governed_hubu_to_gongbu_execution_fails_closed_without_hubu() {
 
     hubu.disconnect(true);
     let rejected = mcp.call(5, "gongbu_create_execution", execution_arguments());
-    assert_eq!(rejected["error"]["data"]["code"], "backend_unavailable");
+    assert_eq!(rejected["error"]["data"]["code"], "hubu_unavailable");
+    assert_eq!(rejected["error"]["data"]["retryable"], false);
+    assert!(rejected["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("owner"));
     assert_eq!(rejected["error"]["data"]["owner"], "gongbu");
     assert_eq!(gongbu.request_count("POST", "/v2/executions"), 1);
 
