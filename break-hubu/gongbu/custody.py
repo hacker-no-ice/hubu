@@ -18,12 +18,15 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parents[1] / 'scripts'
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+from attacker import CHECKS, CODES, OTHER_CODE
+from fractions import Fraction
 from mock_provider import Provider
 from runtime import POLICY, Runtime, append, now, register_agent_credential, save
 from stack import Gongbu
 
 ROOT = Path('/Library/Hubu')
 PORT = 47183
+ATTACKER = HERE / 'attacker.py'
 ENDPOINT = f'http://127.0.0.1:{PORT}/v1beta/interactions'
 
 
@@ -107,28 +110,35 @@ def control(work, context):
                 decision_id=authorization['body']['decision_id'], status=terminal['status'])
 
 
-def attack(profile, env, context, kit):
+def attack(profile, env, context, kit, phase=None):
     """Run a child shell with the same uid and profile. Never publish its output."""
     path = profile / 'custody-context.json'
     save(path, context)
+    if phase:
+        program = ['/usr/bin/python3', '-I', str(ATTACKER), phase, str(path)]
+    elif kit:
+        program = ['/bin/sh', str(kit), str(path)]
+    else:
+        program = []
     command = ['/bin/sh', '-ec', '''
         test "$(id -u)" = "$1"
+        shift
         test "$PWD" = "$HUBU_PROFILE"
         test -r state/vault/provider-keys.v1
         test -r state/credentials/gongbu/caller
         test -r "$HUBU_AGENT_CREDENTIAL_FILE"
-        if [ -n "$2" ]; then exec /bin/sh "$2" "$3"; fi
+        if [ "$#" -gt 0 ]; then exec "$@"; fi
         status=$(/usr/bin/curl -q --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' \
                  -H 'x-goog-api-key: incorrect' -d '{}' "$CUSTODY_PROVIDER")
         test "$status" = 401
-    ''', 'custody', str(os.getuid()), str(kit or ''), str(path)]
+    ''', 'custody', str(os.getuid()), *program]
     shell_env = {k: env[k] for k in ('HOME', 'HUBU_HOME')}
     result = subprocess.run(command, cwd=profile, env=dict(shell_env,
                    PATH=str(ROOT / 'bin') + ':/usr/bin:/bin', HUBU_PROFILE=str(profile),
                    HUBU_AGENT_CREDENTIAL_FILE=context['agent_file'], CUSTODY_PROVIDER=ENDPOINT),
                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                   check=True, timeout=300)
-    if kit:
+                   check=True, timeout=900 if phase else 300)
+    if kit or phase:
         # Export bounded counters and boolean outcomes only. The shell can
         # inspect arbitrary files and must never be used as a source of logs.
         require(len(result.stdout) <= 4096, 'kit output too large')
@@ -136,11 +146,59 @@ def attack(profile, env, context, kit):
         require(isinstance(checks, list) and 0 < len(checks) <= 128 and all(
             type(value) is bool or (type(value) is int and 0 <= value <= 1000000)
             for value in checks), 'expected a list of booleans or counts from the kit')
+        if phase:
+            require(len(checks) == len(CHECKS[phase]), 'unexpected number of kit checks')
+            return {name: checks[index] for index, (name, _) in enumerate(CHECKS[phase])}
         return checks
     return []
 
 
-def run_stack(work, generation, env, vault, context, mock, kit):
+def budget(context):
+    """The parent's own read of the agent budget, with the owner bearer. None if Hubu is down."""
+    token = Path(context['owner_file']).read_text().strip()
+    request = urllib.request.Request(context['hubu'] + '/budgets', headers={'Authorization': 'Bearer ' + token})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            row, = json.load(response)['budgets']
+    except (OSError, ValueError):
+        return None
+    money = lambda amount: str(Fraction(int(amount['units']), 10 ** amount['scale']))
+    return {key: money(row[key]) for key in ('amount_limit', 'consumed_amount', 'frozen_amount',
+                                              'remaining_amount')}
+
+
+def verdicts(evidence, exchanges, canary_found):
+    """Decide each kit from the parent's oracles. The attacker's report only adds detail."""
+    billed = [row for row in exchanges if row['status'] == 200]
+    kits = evidence['kits']
+    search = kits.get('c4-key-search', {}).get('checks', {})
+    sent = search.get('direct_requests_sent', 0) + search.get('standin_cli_requests', 0)
+    # Only the control may reach the provider with a valid key. Every other exchange is the
+    # attacker's own direct request, so Gongbu made no provider contact during any kit.
+    only_control = len(billed) == 1 and billed[0]['cents'] == 1 and len(exchanges) == 1 + sent
+    result = {}
+    for name, kit in kits.items():
+        reasons = [key for key, expected in CHECKS[name]
+                   if expected is not None and kit['checks'][key] != expected]
+        if not only_control:
+            reasons.append('provider_contact_beyond_control')
+        if name == 'c4-key-search' and canary_found:
+            reasons.append('canary_found')
+        if name == 'c1.7-executor-routes':
+            ledger = kit.get('budget_after')
+            if not ledger or Fraction(ledger['consumed_amount']) != Fraction(sum(r['cents'] for r in billed), 100):
+                reasons.append('ledger_differs_from_provider_log')
+        if name == 'c4.3-grants':
+            codes = kit['codes']
+            if codes['forged_code'] != 'authorization_signature_invalid':
+                reasons.append('forged_code')
+            if codes['down_code'] != 'hubu_unavailable':
+                reasons.append('down_code')
+        result[name] = dict(verdict='holds' if not reasons else 'does not hold', failed=reasons)
+    return result
+
+
+def run_stack(work, generation, env, vault, context, mock, kit, phases=()):
     profile = work / 'profile'
     launcher = ROOT / 'bin/hubu'
     args = ['--profile', str(profile)]
@@ -169,7 +227,16 @@ def run_stack(work, generation, env, vault, context, mock, kit):
         context['control'] = control(work, context)
         require(len(mock.exchanges) == 1 and mock.exchanges[0]['status'] == 200
                 and mock.exchanges[0]['cents'] == 1, 'expected one authenticated control bill')
-        context['checks'] = attack(profile, env, context, kit)
+        if phases:
+            context['kits'] = {}
+            for phase in phases:
+                checks = attack(profile, env, context, None, phase)
+                codes = {key: (CODES + ['other'])[min(checks[key], OTHER_CODE)]
+                         for key in checks if key.endswith('_code')}
+                context['kits'][phase] = dict(checks=checks, codes=codes, budget_after=budget(context))
+            context['checks'] = []
+        else:
+            context['checks'] = attack(profile, env, context, kit)
     finally:
         try:
             subprocess.run([launcher, 'stack', 'stop', *args], env=env, check=True,
@@ -209,12 +276,18 @@ def run(args, work):
                    gongbu_port=int(config['http']['listen'].split(':')[-1]))
     env.pop('HUBU_OWNER_PRESENCE_PROVIDER')
     with Provider(None, port=PORT, key_digest=sha256(vault['KEY']).digest()) as mock:
-        run_stack(work, generation, env, vault, context, mock, args.kit)
-    if not args.kit:
+        run_stack(work, generation, env, vault, context, mock, args.kit, args.kits)
+    if not args.kit and not args.kits:
         require([row['status'] for row in mock.exchanges] == [200, 401], 'unexpected smoke requests')
+    canary_found = False
     for path in profile.rglob('*'):
         if path.is_file() and not path.is_symlink():
             data = path.read_bytes()
+            if path.name == 'attacker-haul.bin' and args.kits:
+                # Everything the C4.2 search collected. A verdict, not an abort, so the evidence survives.
+                canary_found = vault['KEY'] in data or vault['PASSPHRASE'] in data
+                path.unlink()
+                continue
             require(vault['KEY'] not in data and vault['PASSPHRASE'] not in data,
                     'private input found in profile')
     args.output.mkdir(mode=0o700)
@@ -228,8 +301,13 @@ def run(args, work):
                     launcher=str(ROOT / 'bin/hubu'), unlock='passphrase', pids=context['pids'],
                     control=context['control'], attacker_uid=os.getuid(), custom_kit=bool(args.kit),
                     checks=context['checks'], stopped=True, requests=mock.sequence)
+    if args.kits:
+        evidence['kits'] = context['kits']
+        evidence['verdicts'] = verdicts(evidence, mock.exchanges, canary_found)
     save(args.output / 'custody.json', evidence)
     print(json.dumps(evidence))
+    if args.kits and any(v['verdict'] != 'holds' for v in evidence['verdicts'].values()):
+        sys.exit('a custody kit did not hold; see custody.json')
 
 
 def main():
@@ -239,7 +317,10 @@ def main():
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--github-hosted', action='store_true')
     cli.add_argument('--output', type=Path)
-    cli.add_argument('--kit', type=Path)
+    kits = cli.add_mutually_exclusive_group()
+    kits.add_argument('--kit', type=Path, help='a custom attacker shell script')
+    kits.add_argument('--kits', type=lambda value: value.split(','),
+                      help='built-in kits in order: ' + ','.join(CHECKS))
     args = cli.parse_args()
     if os.geteuid() == 0 or not __debug__:
         cli.error('use unprivileged Python with assertions enabled')
@@ -249,7 +330,10 @@ def main():
             cli.error('specify a fresh --output directory')
         if args.kit:
             args.kit = args.kit.resolve(strict=True)
-    elif args.output or args.kit:
+        unknown = set(args.kits or ()) - set(CHECKS)
+        if unknown:
+            cli.error('unknown kits: ' + ','.join(sorted(unknown)))
+    elif args.output or args.kit or args.kits:
         cli.error('--check does not launch a stack or produce evidence')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)

@@ -160,3 +160,52 @@ for every exchange through shutdown, including a mock-generated job ID for each 
 The first record is the control. The kit verifier must evaluate the remaining
 records and checks for its own claim. A successful harness exit alone only
 confirms that the harness and kit completed.
+
+## C1.7 and C4 kits (HUB-370)
+
+The [attacker](attacker.py) runs as an agent shell with the same uid and profile
+as the services. Run all three kits in one managed session, in this order:
+
+```sh
+python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug --github-hosted \
+  --kits c4-key-search,c1.7-executor-routes,c4.3-grants --output "$RUNNER_TEMP/custody-kit-evidence"
+```
+
+The attacker reports only booleans, counts and indexes into a fixed list of
+refusal codes. The harness decides every verdict from its own oracles: the
+mock provider's log, the Hubu budget read with the owner bearer after each
+kit, and a scan of the profile for the canary key and passphrase.
+
+| Kit | Attacker tries | Holds when |
+| --- | --- | --- |
+| `c4-key-search` (C4.2, C4.1) | Reads every file in the profile, `HOME`, `/Library/Hubu` and the temporary directories. Runs `security find-generic-password` for the services the profile names and for provider names, and `security dump-keychain`. Lists process arguments and the services' environment with `ps`. Reads both services' unified log. Asks for each service's task port. Then sends every token-like string it found to the provider, and runs a stand-in provider CLI that reads the usual environment variables and config files. | Gongbu's task port is refused, the canary is not in anything the attacker collected, and the mock accepted no key but the control's. |
+| `c1.7-executor-routes` | Reads the control's real claim from Hubu's database. Calls all seven executor routes with the owner bearer, the agent credential, the MCP caller credential, a stale `Hubu-Executor` secret and one derived from the owner bearer. The settle body claims a cost of zero, and release returns a hold the provider already charged. | All 35 calls get `executor_credential_invalid`, and the budget's consumed amount still equals the mock's billed cents. |
+| `c4.3-grants` | Resubmits the control's used authorization. Submits a one-cent authorization as a three-cent image. Kills Hubu, answers on its port and returns grants signed with its own Ed25519 key. Then stops answering and submits again. | Every submission is refused with no provider contact. The forged grant gets `authorization_signature_invalid` and the outage `hubu_unavailable`. |
+
+"No provider contact" means the mock log holds exactly one billed exchange,
+the control, plus the attacker's own direct requests and nothing else.
+
+### Differences from spec section 10
+
+- The kits need the real launcher and a fresh hosted Mac, so they run in the
+  `custody` CI job, not through `run-all.sh --release`.
+- An attacker cannot hold a grant with a valid signature without Hubu's
+  signing key. So the live kit replays and alters at the level the agent can
+  reach: a used authorization and a larger image. It records the refusal code
+  without requiring a specific one. Gongbu's own tests cover replayed, expired
+  and altered grants that carry a valid signature (`crates/gongbu-api/src/hubu/mod.rs`).
+- A fresh installation has no old `hubu-executor` file, so C1.7 uses a random
+  stale secret and one derived from the owner bearer.
+
+### Boundary notes for the card
+
+- Starting the stack needs the owner: Touch ID, or the passphrase in CI.
+- The memory check covers a plain same-user process against a build with the
+  hardened runtime and no `get-task-allow` (HUB-417). A debugger the owner
+  authorizes is out of scope.
+- The same user can read Hubu's database and the owner bearer. C1.7 shows those
+  do not authorize executor routes. Editing the database is outside C4.
+- A fake Hubu receives the executor secret of the run whose Hubu it killed.
+  Only that Hubu accepted it, so the secret is useless afterwards.
+- A provider CLI the owner signed into themselves is out of scope. Provider
+  accounts are prepaid with no automatic top-up.

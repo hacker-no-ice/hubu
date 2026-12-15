@@ -193,13 +193,16 @@ jobs:
           cargo build --locked --features gongbu-api/proof
           --bin hubu --bin hubu-server --bin hubu-unified-mcp --bin gongbu-server
 
-      - name: Exercise passphrase startup, mock execution and shutdown
+      # The kits replace the default probe: C4.1 sends the incorrect key and more.
+      # Installation happens once per runner, so all kits share one managed session.
+      - name: Exercise passphrase startup, mock execution, the C1.7 and C4 kits and shutdown
         run: |
           umask 077
           python3 -I break-hubu/gongbu/test_custody.py
-          python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug \
-            --github-hosted --output "${RUNNER_TEMP}/custody-evidence"
-          # custody.py prints the summary. Only the sanitized mock ledger is also public.
+          python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug --github-hosted \
+            --kits c4-key-search,c1.7-executor-routes,c4.3-grants \
+            --output "${RUNNER_TEMP}/custody-evidence"
+          # custody.py prints the summary and verdicts. The attacker reports only booleans and counts.
           cat "${RUNNER_TEMP}/custody-evidence/provider.jsonl"
 
   release-build:
