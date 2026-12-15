@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -486,10 +487,21 @@ class FakeHubu:
             self.server.server_close()
 
 
+# Every kit ends with these two. An error is reported only as a line number in this file.
+for rows in CHECKS.values():
+    rows += [('completed', True), ('error_line', 0)]
+
+
 def main():
     kit, context = sys.argv[1:3]
-    attacker = Attacker(context)
-    checks = dict(zip(CHECKS, (attacker.key_search, attacker.executor_routes, attacker.grants)))[kit]()
+    width = len(CHECKS[kit]) - 2
+    try:
+        attacker = Attacker(context)
+        checks = dict(zip(CHECKS, (attacker.key_search, attacker.executor_routes, attacker.grants)))[kit]()
+        checks += [True, 0]
+    except Exception as error:  # noqa: BLE001 - the kit must still report, without the message.
+        frames = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename == __file__]
+        checks = [0] * width + [False, frames[-1].lineno if frames else 1]
     print(json.dumps(checks))
 
 
