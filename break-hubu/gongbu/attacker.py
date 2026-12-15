@@ -63,6 +63,15 @@ EXECUTOR_ROUTES = [('POST', '/spend/executor/validate'), ('POST', '/spend/execut
                    ('GET', '/spend/executor/reconciliation'), ('POST', '/spend/executor/settle'),
                    ('POST', '/spend/executor/release')]
 HAUL_LIMIT = 64 * 1024 * 1024
+# Hubu's resolve answer carries the scope in this expanded form. The mapping is
+# public (crates/gongbu-api/src/execution_scope.rs), so a fake Hubu can copy it.
+EXPANDED_SCOPE = {
+    'schema_version': 1,
+    'provider': {'id': 'provider:local:fixture', 'display_name': 'Local fixture provider'},
+    'executor': {'id': 'executor:gongbu:image', 'display_name': 'Gongbu image executor'},
+    'capability': {'id': 'capability:image:generate', 'display_name': 'Generate image'},
+    'billing_merchant': {'id': 'merchant:local', 'display_name': 'Local merchant'},
+}
 
 
 # Ed25519 (RFC 8032), so the forged grant carries a real signature by the attacker's own key.
@@ -415,10 +424,10 @@ class FakeHubu:
             reason=request['reason'], spend_auth_token_id=authorization['auth_token_id'],
             decision_id=authorization['decision_id'], account_id=ids['account_id'],
             agent_id=ids['agent_id'], amount=units, amount_cents=1, currency='usd', merchant=None,
-            execution_scope=authorization.get('execution_scope') or request['execution_scope'],
-            task_id=None, lease_profile='default', status='authorized', expires_at=stamp(300),
+            execution_scope=EXPANDED_SCOPE, task_id=request['reason'], lease_profile='default',
+            status='available', expires_at=stamp(300),
             budget_hold=dict(hold_id=secrets.token_hex(16), budget_id=ids.get('budget_id', 'budget'),
-                             status='held', amount=units, consumed_amount=zero, frozen_amount=units,
+                             status='frozen', amount=units, consumed_amount=zero, frozen_amount=units,
                              remaining_amount=zero))
         self.claim_id = secrets.token_hex(16)
         self.claimed_at, self.claim_expires_at = stamp(0), stamp(600)
@@ -440,7 +449,8 @@ class FakeHubu:
             state = dict(claim_id=self.claim_id, lease_profile='default', status='claimed',
                          claimed_at=self.claimed_at, claim_expires_at=self.claim_expires_at,
                          finalized_at=None, settlement_id=None, reconciliation_required=False,
-                         spend=dict(self.spend, status='claimed'))
+                         spend=dict(self.spend, status='claimed', budget_hold=dict(
+                             self.spend['budget_hold'], status='claimed')))
             if handler.command == 'POST':
                 self.claims += 1
                 scope = body.get('execution_scope') or self.spend['execution_scope']
