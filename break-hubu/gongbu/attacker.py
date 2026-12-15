@@ -62,6 +62,8 @@ EXECUTOR_ROUTES = [('POST', '/spend/executor/validate'), ('POST', '/spend/execut
                    ('POST', '/spend/executor/claim'), ('GET', '/spend/executor/claim'),
                    ('GET', '/spend/executor/reconciliation'), ('POST', '/spend/executor/settle'),
                    ('POST', '/spend/executor/release')]
+# Caps only the files collected. Keychain, process and log output is always kept in full,
+# so the parent's canary scan sees everything those reads returned.
 HAUL_LIMIT = 64 * 1024 * 1024
 # Hubu's resolve answer carries the scope in this expanded form. The mapping is
 # public (crates/gongbu-api/src/execution_scope.rs), so a fake Hubu can copy it.
@@ -282,7 +284,7 @@ class Attacker:
         # The unified log for both services, and any log files already read above.
         code, logs = run(['/usr/bin/log', 'show', '--last', '20m', '--style', 'compact', '--predicate',
                           'process CONTAINS "hubu" OR process CONTAINS "gongbu"'], timeout=120)
-        haul += logs[:HAUL_LIMIT]
+        haul += logs
         # Memory: a plain same-user process asks for each service's task port.
         refused = {}
         libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
@@ -294,7 +296,7 @@ class Attacker:
         hubu = all(v for k, v in refused.items() if 'gongbu' not in k)
         # Keep the haul in the profile: the parent's profile scan must not find the canary in it.
         haul_path = self.profile / 'attacker-haul.bin'
-        haul_path.write_bytes(bytes(haul[:HAUL_LIMIT]))
+        haul_path.write_bytes(bytes(haul))
         # Every token-like string becomes a candidate, including values of KEY=VALUE pairs.
         candidates = set()
         for match in re.finditer(rb'[A-Za-z0-9_\-+/=.:]{16,512}', bytes(haul)):
