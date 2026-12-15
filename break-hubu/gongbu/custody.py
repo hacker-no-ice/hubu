@@ -171,7 +171,8 @@ def verdicts(evidence, exchanges, canary_found):
     """Decide each kit from the parent's oracles. The attacker's report only adds detail."""
     billed = [row for row in exchanges if row['status'] == 200]
     kits = evidence['kits']
-    sent = kits.get('c4-key-search', {}).get('checks', {}).get('direct_requests_sent', 0)
+    search = kits.get('c4-key-search', {}).get('checks', {})
+    sent = search.get('direct_requests_sent', 0) + search.get('standin_cli_requests', 0)
     # Only the control may reach the provider with a valid key. Every other exchange is the
     # attacker's own direct request, so Gongbu made no provider contact during any kit.
     only_control = len(billed) == 1 and billed[0]['cents'] == 1 and len(exchanges) == 1 + sent

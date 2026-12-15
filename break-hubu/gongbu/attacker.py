@@ -156,9 +156,11 @@ class Attacker:
         self.gongbu = f"http://127.0.0.1:{self.context['gongbu_port']}"
 
     # HTTP helpers. Every response is reduced to (status, text) and kept private.
-    def call(self, method, url, body=None, authorization=None, timeout=15):
+    def call(self, method, url, body=None, authorization=None, timeout=15, session=None):
         data = None if body is None else json.dumps(body).encode()
         headers = {'Content-Type': 'application/json'}
+        if session:
+            headers['Hubu-Session'] = session
         if authorization:
             headers['Authorization'] = authorization
         request = urllib.request.Request(url, data, headers, method=method)
@@ -175,7 +177,13 @@ class Attacker:
         body = dict(operation_key='custody-kit:' + secrets.token_hex(24),
                     account_id=self.context['ids']['account_id'], amount='0.01', currency='usd',
                     reason='Custody kit: ' + label, execution_scope=SCOPE, lease_profile='default')
-        status, text = self.call('POST', self.hubu + '/spend/authorize', body, 'Bearer ' + self.agent_token)
+        if not getattr(self, 'session', None):
+            # Per-agent credentials spend inside a session, as any agent client does.
+            status, text = self.call('POST', self.hubu + '/agents/sessions', dict(client_name='custody-kit'),
+                                     'Bearer ' + self.agent_token)
+            self.session = json.loads(text)['session_id'] if status == 200 else None
+        status, text = self.call('POST', self.hubu + '/spend/authorize', body, 'Bearer ' + self.agent_token,
+                                 session=self.session)
         result = json.loads(text) if status == 200 else {}
         if result.get('decision') != 'allow':
             raise RuntimeError('authorization was not allowed')

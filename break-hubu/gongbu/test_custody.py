@@ -107,7 +107,8 @@ def kit_evidence(**changes):
     """Evidence in which every C1.7 and C4 kit holds, before the given changes."""
     checks = {name: {key: (expected if expected is not None else 0) for key, expected in rows}
               for name, rows in attacker.CHECKS.items()}
-    checks['c4-key-search']['direct_requests_sent'] = 2
+    checks['c4-key-search']['direct_requests_sent'] = 1
+    checks['c4-key-search']['standin_cli_requests'] = 1
     codes = dict(replay_code='authorization_replayed', altered_code='authorization_mismatch',
                  forged_code='authorization_signature_invalid', down_code='hubu_unavailable')
     kits = {name: dict(checks=values, codes=codes if name == 'c4.3-grants' else {},
