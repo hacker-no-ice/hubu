@@ -193,13 +193,16 @@ jobs:
           cargo build --locked --features gongbu-api/proof
           --bin hubu --bin hubu-server --bin hubu-unified-mcp --bin gongbu-server
 
-      - name: Exercise passphrase startup, mock execution and shutdown
+      # The kits replace the default probe: C4.1 sends the incorrect key and more.
+      # Installation happens once per runner, so all kits share one managed session.
+      - name: Exercise passphrase startup, mock execution, the C1.7 and C4 kits and shutdown
         run: |
           umask 077
           python3 -I break-hubu/gongbu/test_custody.py
-          python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug \
-            --github-hosted --output "${RUNNER_TEMP}/custody-evidence"
-          # custody.py prints the summary. Only the sanitized mock ledger is also public.
+          python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug --github-hosted \
+            --kits c4-key-search,c1.7-executor-routes,c4.3-grants \
+            --output "${RUNNER_TEMP}/custody-evidence"
+          # custody.py prints the summary and verdicts. The attacker reports only booleans and counts.
           cat "${RUNNER_TEMP}/custody-evidence/provider.jsonl"
 
   release-build:
@@ -231,59 +234,10 @@ jobs:
   # Required status check. It keeps the historical "Test workspace" name so the
   # main ruleset is unchanged, and passes only when every split job succeeded
   # (the push-only release build may be skipped on other events).
-  # The C1.7 and C4 kits need their own fresh Mac: installation happens once per runner.
-  custody-kits:
-    name: Managed stack custody kits
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install custody prerequisites
-        run: |
-          command -v protoc || brew install protobuf
-          command -v temporal || brew install temporal
-          protoc --version
-          temporal --version
-
-      - name: Restore Rust dependency cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          cache-bin: false
-
-      - name: Check the native vault bridge without owner interaction
-        run: cargo test --locked -p provider-vault --lib
-
-      - name: Build the four binaries with the proof catalog and transport
-        env:
-          HUBU_PRODUCT_VERSION: "0.3.2-proof"
-          HUBU_SOURCE_COMMIT: ${{ github.sha }}
-          GONGBU_PRODUCT_VERSION: "0.3.2-proof"
-          GONGBU_SOURCE_COMMIT: ${{ github.sha }}
-          GONGBU_BUILD_ID: ${{ github.run_id }}.${{ github.run_attempt }}
-        run: >-
-          cargo build --locked --features gongbu-api/proof
-          --bin hubu --bin hubu-server --bin hubu-unified-mcp --bin gongbu-server
-
-      - name: Run the C1.7 and C4 same-user attacker kits
-        run: |
-          umask 077
-          python3 -I break-hubu/gongbu/test_custody.py
-          python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug --github-hosted \
-            --kits c4-key-search,c1.7-executor-routes,c4.3-grants \
-            --output "${RUNNER_TEMP}/custody-kit-evidence"
-          # custody.py prints the summary and verdicts. The attacker reports only booleans and counts.
-          cat "${RUNNER_TEMP}/custody-kit-evidence/provider.jsonl"
-
   test-workspace:
     name: Test workspace
     if: always()
-    needs: [lint, test, custody, custody-kits, release-build]
+    needs: [lint, test, custody, release-build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -293,13 +247,11 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           CUSTODY_RESULT: ${{ needs.custody.result }}
-          CUSTODY_KITS_RESULT: ${{ needs.custody-kits.result }}
           RELEASE_BUILD_RESULT: ${{ needs.release-build.result }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           status=0
-          for pair in "lint=${LINT_RESULT}" "test=${TEST_RESULT}" "custody=${CUSTODY_RESULT}" \
-            "custody-kits=${CUSTODY_KITS_RESULT}"; do
+          for pair in "lint=${LINT_RESULT}" "test=${TEST_RESULT}" "custody=${CUSTODY_RESULT}"; do
             if [[ "${pair#*=}" != "success" ]]; then
               echo "::error::${pair%%=*} job result is ${pair#*=}"
               status=1

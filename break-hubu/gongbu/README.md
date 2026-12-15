@@ -188,7 +188,7 @@ the control, plus the attacker's own direct requests and nothing else.
 ### Differences from spec section 10
 
 - The kits need the real launcher and a fresh hosted Mac, so they run in the
-  `custody-kits` CI job, not through `run-all.sh --release`.
+  `custody` CI job, not through `run-all.sh --release`.
 - An attacker cannot hold a grant with a valid signature without Hubu's
   signing key. So the live kit replays and alters at the level the agent can
   reach: a used authorization and a larger image. It records the refusal code
