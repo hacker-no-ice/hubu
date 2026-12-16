@@ -768,6 +768,11 @@ test("publishes the provider key vault article with its release status and table
   assert.equal(html.match(/<table\b/g)?.length, 2, "options and attacker tables render");
   assert.match(html, /<meta property="og:image" content="https:\/\/hubustack.dev\/blogs\/provider-key-vault\/01-cover.png"/);
   await access(new URL("../dist/client/blogs/provider-key-vault/01-cover.png", import.meta.url));
+  const figures = html.match(/<img src="\/blogs\/provider-key-vault\/0[2-6]-[a-z-]+\.png"/g) ?? [];
+  assert.equal(figures.length, 5, "article includes five diagrams");
+  for (const name of ["02-before-after", "03-vault-layout", "04-stack-start", "05-grant-checks", "06-attacker-kits"]) {
+    await access(new URL(`../dist/client/blogs/provider-key-vault/${name}.png`, import.meta.url));
+  }
 });
 
 test("publishes an Incidents category that lists only incident postmortems", async () => {

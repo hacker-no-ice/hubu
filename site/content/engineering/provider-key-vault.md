@@ -22,6 +22,11 @@ Before v0.3.2, the design review found four gaps. The one this post is about was
 
 Nothing stopped another process running as the same user from running that command too. So an agent could run it, print the BFL key, and call the provider API directly. It could skip Hubu's budget and policy entirely. Hubu's owner Touch ID did not help, because it returned a yes or a no from LocalAuthentication. It protected an action, not a key.
 
+<figure>
+  <img src="/blogs/provider-key-vault/02-before-after.png" alt="Before and after v0.3.2. Before, in v0.3.1: Gongbu reads the key per call from the macOS Keychain with security find-generic-password -w. An agent shell running as the same user runs the same command, gets the BFL key and calls the provider API directly, skipping Hubu. After, in v0.3.2: the owner runs hubu stack start and approves Touch ID, which opens the encrypted vault provider-keys.v1, and the keys are held in Gongbu memory. The agent shell can read only ciphertext, so it has no key to call the provider with." width="1520" height="700" loading="lazy" decoding="async">
+  <figcaption>Before v0.3.2 the agent could run the command Gongbu ran. Now the file it can read is ciphertext, and the keys live only in Gongbu's memory.</figcaption>
+</figure>
+
 The other three gaps made it worse. Gongbu's credential directory held a copy of the owner bearer. The executor routes that claim, settle and release spend accepted that bearer. And Gongbu checked an authorization by calling Hubu back over HTTP and trusting whatever answered on Hubu's port. A key search was only the most direct way in.
 
 ## The test every option had to pass
@@ -51,6 +56,11 @@ wrapped key the 32-byte data key, encrypted by the unlock key
 payload     the provider keys, encrypted by the data key
 ```
 
+<figure>
+  <img src="/blogs/provider-key-vault/03-vault-layout.png" alt="Layout of the vault file state/vault/provider-keys.v1: a plain header with format, unlock method, created time, wrap parameters and two nonces; a wrapped data key, a fresh 32 bytes on every save; and the payload with the provider keys. The unlock key comes either from Touch ID mode, the default, where the Secure Enclave does ECDH with a P-256 key with biometryCurrentSet after Touch ID, followed by HKDF-SHA256, or from passphrase mode, the fallback and CI mode, using Argon2id with 64 MiB, 3 passes and 1 lane. The unlock key unwraps the data key, and the data key decrypts the payload. Both layers use XChaCha20-Poly1305 with the whole header as associated data." width="1520" height="640" loading="lazy" decoding="async">
+  <figcaption>Two layers: the unlock key opens the data key, and the data key opens the provider keys. Only the source of the unlock key differs between modes.</figcaption>
+</figure>
+
 Every save generates a fresh random 32-byte data key. The payload is encrypted with XChaCha20-Poly1305 under that data key. The data key is then encrypted under the unlock key. Both encryptions use the whole header as associated data, so changing a single header byte, such as the unlock method or a parameter, makes the file fail to open.
 
 The two modes differ only in where the unlock key comes from.
@@ -77,7 +87,17 @@ An encrypted file only helps if the unlocked keys don't leak on their way to Gon
 3. It starts each service with stdin as a pipe and writes one framed `hubu-bootstrap/v1` message. Hubu gets the signing key and a hash of the executor secret. Gongbu gets the secret itself and the verify key, plus the passphrase in passphrase mode. Nothing goes on disk, in arguments or in environment variables.
 4. Gongbu unlocks the vault, with Touch ID or the piped passphrase, and keeps the keys in memory in types that zero themselves when dropped. Core dumps are off.
 
+<figure>
+  <img src="/blogs/provider-key-vault/04-stack-start.png" alt="Stack start. The owner runs hubu stack start. The root-owned launcher in /Library/Hubu refuses writable binaries or config, and makes fresh material for this run: a 32-byte executor secret S, an Ed25519 key pair and a run ID. Over a stdin pipe with a hubu-bootstrap/v1 frame, Hubu gets the Ed25519 signing key, the SHA-256 of S and the run ID; Gongbu gets S, the Ed25519 verify key and the run ID, plus the passphrase in passphrase mode. Nothing goes in files, arguments or environment variables. Gongbu then unlocks the vault, keeps the keys in memory that zeroes on drop, and turns core dumps off." width="1520" height="620" loading="lazy" decoding="async">
+  <figcaption>Every start makes fresh secrets and hands them to each service on its own stdin pipe.</figcaption>
+</figure>
+
 After that, two checks guard every paid call. Hubu accepts only the executor secret on the executor routes, so neither the owner bearer nor an agent credential can claim, settle or release spend. And Hubu signs every claim grant with the per-run key. Gongbu checks the signature, the run ID, the expiry, every field against the request, and that the grant hasn't been used, all before it reads a key. A process that answers on Hubu's port can't sign a grant Gongbu will accept.
+
+<figure>
+  <img src="/blogs/provider-key-vault/05-grant-checks.png" alt="Grant checks. An agent authorizes a spend, and Hubu signs the claim grant. Gongbu, holding S from the pipe, claims with S and gets the signed grant. Before it reads a key, Gongbu checks in order: 1, the signature and run ID with the verify key from this start; 2, that the grant has not expired, by default after 10 minutes; 3, that the account, agent, operation, target, amount and scope match the request; 4, that the token ID has never been used, enforced by a unique index in Gongbu's database. A fake Hubu on Hubu's port signs grants with its own key and is refused at check 1 with authorization_signature_invalid. Any failed check means no key read and no provider call, and the refusal code is recorded. When all four pass, Gongbu reads the key and calls the provider." width="1520" height="760" loading="lazy" decoding="async">
+  <figcaption>A grant must pass four checks before Gongbu touches a key. Whoever answers on Hubu's port cannot get past the first one.</figcaption>
+</figure>
 
 ## Checking the platform first
 
@@ -101,6 +121,11 @@ Then a shell running as the same user, in the same profile, tries to get around 
 | Call all seven executor routes with every credential it could read, including a stale secret and one derived from the owner bearer | All 35 calls refused with `executor_credential_invalid` |
 | Kill Hubu, answer on its port and hand out grants signed with its own key | `authorization_signature_invalid` |
 | Reuse the control's authorization, or ask for a larger image than approved | Refused, with no provider contact |
+
+<figure>
+  <img src="/blogs/provider-key-vault/06-attacker-kits.png" alt="How the attacker kits are judged. A fresh hosted Mac runs the real root-owned install, the real launcher and vault, with a canary key in the vault. After a one-cent control spend, an attacker shell running as the same user in the same profile searches, calls and forges. Three oracles judge the result: the mock provider log, where only the control may be billed; the budget, read after each kit, which must equal what the mock billed; and a canary scan of everything the attacker collected. A kit holds only when every oracle agrees. The kits are c4-key-search, c1.7-executor-routes and c4.3-grants. The attacker's own output is limited to booleans, counts and indexes into a fixed list of refusal codes." width="1520" height="640" loading="lazy" decoding="async">
+  <figcaption>The attacker never grades itself. Each kit holds only when the mock's log, the budget and the canary scan all agree.</figcaption>
+</figure>
 
 The verdicts don't come from the attacker. It reports only counts and refusal codes. The harness decides from its own oracles: the mock provider's request log, the budget read after each kit, and a scan for the canary. At the end, the only billed request in the mock's log was the control.
 
