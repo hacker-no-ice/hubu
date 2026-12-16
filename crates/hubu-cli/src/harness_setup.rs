@@ -332,6 +332,67 @@ fn files_naming(mut candidates: Vec<PathBuf>, needles: &[String]) -> Vec<PathBuf
         .collect()
 }
 
+/// Claude Code MCP entries named `hubu` or `hubu-<role>` that `hubu init
+/// claude` would not write for this stack: another command (an older binary or
+/// a hand-written wrapper) or no per-agent `--credential-file`. Returns the
+/// config file and entry name only; env values are never read out.
+pub(crate) fn claude_entries_not_current(mcp_server: &Path) -> Vec<(PathBuf, String)> {
+    let global = env::var_os("CLAUDE_CONFIG_DIR")
+        .map(|dir| PathBuf::from(dir).join(".claude.json"))
+        .unwrap_or_else(|| home_dir().join(".claude.json"));
+    let mut candidates = vec![global];
+    if let Ok(cwd) = env::current_dir() {
+        candidates.extend(cwd.ancestors().map(|dir| dir.join(".mcp.json")));
+    }
+    entries_not_current_in(candidates, mcp_server)
+}
+
+fn entries_not_current_in(candidates: Vec<PathBuf>, mcp_server: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for path in candidates {
+        if !fs::metadata(&path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCANNED_CONFIG_BYTES)
+        {
+            continue;
+        }
+        let Ok(config) = fs::read(&path).map(|bytes| serde_json::from_slice::<Value>(&bytes))
+        else {
+            continue;
+        };
+        let Ok(config) = config else { continue };
+        let mut tables = vec![&config["mcpServers"]];
+        if let Some(projects) = config["projects"].as_object() {
+            tables.extend(projects.values().map(|project| &project["mcpServers"]));
+        }
+        for (name, entry) in tables.into_iter().filter_map(Value::as_object).flatten() {
+            if (name == "hubu" || name.starts_with("hubu-"))
+                && !claude_entry_is_current(entry, mcp_server)
+            {
+                found.push((path.clone(), name.clone()));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn claude_entry_is_current(entry: &Value, mcp_server: &Path) -> bool {
+    let same_command = entry["command"]
+        .as_str()
+        .map(Path::new)
+        .is_some_and(|command| {
+            command == mcp_server
+                || fs::canonicalize(command).is_ok_and(|resolved| {
+                    fs::canonicalize(mcp_server).is_ok_and(|want| want == resolved)
+                })
+        });
+    let per_agent = entry["args"]
+        .as_array()
+        .is_some_and(|args| args.first().and_then(Value::as_str) == Some("--credential-file"));
+    same_command && per_agent
+}
+
 fn claude_dir() -> PathBuf {
     env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -511,5 +572,44 @@ mod tests {
             &[shared.display().to_string()],
         );
         assert_eq!(found, vec![old]);
+    }
+
+    #[test]
+    fn flags_claude_hubu_entries_that_init_would_not_write() {
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path().join("hubu-unified-mcp");
+        fs::write(&server, "").unwrap();
+        let current =
+            json!({"type":"stdio","command":server,"args":["--credential-file","/x/agent.token"]});
+        let global = root.path().join(".claude.json");
+        fs::write(
+            &global,
+            json!({
+                "mcpServers": {
+                    "hubu": {"type":"stdio","command":"/home/me/.local/bin/hubu-claude-mcp","args":[]},
+                    "hubu-research": current,
+                    "other": {"command":"/bin/true"}
+                },
+                "projects": {"/repo": {"mcpServers": {
+                    "hubu-design": {"command": server, "args": []},
+                    "hubu-ok": current
+                }}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let project = root.path().join(".mcp.json");
+        fs::write(&project, "not json").unwrap();
+        let found = entries_not_current_in(
+            vec![global.clone(), project, root.path().join("absent.json")],
+            &server,
+        );
+        assert_eq!(
+            found,
+            vec![
+                (global.clone(), "hubu".into()),
+                (global, "hubu-design".into())
+            ]
+        );
     }
 }

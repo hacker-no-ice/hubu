@@ -37,6 +37,11 @@ Future release template
   reject v4.5 and earlier requests. Agent authorization, MCP tools and
   settlement and release bodies are unchanged.
 
+- Claude Code is covered next to Codex in setup, the upgrade guide and the
+  setup skill. After upgrading, rerun `hubu init claude --agent ROLE` for each
+  Claude Code role. `hubu stack doctor` warns about a Claude Code Hubu entry
+  that runs another command or has no per-agent credential.
+
 ## v0.3.1 — 2026-12-04
 
 ### Highlights

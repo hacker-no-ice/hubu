@@ -28,8 +28,9 @@ error code. Budget updates still ask for owner confirmation when run with
 Denying a spend and revoking a budget or spending target require the owner
 credential and take effect without a dialog. Agent reads, plain `hubu watch` and spend use the agent's own credential file.
 For a selected profile, the CLI finds the default Codex MCP entry that matches
-both its endpoint and its operation registry. For another role or a manual
-connection, set `HUBU_AGENT_CREDENTIAL_FILE` to that agent's private file.
+both its endpoint and its operation registry. For another role, a Claude Code
+agent or a manual connection, set `HUBU_AGENT_CREDENTIAL_FILE` to that agent's
+private file, such as `~/.claude/hubu/<owner>/hubu-<role>/agent.token`.
 Gallery and artifact reads use the same selection. The CLI opens a session for
 each agent spend command and closes it after the request.
 
