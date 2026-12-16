@@ -1,5 +1,18 @@
 [
   {
+    "slug": "provider-key-vault",
+    "title": "Keeping provider keys away from agents that run as you",
+    "description": "Why the macOS Keychain was not enough to keep provider API keys from a same-user AI agent, the Secure Enclave and passphrase vault Hubu chose instead, how an attacker kit tested it in CI, and what it still doesn't cover.",
+    "publishedOn": "2026-12-16",
+    "releaseStatus": "Releasing with Hubu v0.3.2",
+    "cover": {
+      "src": "/blogs/provider-key-vault/01-cover.png",
+      "width": 1672,
+      "height": 941,
+      "alt": "Hubu article cover with the title Keeping provider keys away from agents that run as you. Placeholder: the cover image has not been made yet."
+    }
+  },
+  {
     "slug": "one-image-request-billed-10-images",
     "title": "Postmortem: a one-image request billed 10 images",
     "description": "Hubu authorized two Gemini 3 Pro Image edits for $0.27 and Google billed $1.92 for 14 images. What happened, why the cost check came too late, what we learned about Gemini image billing, and what is changing.",
