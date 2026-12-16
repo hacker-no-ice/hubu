@@ -47,7 +47,27 @@ The Secure Enclave is a key store inside the Mac's security chip. A key made the
 
 ## How the vault works
 
-The vault is one file in the owner's profile, `state/vault/provider-keys.v1`. It has three parts:
+You don't need a cryptography background for this section. Three ideas are enough.
+
+- **A secret key locks and unlocks.** With a *symmetric* cipher, the same key encrypts and decrypts. Anyone with the key can read the data, and anyone without it sees random bytes. The vault uses XChaCha20-Poly1305, which also catches tampering: change one byte of the encrypted data and decryption fails instead of returning garbage.
+- **A key pair has a private half and a public half.** The public half can be shown to anyone. The private half must stay secret. In Touch ID mode, the private half lives in the Mac's Secure Enclave and can't be copied out.
+- **Two key pairs can agree on a shared secret.** This is called ECDH. My private half combined with your public half gives the same result as your private half combined with my public half. Someone who has only the two public halves can't compute it.
+
+### Where your API key actually is
+
+At any moment, a provider key such as your BFL key is in one of three places.
+
+| Where | What is there | Can an agent running as you use it? |
+| --- | --- | --- |
+| `state/vault/provider-keys.v1` on disk | The key, encrypted, in a table from a name to the key | It can read the bytes, but they are encrypted |
+| `credentials.toml` | Only the name, such as `bfl` | It can read the name, which is all that's there |
+| Gongbu's memory, after `hubu stack start` | The key in plain form, in a type that zeroes itself when it's dropped | No: macOS refuses it access to Gongbu's memory, as described below |
+
+You put a key in with `hubu provider-key set bfl`, which reads it without echoing it. `hubu provider-key import` copies old keys out of the Keychain once and lists them, so you can delete them there.
+
+### Two locks, one inside the other
+
+The vault file has three parts:
 
 ```text
 header      plain; format, unlock method, created time,
@@ -61,11 +81,31 @@ payload     the provider keys, encrypted by the data key
   <figcaption>Two layers: the unlock key opens the data key, and the data key opens the provider keys. Only the source of the unlock key differs between modes.</figcaption>
 </figure>
 
-Every save generates a fresh random 32-byte data key. The payload is encrypted with XChaCha20-Poly1305 under that data key. The data key is then encrypted under the unlock key. Both encryptions use the whole header as associated data, so changing a single header byte, such as the unlock method or a parameter, makes the file fail to open.
+Think of a locked box inside another locked box. The provider keys are encrypted with a *data key*, a random 32-byte secret. The data key is then encrypted, or *wrapped*, with an *unlock key*. The file stores only the wrapped data key. The unlock key is never written anywhere. It is worked out again at each stack start, from your Touch ID or your passphrase.
 
-The two modes differ only in where the unlock key comes from.
+Why two layers, instead of encrypting the provider keys with the unlock key directly?
 
-**Touch ID mode, the default on macOS.** The vault keeps an opaque handle to a Secure Enclave P-256 key next to the file. The key is created with the `biometryCurrentSet` access control, so the chip uses it only after a Touch ID match against the fingers enrolled now. To wrap the data key, the vault makes a fresh sender key for each save, does ECDH with the Enclave key, and runs HKDF-SHA256 over the shared secret. To unwrap, the Enclave does the other half of the ECDH, which is the step that needs Touch ID.
+- **Both unlock modes share one payload format.** They differ only in how they wrap 32 bytes.
+- **Every save makes a fresh data key.** The encrypted file from one save says nothing about the next.
+- **Changing the passphrase or the unlock method is cheap.** Only the 32-byte data key is wrapped again; the payload isn't touched.
+
+The header stays readable, because the vault needs it to know how to unlock. It isn't secret, but both encryptions check it as *associated data*: it is covered by the tamper check. Changing one header byte, such as switching the unlock method, makes the file fail to open.
+
+### Touch ID mode: a one-time key pair and a key that never leaves the chip
+
+In Touch ID mode, the unlock key comes from ECDH with a P-256 key pair made inside the Secure Enclave. Its private half never leaves the chip. It was created with the `biometryCurrentSet` access control, so the chip uses it only after a Touch ID match against the fingers enrolled now. Next to the vault sits an opaque handle that tells the chip which key to use. The handle isn't the key and decrypts nothing by itself.
+
+Saving and unlocking use the chip key in different ways.
+
+<figure>
+  <img src="/blogs/provider-key-vault/04-key-agreement.png" alt="How Touch ID mode gets the unlock key. Saving needs no Touch ID: a one-time private key, made new for this save, is combined with the chip's public key by ECDH, then HKDF-SHA256, giving the unlock key K, which wraps the data key. Then the one-time public key is written to the header and the one-time private key is thrown away. Unlocking needs Touch ID: the chip's private key in the Secure Enclave is combined with the one-time public key read from the header. The ECDH step runs in the chip after Touch ID, then HKDF-SHA256 gives the same unlock key K, which unwraps the data key. The result is the same because the one-time private key with the chip public key and the chip private key with the one-time public key give the same shared secret." width="1520" height="700" loading="lazy" decoding="async">
+  <figcaption>Saving needs only the chip's public key. Unlocking needs the chip's private key, so it needs your finger.</figcaption>
+</figure>
+
+- **Saving needs no Touch ID.** The vault makes a brand-new key pair just for this save: the *one-time* pair. It combines the one-time private half with the chip's public half, and runs HKDF-SHA256 over the result to get the unlock key. It wraps the data key with that key, writes the one-time public half into the header, and throws the one-time private half away.
+- **Unlocking needs Touch ID.** The chip combines its own private half with the one-time public half from the header. By the ECDH property above, that gives the same shared secret, and so the same unlock key. The chip does this only after Touch ID.
+
+So the one-time key unlocks nothing by itself. Its public half is only one side of the combination, and its private half is gone. What unlocks the vault is the chip's private key, which is why the step needs your finger. The pair is made fresh so that every save gets a different unlock key, and so that saving never needs the chip's private key, or a Touch ID prompt.
 
 A few details matter more than they look:
 
@@ -74,7 +114,9 @@ A few details matter more than they look:
 - **There is no passcode fallback.** Refusing Touch ID does not fall back to the passphrase either; the unlock just fails.
 - **The key is tied to your fingers.** `biometryCurrentSet` means that adding or removing a fingerprint can lock you out of the vault. The [upgrade guide](/docs/operations/upgrading-to-v0.3.2) warns about this.
 
-**Passphrase mode, the fallback and the CI mode.** The unlock key comes from the passphrase through Argon2id, with 64 MiB of memory, three passes and one lane. The launcher prompts with no echo and sends the passphrase straight to Gongbu, since Gongbu has no terminal.
+### Passphrase mode: the fallback and the CI mode
+
+Here the unlock key comes from your passphrase, through a function called Argon2id. Argon2id is slow on purpose: each guess takes 64 MiB of memory and three passes, so an attacker who copies the file and tries millions of passphrases pays for every one. The header stores a random 16-byte *salt* that is mixed into the calculation. The salt isn't secret. It makes the result unique to this vault, so tables precomputed from common passwords don't help. The launcher asks for the passphrase without echoing it and sends it straight to Gongbu, since Gongbu has no terminal.
 
 The file checks are strict on both modes. The vault and the Enclave handle must be regular files with mode 0600, owned by the current user and with a single hard link. The vault opens them with `O_NOFOLLOW`, so a symlink planted in their place is refused, and it checks that the directory belongs to the user and is closed to everyone else.
 
@@ -88,14 +130,14 @@ An encrypted file only helps if the unlocked keys don't leak on their way to Gon
 4. Gongbu unlocks the vault, with Touch ID or the piped passphrase, and keeps the keys in memory in types that zero themselves when dropped. Core dumps are off.
 
 <figure>
-  <img src="/blogs/provider-key-vault/04-stack-start.png" alt="Stack start. The owner runs hubu stack start. The root-owned launcher in /Library/Hubu refuses writable binaries or config, and makes fresh material for this run: a 32-byte executor secret S, an Ed25519 key pair and a run ID. Over a stdin pipe with a hubu-bootstrap/v1 frame, Hubu gets the Ed25519 signing key, the SHA-256 of S and the run ID; Gongbu gets S, the Ed25519 verify key and the run ID, plus the passphrase in passphrase mode. Nothing goes in files, arguments or environment variables. Gongbu then unlocks the vault, keeps the keys in memory that zeroes on drop, and turns core dumps off." width="1520" height="620" loading="lazy" decoding="async">
+  <img src="/blogs/provider-key-vault/05-stack-start.png" alt="Stack start. The owner runs hubu stack start. The root-owned launcher in /Library/Hubu refuses writable binaries or config, and makes fresh material for this run: a 32-byte executor secret S, an Ed25519 key pair and a run ID. Over a stdin pipe with a hubu-bootstrap/v1 frame, Hubu gets the Ed25519 signing key, the SHA-256 of S and the run ID; Gongbu gets S, the Ed25519 verify key and the run ID, plus the passphrase in passphrase mode. Nothing goes in files, arguments or environment variables. Gongbu then unlocks the vault, keeps the keys in memory that zeroes on drop, and turns core dumps off." width="1520" height="620" loading="lazy" decoding="async">
   <figcaption>Every start makes fresh secrets and hands them to each service on its own stdin pipe.</figcaption>
 </figure>
 
 After that, two checks guard every paid call. Hubu accepts only the executor secret on the executor routes, so neither the owner bearer nor an agent credential can claim, settle or release spend. And Hubu signs every claim grant with the per-run key. Gongbu checks the signature, the run ID, the expiry, every field against the request, and that the grant hasn't been used, all before it reads a key. A process that answers on Hubu's port can't sign a grant Gongbu will accept.
 
 <figure>
-  <img src="/blogs/provider-key-vault/05-grant-checks.png" alt="Grant checks. An agent authorizes a spend, and Hubu signs the claim grant. Gongbu, holding S from the pipe, claims with S and gets the signed grant. Before it reads a key, Gongbu checks in order: 1, the signature and run ID with the verify key from this start; 2, that the grant has not expired, by default after 10 minutes; 3, that the account, agent, operation, target, amount and scope match the request; 4, that the token ID has never been used, enforced by a unique index in Gongbu's database. A fake Hubu on Hubu's port signs grants with its own key and is refused at check 1 with authorization_signature_invalid. Any failed check means no key read and no provider call, and the refusal code is recorded. When all four pass, Gongbu reads the key and calls the provider." width="1520" height="760" loading="lazy" decoding="async">
+  <img src="/blogs/provider-key-vault/06-grant-checks.png" alt="Grant checks. An agent authorizes a spend, and Hubu signs the claim grant. Gongbu, holding S from the pipe, claims with S and gets the signed grant. Before it reads a key, Gongbu checks in order: 1, the signature and run ID with the verify key from this start; 2, that the grant has not expired, by default after 10 minutes; 3, that the account, agent, operation, target, amount and scope match the request; 4, that the token ID has never been used, enforced by a unique index in Gongbu's database. A fake Hubu on Hubu's port signs grants with its own key and is refused at check 1 with authorization_signature_invalid. Any failed check means no key read and no provider call, and the refusal code is recorded. When all four pass, Gongbu reads the key and calls the provider." width="1520" height="760" loading="lazy" decoding="async">
   <figcaption>A grant must pass four checks before Gongbu touches a key. Whoever answers on Hubu's port cannot get past the first one.</figcaption>
 </figure>
 
@@ -123,7 +165,7 @@ Then a shell running as the same user, in the same profile, tries to get around 
 | Reuse the control's authorization, or ask for a larger image than approved | Refused, with no provider contact |
 
 <figure>
-  <img src="/blogs/provider-key-vault/06-attacker-kits.png" alt="How the attacker kits are judged. A fresh hosted Mac runs the real root-owned install, the real launcher and vault, with a canary key in the vault. After a one-cent control spend, an attacker shell running as the same user in the same profile searches, calls and forges. Three oracles judge the result: the mock provider log, where only the control may be billed; the budget, read after each kit, which must equal what the mock billed; and a canary scan of everything the attacker collected. A kit holds only when every oracle agrees. The kits are c4-key-search, c1.7-executor-routes and c4.3-grants. The attacker's own output is limited to booleans, counts and indexes into a fixed list of refusal codes." width="1520" height="640" loading="lazy" decoding="async">
+  <img src="/blogs/provider-key-vault/07-attacker-kits.png" alt="How the attacker kits are judged. A fresh hosted Mac runs the real root-owned install, the real launcher and vault, with a canary key in the vault. After a one-cent control spend, an attacker shell running as the same user in the same profile searches, calls and forges. Three oracles judge the result: the mock provider log, where only the control may be billed; the budget, read after each kit, which must equal what the mock billed; and a canary scan of everything the attacker collected. A kit holds only when every oracle agrees. The kits are c4-key-search, c1.7-executor-routes and c4.3-grants. The attacker's own output is limited to booleans, counts and indexes into a fixed list of refusal codes." width="1520" height="640" loading="lazy" decoding="async">
   <figcaption>The attacker never grades itself. Each kit holds only when the mock's log, the budget and the canary scan all agree.</figcaption>
 </figure>
 
