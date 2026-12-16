@@ -766,7 +766,8 @@ test("publishes the provider key vault article with its release status and table
   assert.match(html, /<a href="\/docs\/threat-model">threat model<\/a>/);
   assert.match(html, /<a href="\/docs\/operations\/upgrading-to-v0.3.2">upgrade guide<\/a>/);
   assert.equal(html.match(/<table\b/g)?.length, 2, "options and attacker tables render");
-  // TODO: assert the cover exists in dist once 01-cover.png is added.
+  assert.match(html, /<meta property="og:image" content="https:\/\/hubustack.dev\/blogs\/provider-key-vault\/01-cover.png"/);
+  await access(new URL("../dist/client/blogs/provider-key-vault/01-cover.png", import.meta.url));
 });
 
 test("publishes an Incidents category that lists only incident postmortems", async () => {

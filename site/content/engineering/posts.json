@@ -9,7 +9,7 @@
       "src": "/blogs/provider-key-vault/01-cover.png",
       "width": 1672,
       "height": 941,
-      "alt": "Hubu article cover with the title Keeping provider keys away from agents that run as you. Placeholder: the cover image has not been made yet."
+      "alt": "Hubu article cover with the title Keeping provider keys away from agents that run as you and the subtitle Sealed in a vault Gongbu opens at start. A table of what a same-user attacker tried: security find-generic-password found no key because keys moved to the vault; task_for_pid on Gongbu was refused by the hardened runtime; 2,098 candidate keys were sent and the provider accepted none."
     }
   },
   {
