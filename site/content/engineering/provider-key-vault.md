@@ -86,8 +86,7 @@ Think of a locked box inside another locked box. The provider keys are encrypted
 Why two layers, instead of encrypting the provider keys with the unlock key directly?
 
 - **Both unlock modes share one payload format.** They differ only in how they wrap 32 bytes.
-- **Every save makes a fresh data key.** The encrypted file from one save says nothing about the next.
-- **Changing the passphrase or the unlock method is cheap.** Only the 32-byte data key is wrapped again; the payload isn't touched.
+- **Every save makes a fresh data key.** The vault re-encrypts the whole payload under it, so the encrypted file from one save says nothing about the next.
 
 The header stays readable, because the vault needs it to know how to unlock. It isn't secret, but both encryptions check it as *associated data*: it is covered by the tamper check. Changing one header byte, such as switching the unlock method, makes the file fail to open.
 
