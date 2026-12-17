@@ -747,6 +747,34 @@ test("publishes the provider packs article with its cover, four figures, and tab
   assert.equal(html.match(/<figcaption\b/g)?.length, 4, "each figure has a caption");
 });
 
+test("publishes the provider key vault article with its release status and tables", async () => {
+  const index = await (await render("/blogs")).text();
+  assert.match(index, /href="\/blogs\/provider-key-vault"/);
+  assert.ok(
+    index.indexOf("/blogs/provider-key-vault") < index.indexOf("/blogs/one-image-request-billed-10-images"),
+    "the newer post is listed first",
+  );
+
+  const response = await render("/blogs/provider-key-vault");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /<h1[^>]*>Keeping provider keys away from agents that run as you<\/h1>/);
+  assert.equal(html.match(/<h1\b/g)?.length, 1);
+  assert.match(html, /<time dateTime="2026-12-16">December 16, 2026<\/time>/i);
+  assert.match(html, /Releasing with Hubu v0.3.2/);
+  assert.match(html, /<link rel="canonical" href="https:\/\/hubustack.dev\/blogs\/provider-key-vault"/);
+  assert.match(html, /<a href="\/docs\/threat-model">threat model<\/a>/);
+  assert.match(html, /<a href="\/docs\/operations\/upgrading-to-v0.3.2">upgrade guide<\/a>/);
+  assert.equal(html.match(/<table\b/g)?.length, 3, "options, key location and attacker tables render");
+  assert.match(html, /<meta property="og:image" content="https:\/\/hubustack.dev\/blogs\/provider-key-vault\/01-cover.png"/);
+  await access(new URL("../dist/client/blogs/provider-key-vault/01-cover.png", import.meta.url));
+  const figures = html.match(/<img src="\/blogs\/provider-key-vault\/0[2-7]-[a-z-]+\.png"/g) ?? [];
+  assert.equal(figures.length, 6, "article includes six diagrams");
+  for (const name of ["02-before-after", "03-vault-layout", "04-key-agreement", "05-stack-start", "06-grant-checks", "07-attacker-kits"]) {
+    await access(new URL(`../dist/client/blogs/provider-key-vault/${name}.png`, import.meta.url));
+  }
+});
+
 test("publishes an Incidents category that lists only incident postmortems", async () => {
   const response = await render("/blogs/incidents");
   assert.equal(response.status, 200);
@@ -785,7 +813,7 @@ test("publishes the one-image postmortem in the Incidents category", async () =>
 
 test("includes Engineering Blogs and its published article in the sitemap", async () => {
   const sitemap = await readFile(new URL("../dist/client/sitemap.xml", import.meta.url), "utf8");
-  for (const pathname of ["/blogs", "/blogs/incidents", "/blogs/one-image-request-billed-10-images", "/blogs/budgets-that-keep-up-with-agents", "/blogs/why-agents-need-a-call-id", "/blogs/from-rust-adapters-to-provider-packs"]) {
+  for (const pathname of ["/blogs", "/blogs/incidents", "/blogs/one-image-request-billed-10-images", "/blogs/budgets-that-keep-up-with-agents", "/blogs/why-agents-need-a-call-id", "/blogs/from-rust-adapters-to-provider-packs", "/blogs/provider-key-vault"]) {
     assert.ok(sitemap.includes(`<loc>https://hubustack.dev${pathname}</loc>`), pathname);
   }
 });
