@@ -43,7 +43,14 @@ def enter(cmd, env, prompts, success=True, timeout=30):
     if KEY in output or PASSPHRASE in output:
         raise RuntimeError("terminal echoed private input")
     if prompts or ((status == 0) != success):
-        raise RuntimeError("unexpected prompt sequence or exit status")
+        # The check above proved the key and passphrase are absent, so the
+        # terminal tail is safe to show. It is the only way to tell a harness
+        # timing fault from a real start-up failure in CI.
+        tail = output[-4000:].decode("utf-8", "replace")
+        raise RuntimeError(
+            f"unexpected prompt sequence or exit status: {cmd[1:3]} exited with "
+            f"wait status {status}, {len(prompts)} prompt(s) unanswered. "
+            f"Terminal tail:\n{tail}")
 
 
 def smoke(source, work):
