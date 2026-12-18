@@ -1,6 +1,6 @@
 [package]
 name = "stack-bootstrap"
-version = "0.3.1"
+version = "0.3.2"
 description = "One-shot wire contract for local stack startup"
 edition.workspace = true
 homepage.workspace = true
