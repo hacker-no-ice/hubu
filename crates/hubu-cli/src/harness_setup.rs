@@ -470,32 +470,62 @@ fn install_claude(scope: &str, name: &str, launch: &Launch) -> Result<()> {
     } else {
         global
     };
-    if let Ok(contents) = fs::read(&config_path) {
-        let config: Value =
-            serde_json::from_slice(&contents).context("invalid Claude Code configuration")?;
-        let config = if scope == "local" {
-            &config["projects"][project.to_string_lossy().as_ref()]
-        } else {
-            &config
-        };
-        if config["mcpServers"][name] == entry {
-            return Ok(());
-        }
+    match existing_claude_entry(&config_path, scope, project, name)? {
+        Some(existing) if existing == entry => return Ok(()),
+        // `claude mcp add-json` refuses a name that already exists at the
+        // scope, so replace an older entry. Its credential files stay put.
+        Some(_) => run_claude(
+            &["mcp", "remove", "--scope", scope, name],
+            "remove the older",
+        )?,
+        None => {}
     }
-    let result = Command::new("claude")
-        .args([
+    run_claude(
+        &[
             "mcp",
             "add-json",
             "--scope",
             scope,
             name,
             &entry.to_string(),
-        ])
+        ],
+        "add the",
+    )
+}
+
+/// The entry Claude Code holds for `name` at `scope`, if any.
+fn existing_claude_entry(
+    config_path: &Path,
+    scope: &str,
+    project: &Path,
+    name: &str,
+) -> Result<Option<Value>> {
+    let Ok(contents) = fs::read(config_path) else {
+        return Ok(None);
+    };
+    let config: Value =
+        serde_json::from_slice(&contents).context("invalid Claude Code configuration")?;
+    let config = if scope == "local" {
+        &config["projects"][project.to_string_lossy().as_ref()]
+    } else {
+        &config
+    };
+    Ok(Some(&config["mcpServers"][name])
+        .filter(|entry| !entry.is_null())
+        .cloned())
+}
+
+/// Runs `claude mcp <verb> --scope SCOPE NAME [...]`.
+fn run_claude(args: &[&str], action: &str) -> Result<()> {
+    let result = Command::new("claude")
+        .args(args)
         .output()
-        .context("start Claude Code to add the MCP entry")?;
+        .with_context(|| format!("start Claude Code to {action} MCP entry"))?;
     if !result.status.success() {
         bail!(
-            "Claude Code could not add {name} at {scope} scope: {}",
+            "Claude Code could not {action} MCP entry `{}` at {} scope: {}",
+            args[4],
+            args[3],
             String::from_utf8_lossy(&result.stderr).trim()
         );
     }
@@ -610,6 +640,37 @@ mod tests {
                 (global.clone(), "hubu".into()),
                 (global, "hubu-design".into())
             ]
+        );
+    }
+
+    #[test]
+    fn finds_the_existing_claude_entry_at_the_requested_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join(".claude.json");
+        let project = Path::new("/repo");
+        fs::write(
+            &config,
+            json!({
+                "mcpServers": {"hubu-design": {"command": "/old/user"}},
+                "projects": {"/repo": {"mcpServers": {"hubu-design": {"command": "/old/local"}}}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lookup = |scope, name| existing_claude_entry(&config, scope, project, name).unwrap();
+        assert_eq!(
+            lookup("user", "hubu-design"),
+            Some(json!({"command": "/old/user"}))
+        );
+        assert_eq!(
+            lookup("local", "hubu-design"),
+            Some(json!({"command": "/old/local"}))
+        );
+        assert_eq!(lookup("local", "hubu-other"), None);
+        let missing = root.path().join("absent.json");
+        assert_eq!(
+            existing_claude_entry(&missing, "user", project, "hubu-design").unwrap(),
+            None
         );
     }
 }

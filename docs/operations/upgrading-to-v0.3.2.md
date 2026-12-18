@@ -154,9 +154,9 @@ budgets and history with read-only operations.
 ## Reconnect Codex and Claude Code
 
 The upgrade moves `hubu-unified-mcp` to `/Library/Hubu/bin`. Rerun setup for
-each existing role so its entry starts the new binary. Setup keeps the role's
-`agent.token`, so the agent keeps its identity and budget. Restart the agent
-afterwards.
+each existing role so its entry starts the new binary. Setup replaces an
+older entry of the same name and scope, and keeps the role's `agent.token`, so
+the agent keeps its identity and budget. Restart the agent afterwards.
 
 ```sh
 "$launcher" init codex --stack-profile "$profile"
@@ -166,8 +166,9 @@ afterwards.
 Use the same harness, role and Claude Code scope as before. `"$launcher" stack
 doctor` warns with `claude_config_not_current` about a Claude Code `hubu` or
 `hubu-<role>` entry that runs another command or has no `--credential-file`,
-such as a hand-written wrapper or an older release's binary. Remove that
-entry with `claude mcp remove NAME --scope SCOPE` once the new one works.
+such as a hand-written wrapper or an older release's binary. An entry under
+another name, such as a hand-written `hubu`, is not replaced: remove it with
+`claude mcp remove NAME --scope SCOPE` once the new one works.
 Codex entries are checked by `codex_config_stale`.
 
 If startup fails, stop the pair and review the [live stack instructions](live-providers.md#install-a-protected-live-stack).
