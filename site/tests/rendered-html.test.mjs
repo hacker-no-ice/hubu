@@ -175,6 +175,8 @@ test("operators can find the v0.3.2 vault migration from stack management", asyn
   assert.match(html, /state\/credentials\/gongbu\/hubu-executor/);
   assert.match(html, /Hubu owner bearer/);
   assert.match(html, /Keychain Access/);
+  assert.match(html, /init claude --agent ROLE/);
+  assert.match(html, /claude_config_not_current/);
 });
 
 test("v0.3.1 release notes link the credential migration and distinguish live evidence from the system card", async () => {

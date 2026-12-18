@@ -770,6 +770,10 @@ fn inspect_profile_with(
             "the default Codex configuration could not be checked",
         )),
     }
+    report_claude_entries(
+        &crate::harness_setup::claude_entries_not_current(&handoff.mcp_server),
+        &mut report.checks,
+    );
     report_operation_registry_path(&handoff.operation_state_path, &mut report.checks);
     report.checks.push(check(
         CheckLayer::Renderability,
@@ -1517,6 +1521,29 @@ fn report_shared_credential_configs(holders: &[PathBuf], checks: &mut Vec<Doctor
         None,
         format!(
             "{paths} still point Hubu's MCP server at the shared v0.3.0 agent credential; rerun `hubu init <harness>` (with `--agent ROLE` for a named role) so each agent registers its own credential"
+        ),
+    ));
+}
+
+/// Claude Code entries for Hubu that this stack's `hubu init claude` did not
+/// write, such as a hand-written wrapper or an older release's binary.
+fn report_claude_entries(entries: &[(PathBuf, String)], checks: &mut Vec<DoctorCheck>) {
+    if entries.is_empty() {
+        return;
+    }
+    let listed = entries
+        .iter()
+        .map(|(path, name)| format!("`{name}` in `{}`", path.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    checks.push(check(
+        CheckLayer::RuntimeReadiness,
+        CheckStatus::Warning,
+        "claude_config_not_current",
+        "hubu-unified-mcp",
+        None,
+        format!(
+            "Claude Code entry {listed} does not run this stack's Hubu MCP server with its own agent credential; run `hubu init claude --agent ROLE` and remove the old entry with `claude mcp remove`"
         ),
     ));
 }

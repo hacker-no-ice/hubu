@@ -332,6 +332,67 @@ fn files_naming(mut candidates: Vec<PathBuf>, needles: &[String]) -> Vec<PathBuf
         .collect()
 }
 
+/// Claude Code MCP entries named `hubu` or `hubu-<role>` that `hubu init
+/// claude` would not write for this stack: another command (an older binary or
+/// a hand-written wrapper) or no per-agent `--credential-file`. Returns the
+/// config file and entry name only; env values are never read out.
+pub(crate) fn claude_entries_not_current(mcp_server: &Path) -> Vec<(PathBuf, String)> {
+    let global = env::var_os("CLAUDE_CONFIG_DIR")
+        .map(|dir| PathBuf::from(dir).join(".claude.json"))
+        .unwrap_or_else(|| home_dir().join(".claude.json"));
+    let mut candidates = vec![global];
+    if let Ok(cwd) = env::current_dir() {
+        candidates.extend(cwd.ancestors().map(|dir| dir.join(".mcp.json")));
+    }
+    entries_not_current_in(candidates, mcp_server)
+}
+
+fn entries_not_current_in(candidates: Vec<PathBuf>, mcp_server: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for path in candidates {
+        if !fs::metadata(&path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCANNED_CONFIG_BYTES)
+        {
+            continue;
+        }
+        let Ok(config) = fs::read(&path).map(|bytes| serde_json::from_slice::<Value>(&bytes))
+        else {
+            continue;
+        };
+        let Ok(config) = config else { continue };
+        let mut tables = vec![&config["mcpServers"]];
+        if let Some(projects) = config["projects"].as_object() {
+            tables.extend(projects.values().map(|project| &project["mcpServers"]));
+        }
+        for (name, entry) in tables.into_iter().filter_map(Value::as_object).flatten() {
+            if (name == "hubu" || name.starts_with("hubu-"))
+                && !claude_entry_is_current(entry, mcp_server)
+            {
+                found.push((path.clone(), name.clone()));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn claude_entry_is_current(entry: &Value, mcp_server: &Path) -> bool {
+    let same_command = entry["command"]
+        .as_str()
+        .map(Path::new)
+        .is_some_and(|command| {
+            command == mcp_server
+                || fs::canonicalize(command).is_ok_and(|resolved| {
+                    fs::canonicalize(mcp_server).is_ok_and(|want| want == resolved)
+                })
+        });
+    let per_agent = entry["args"]
+        .as_array()
+        .is_some_and(|args| args.first().and_then(Value::as_str) == Some("--credential-file"));
+    same_command && per_agent
+}
+
 fn claude_dir() -> PathBuf {
     env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -409,32 +470,62 @@ fn install_claude(scope: &str, name: &str, launch: &Launch) -> Result<()> {
     } else {
         global
     };
-    if let Ok(contents) = fs::read(&config_path) {
-        let config: Value =
-            serde_json::from_slice(&contents).context("invalid Claude Code configuration")?;
-        let config = if scope == "local" {
-            &config["projects"][project.to_string_lossy().as_ref()]
-        } else {
-            &config
-        };
-        if config["mcpServers"][name] == entry {
-            return Ok(());
-        }
+    match existing_claude_entry(&config_path, scope, project, name)? {
+        Some(existing) if existing == entry => return Ok(()),
+        // `claude mcp add-json` refuses a name that already exists at the
+        // scope, so replace an older entry. Its credential files stay put.
+        Some(_) => run_claude(
+            &["mcp", "remove", "--scope", scope, name],
+            "remove the older",
+        )?,
+        None => {}
     }
-    let result = Command::new("claude")
-        .args([
+    run_claude(
+        &[
             "mcp",
             "add-json",
             "--scope",
             scope,
             name,
             &entry.to_string(),
-        ])
+        ],
+        "add the",
+    )
+}
+
+/// The entry Claude Code holds for `name` at `scope`, if any.
+fn existing_claude_entry(
+    config_path: &Path,
+    scope: &str,
+    project: &Path,
+    name: &str,
+) -> Result<Option<Value>> {
+    let Ok(contents) = fs::read(config_path) else {
+        return Ok(None);
+    };
+    let config: Value =
+        serde_json::from_slice(&contents).context("invalid Claude Code configuration")?;
+    let config = if scope == "local" {
+        &config["projects"][project.to_string_lossy().as_ref()]
+    } else {
+        &config
+    };
+    Ok(Some(&config["mcpServers"][name])
+        .filter(|entry| !entry.is_null())
+        .cloned())
+}
+
+/// Runs `claude mcp <verb> --scope SCOPE NAME [...]`.
+fn run_claude(args: &[&str], action: &str) -> Result<()> {
+    let result = Command::new("claude")
+        .args(args)
         .output()
-        .context("start Claude Code to add the MCP entry")?;
+        .with_context(|| format!("start Claude Code to {action} MCP entry"))?;
     if !result.status.success() {
         bail!(
-            "Claude Code could not add {name} at {scope} scope: {}",
+            "Claude Code could not {action} MCP entry `{}` at {} scope: {}",
+            args[4],
+            args[3],
             String::from_utf8_lossy(&result.stderr).trim()
         );
     }
@@ -511,5 +602,75 @@ mod tests {
             &[shared.display().to_string()],
         );
         assert_eq!(found, vec![old]);
+    }
+
+    #[test]
+    fn flags_claude_hubu_entries_that_init_would_not_write() {
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path().join("hubu-unified-mcp");
+        fs::write(&server, "").unwrap();
+        let current =
+            json!({"type":"stdio","command":server,"args":["--credential-file","/x/agent.token"]});
+        let global = root.path().join(".claude.json");
+        fs::write(
+            &global,
+            json!({
+                "mcpServers": {
+                    "hubu": {"type":"stdio","command":"/home/me/.local/bin/hubu-claude-mcp","args":[]},
+                    "hubu-research": current,
+                    "other": {"command":"/bin/true"}
+                },
+                "projects": {"/repo": {"mcpServers": {
+                    "hubu-design": {"command": server, "args": []},
+                    "hubu-ok": current
+                }}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let project = root.path().join(".mcp.json");
+        fs::write(&project, "not json").unwrap();
+        let found = entries_not_current_in(
+            vec![global.clone(), project, root.path().join("absent.json")],
+            &server,
+        );
+        assert_eq!(
+            found,
+            vec![
+                (global.clone(), "hubu".into()),
+                (global, "hubu-design".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_the_existing_claude_entry_at_the_requested_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join(".claude.json");
+        let project = Path::new("/repo");
+        fs::write(
+            &config,
+            json!({
+                "mcpServers": {"hubu-design": {"command": "/old/user"}},
+                "projects": {"/repo": {"mcpServers": {"hubu-design": {"command": "/old/local"}}}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lookup = |scope, name| existing_claude_entry(&config, scope, project, name).unwrap();
+        assert_eq!(
+            lookup("user", "hubu-design"),
+            Some(json!({"command": "/old/user"}))
+        );
+        assert_eq!(
+            lookup("local", "hubu-design"),
+            Some(json!({"command": "/old/local"}))
+        );
+        assert_eq!(lookup("local", "hubu-other"), None);
+        let missing = root.path().join("absent.json");
+        assert_eq!(
+            existing_claude_entry(&missing, "user", project, "hubu-design").unwrap(),
+            None
+        );
     }
 }

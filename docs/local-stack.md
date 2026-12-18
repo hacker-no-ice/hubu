@@ -155,13 +155,17 @@ command, and `hubu stack logs` shows its recent log lines.
 
 ## Connect your agent
 
-Write Codex's MCP configuration from the running profile, then restart Codex:
+Write your agent's MCP configuration from the running profile, then restart
+the agent. Use Codex, Claude Code or both:
 
 ```sh
 hubu init codex --stack-profile "$profile"
+hubu init claude --agent design --stack-profile "$profile"
 ```
 
-Re-running setup replaces the managed config block with the current settings.
+Claude Code needs a role name with `--agent`. Its entry is added at `local`
+scope for the current project by default. Pass `--scope user` to use it in
+every project. Re-running setup replaces the entry with the current settings.
 On its next launch the MCP registers its own credential. Run
 `hubu agent confirm --pending` to activate it. On upgrade, `hubu stack start`
 points older Codex entries at this setup command. The stack preserves a retired
@@ -169,7 +173,7 @@ v0.3.0 credential file and reports it in `hubu stack doctor`. See the
 [v0.3.1 upgrade guide](operations/upgrading-to-v0.3.1.md). Use the admin portal or CLI for owner
 actions.
 
-Codex starts `hubu-unified-mcp` itself; the stack does not own that process.
+The agent starts `hubu-unified-mcp` itself; the stack does not own that process.
 Other MCP clients can connect to `hubu-unified-mcp` with manual configuration;
 see [Unified MCP setup](unified-mcp.md#setup).
 
@@ -195,7 +199,7 @@ explains each command, including how to
 [name the owner](cli.md#register-the-owner-and-agents) instead of using the
 default.
 
-Then, in a new Codex thread, ask:
+Then, in a new Codex thread or Claude Code session, ask:
 
 ```text
 Call gongbu_list_execution_targets and choose the sandbox fixture. Then use
@@ -213,7 +217,7 @@ tool returns one of these outcomes:
 - `in_progress`: the work continues in the background; ask the agent to check
   it with `hubu_operation_status`.
 - `approval_required`: nothing has run yet. Review the request, then say
-  `approve` in the chat to ask Codex to raise the Hubu confirmation dialog.
+  `approve` in the chat to ask the agent to raise the Hubu confirmation dialog.
   Confirm or deny on the Mac. After confirmation the agent continues with
   `hubu_resume_operation`.
 - `denied`: the policy refused the request and nothing ran.

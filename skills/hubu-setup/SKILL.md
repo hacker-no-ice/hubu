@@ -1,6 +1,6 @@
 ---
 name: hubu-setup
-description: Set up a managed Hubu stack or upgrade an existing v0.3.1 profile to v0.3.2. Use for sandbox setup, provider vault migration and owner-present live starts.
+description: Set up a managed Hubu stack or upgrade an existing v0.3.1 profile to v0.3.2, and connect Codex or Claude Code to it. Use for sandbox setup, provider vault migration, owner-present live starts and reconnecting agents.
 ---
 
 # Managed Hubu setup
@@ -67,3 +67,12 @@ owner steps. Refresh the existing unified MCP client from the active
 handoff using paths only. Keep the existing per-agent `--credential-file`
 and registration settings. Never pass an owner bearer to an agent. Verify connectivity and agent identity with
 read-only queries. Never submit paid work to test the upgrade.
+
+## Reconnect each harness
+
+Rerun `hubu init codex` and `hubu init claude --agent ROLE` from the selected
+launcher with `--stack-profile "$profile"`, using each role's existing harness,
+role and Claude Code scope. Setup keeps the role's `agent.token`. Ask the owner
+to restart the agent. If `stack doctor` reports `claude_config_not_current`,
+list the named entries and ask the owner before removing any with
+`claude mcp remove`. Do not edit `~/.claude.json` or a Codex `config.toml` by hand.
