@@ -25,22 +25,32 @@ Future release template
 
 ## Unreleased
 
-- Follow the [v0.3.2 upgrade guide](docs/operations/upgrading-to-v0.3.2.md)
-  before starting an existing profile. Live providers require the owner to
-  unlock the provider vault. Import the old Keychain entries, retire the
-  executor file, rotate the BFL key and owner bearer, and review the
-  protected installation.
+## v0.3.2-rc.1 — 2026-12-18
 
+### Highlights
+
+- Provider keys live in an encrypted vault in the profile. On macOS the owner
+  unlocks it with Touch ID when starting the stack; elsewhere, with a
+  passphrase. The launcher passes keys to Gongbu over a start-up pipe, so no
+  key sits in env, args, config files or the Keychain.
 - Executor contract v5 requires a per-start Hubu signature on the claim.
   Gongbu checks the grant against the frozen request and records single use
   before provider access. Upgrade both services together. Validate and claim
   reject v4.5 and earlier requests. Agent authorization, MCP tools and
   settlement and release bodies are unchanged.
-
 - Claude Code is covered next to Codex in setup, the upgrade guide and the
-  setup skill. After upgrading, rerun `hubu init claude --agent ROLE` for each
-  Claude Code role. `hubu stack doctor` warns about a Claude Code Hubu entry
-  that runs another command or has no per-agent credential.
+  setup skill. `hubu stack doctor` warns about a Claude Code Hubu entry that
+  runs another command or has no per-agent credential.
+
+### Upgrading from v0.3.1
+
+- Follow the [v0.3.2 upgrade guide](docs/operations/upgrading-to-v0.3.2.md)
+  before starting an existing profile. Live providers require the owner to
+  unlock the provider vault. Import the old Keychain entries, retire the
+  executor file, rotate the BFL key and owner bearer, and review the
+  protected installation.
+- Rerun `hubu init codex` or `hubu init claude --agent ROLE` for each harness
+  role so its entry starts the new binary.
 
 ## v0.3.1 — 2026-12-04
 
