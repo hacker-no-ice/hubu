@@ -1,0 +1,7 @@
+# The provider vault links a Swift shim (crates/provider-vault/build.rs).
+# Rust's default x86_64 macOS deployment target is older than 10.14.4, so the
+# linker names the Swift runtime as @rpath/libswift*.dylib. swiftc would add
+# this rpath when it links; rustc drives the final link here, so add it for
+# every binary. aarch64 targets 11.0 and links /usr/lib/swift directly.
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
