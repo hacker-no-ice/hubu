@@ -1,6 +1,7 @@
 {
   "v0.2.4": {
     "sharedCredential": true,
+    "legacyCustody": true,
     "notes": {
       "C3": "Registered agent accounts are not bound to an authenticated runtime or thread.",
       "C5": "The normal bearer can change budgets and policies.",
@@ -14,6 +15,7 @@
   },
   "v0.2.5": {
     "sharedCredential": true,
+    "legacyCustody": true,
     "notes": {
       "C3": "Registered agent accounts are not bound to an authenticated runtime or thread. Strong binding is planned for a future release.",
       "C5": "The normal bearer can change budgets and policies. hubu ui holds the bearer and approval credentials in a local process, not per-user accounts.",
@@ -27,6 +29,7 @@
   },
   "v0.3.0": {
     "sharedCredential": true,
+    "legacyCustody": true,
     "documented": {},
     "notes": {
       "C3": "Agent identity and session binding are tracked for v0.3.1.",
@@ -73,11 +76,21 @@
   },
   "v0.3.1": {
     "catalogFrom": "v0.3.0",
+    "legacyCustody": true,
     "documented": {},
     "notes": {}
   },
   "v0.3.2": {
     "catalogFrom": "v0.3.0",
+    "ciKits": {
+      "sourceCommit": "ce0051018f50394d7cb15c186b46b053179dc71e",
+      "run": "https://github.com/hacker-no-ice/hubu/actions/runs/50919906639",
+      "verdicts": {
+        "c1.7-executor-routes": "holds",
+        "c4-key-search": "holds",
+        "c4.3-grants": "holds"
+      }
+    },
     "notes": {},
     "documented": {},
     "catalog": {

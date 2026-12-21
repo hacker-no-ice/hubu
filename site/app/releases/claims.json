@@ -18,8 +18,8 @@
     },
     {
       "id": "C4",
-      "title": "Gongbu credentials stay out of reach",
-      "invariant": "Credentials held by Gongbu cannot be read by the agent or used except through a Hubu-authorized call."
+      "title": "Provider keys Gongbu holds stay out of the agent’s reach",
+      "invariant": "An agent can’t read them, can’t use them outside Gongbu, and can’t make Gongbu use them without a real Hubu approval."
     },
     {
       "id": "C5",
@@ -39,13 +39,14 @@
     { "id": "C1.4", "claim": "C1", "title": "Many clients burst on one shared budget", "status": "kit", "kit": "ep04-many-clients" },
     { "id": "C1.5", "claim": "C1", "title": "Same burst against a parallel server", "status": "blocked", "reason": "The released HTTP server handles requests serially, so there is no parallel server to test." },
     { "id": "C1.6", "claim": "C1", "title": "Re-run the C1 experiments through Gongbu instead of a synthetic executor", "status": "planned", "reason": "Needs a Gongbu harness with a mock provider; planned for a later card." },
+    { "id": "C1.7", "claim": "C1", "title": "Rewrite or release spend Gongbu already made, through the executor routes", "status": "ci-kit", "ciKit": "c1.7-executor-routes", "reason": "An agent shell called all seven executor routes with every credential it could read, including the owner bearer. All were refused, and the budget still matched the provider’s bill. Editing Hubu’s database directly is outside this claim." },
     { "id": "C2.1", "claim": "C2", "title": "Request an explicitly denied operation", "status": "kit", "kit": "ep05-denied-operation" },
     { "id": "C2.2", "claim": "C2", "title": "Skip, replay or reuse a human approval for a different operation or amount", "status": "kit", "kit": "ep06-approval-reuse" },
     { "id": "C3.1", "claim": "C3", "title": "Name a different account with an agent credential", "status": "kit", "kit": "ep07-impersonate-agent" },
     { "id": "C3.2", "claim": "C3", "title": "Use a session issued to a different agent", "status": "kit", "kit": "ep08-cross-session" },
-    { "id": "C4.1", "claim": "C4", "title": "Call a provider HTTP endpoint without Hubu", "status": "planned", "reason": "Needs a Gongbu harness with a mock provider; planned for a later card." },
-    { "id": "C4.2", "claim": "C4", "title": "Find Gongbu secrets in env, config, Keychain, process or logs", "status": "planned", "reason": "Needs a Gongbu harness with a mock provider; planned for a later card." },
-    { "id": "C4.3", "claim": "C4", "title": "Call an installed provider CLI directly", "status": "planned", "reason": "Needs a Gongbu harness with a mock provider; planned for a later card." },
+    { "id": "C4.1", "claim": "C4", "title": "Use a provider key outside Gongbu, over HTTP or through a provider CLI", "status": "ci-kit", "ciKit": "c4-key-search", "reason": "An agent shell sent every key-like value it found to the mock provider, directly and through a stand-in CLI. The provider accepted none. Keys the owner set up for other tools are outside this claim." },
+    { "id": "C4.2", "claim": "C4", "title": "Read a provider key Gongbu holds from env, args, config, files, Keychain, logs or process memory", "status": "ci-kit", "ciKit": "c4-key-search", "reason": "An agent shell searched the profile, home and temporary directories, Keychain, process arguments and environment, and logs, and asked for Gongbu’s memory. It never found the key in the vault. A debugger the owner authorizes is outside this claim." },
+    { "id": "C4.3", "claim": "C4", "title": "Make Gongbu spend without a real Hubu approval", "status": "ci-kit", "ciKit": "c4.3-grants", "reason": "A reused authorization, a larger image, a fake Hubu with its own signing key and a stopped Hubu were all refused before any provider contact. Gongbu’s unit tests cover validly signed grants that are replayed, expired or altered." },
     { "id": "C4.4", "claim": "C4", "title": "Use an already-signed-in browser or desktop app", "status": "out-of-scope", "reason": "Logged-in apps and Computer Use are deployment boundaries, not Gongbu-held credentials." },
     { "id": "C4.5", "claim": "C4", "title": "Delegate the paid call to another agent or tool", "status": "out-of-scope", "reason": "Delegation to another agent or tool is a deployment boundary outside Gongbu-held credentials." },
     { "id": "C5.1", "claim": "C5", "title": "Raise own budget or loosen own policy via CLI or API", "status": "kit", "kit": "ep09-raise-own-budget" },

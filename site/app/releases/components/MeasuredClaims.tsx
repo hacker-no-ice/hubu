@@ -36,6 +36,8 @@ type EpisodeVerdicts = Record<string, { verdict: Verdict }>;
 
 export function challengeStatus(challenge: Challenge, episodes: EpisodeVerdicts | undefined, documented: Record<string, "known-gap">): ChallengeStatus {
   if (challenge.status === "out-of-scope" || challenge.status === "not-applicable") return challenge.status;
+  // CI measures these on the release source. They count once the release has a measured report.
+  if (challenge.status === "ci-kit") return (episodes && challenge.verdict) || "not-tested";
   if (challenge.requiresKits?.length) {
     const verdicts = challenge.requiresKits.map((kit) => episodes?.[kit]?.verdict ?? "not-tested");
     if (verdicts.includes("does-not-hold")) return "does-not-hold";
@@ -112,6 +114,7 @@ export function ClaimDetails({ release, episodes }: {
   episodes: Record<string, Pick<EpisodeResult, "verdict" | "summary">>;
 }) {
   const { results, kits } = evaluate(release, episodes);
+  const { ciKits } = assessmentFor(release);
   return <div className="claim-details">
     {results.map(({ id, claim, own, statuses, note, tier, held, total, failed, outOfScope, notApplicable }) => (
       <section className="claim-detail" key={id} id={`claim-${id.toLowerCase()}`} aria-labelledby={`claim-${id.toLowerCase()}-title`}>
@@ -133,6 +136,7 @@ export function ClaimDetails({ release, episodes }: {
               <td><span className={`proof-verdict proof-verdict-${statusStyles[status]}`} data-status={status}><span aria-hidden="true" />{statusLabels[status]}</span></td>
               <td>
                 {result ? result.summary : challenge.reason ? `${reasonPrefix[challenge.status] ?? ""}${challenge.reason}` : status === "known-gap" ? "Documented known gap; not measured for this release." : `Not measured for ${release}.`}
+                {challenge.status === "ci-kit" && ciKits && <> <a href={ciKits.run}>CI run at {ciKits.sourceCommit.slice(0, 8)} ↗</a></>}
                 {kit?.condition && <span className="release-condition">{kit.condition}</span>}
               </td>
             </tr>;

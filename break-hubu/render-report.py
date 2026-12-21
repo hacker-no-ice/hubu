@@ -101,6 +101,8 @@ def documented_gaps(root, release):
 def challenge_status(challenge, report, documented=None):
     if challenge['status'] in UNCOUNTED_LABELS:
         return challenge['status']
+    if challenge['status'] == 'ci-kit':
+        return challenge.get('verdict', 'not-tested')
     if challenge.get('requiresKits'):
         verdicts = [report['episodes'].get(kit, {}).get('verdict', 'not-tested') for kit in challenge['requiresKits']]
         for verdict in ('does-not-hold', 'not-tested'):
@@ -184,7 +186,8 @@ def claims_section(catalog, report, documented):
             label = 'Known gap (documented)'
         if status == 'not-tested' and challenge['status'] in ('planned', 'blocked'):
             label += f' ({challenge["status"]})'
-        kit = f'`{challenge["kit"]}`' if challenge.get('kit') else '—'
+        kit = (f'`{challenge["kit"]}`' if challenge.get('kit')
+               else f'`{challenge["ciKit"]}` (CI)' if challenge['status'] == 'ci-kit' else '—')
         lines.append(f'| {challenge["id"]} · {challenge["title"]} | {label} | {kit} |')
     return lines + ['']
 
@@ -211,7 +214,8 @@ def plain_card(report, catalog, documented=None):
     lines += [f'- **{catalog["kits"][episode]["title"]}:** {report["episodes"][episode]["caveat"]}' for episode in kits]
     gongbu = any(catalog['kits'][kit].get('runner') == 'gongbu' for kit in kits)
     scope = ('Gongbu and Temporal run against loopback provider packs. Live billing, MCP transport and '
-             'provider credential custody are outside this measurement.' if gongbu else
+             'provider credential custody are outside these experiments. Kits marked (CI) measure custody '
+             'on a fresh hosted Mac.' if gongbu else
              'Gongbu, Temporal, MCP transport, provider adapters and actual provider billing are outside these kits.')
     lines += ['', '## Known limits', '', 'Fixture costs and timings are synthetic. ' + scope, '',
               '## Reproduce', '', 'Follow the [proof-kit prerequisites](../README.md).', '',
