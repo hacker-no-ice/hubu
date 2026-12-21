@@ -33,10 +33,7 @@ EXCLUDED_BINARIES = (
     "hubu-bench",
     "gongbu-sandbox",
 )
-RELEASE_TARGETS = (
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-)
+RELEASE_TARGETS = ("aarch64-apple-darwin",)
 DEFERRED_LINUX_TARGETS = (
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
@@ -141,6 +138,8 @@ if matrix_targets != expected_matrix_targets:
 for target in DEFERRED_LINUX_TARGETS:
     if target in workflow:
         fail(f"deferred pre-launch Linux target remains in release workflow: {target}")
+if "x86_64-apple-darwin" in workflow or "macos-15-intel" in workflow:
+    fail("unsupported Intel macOS target remains in release workflow")
 for target in RELEASE_TARGETS:
     asset = f'hubu-${{version}}-{target}.tar.gz'
     if workflow.count(asset) != 1:
@@ -304,8 +303,8 @@ if unpinned:
     fail("actions must be pinned to full commit SHAs: " + "; ".join(unpinned))
 
 print(
-    "validated immutable release workflow: four production binaries, exactly two "
-    "temporary pre-launch macOS targets, exact-tag source installation for "
+    "validated immutable release workflow: four production binaries, only the "
+    "temporary pre-launch Apple silicon macOS target, exact-tag source installation for "
     "versioned releases, manually dispatched canaries, versioned candidates, "
     "source-version validation, synchronized release docs, shared build identity, "
     "bounded permissions, and pinned actions"

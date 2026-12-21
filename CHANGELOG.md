@@ -25,7 +25,7 @@ Future release template
 
 ## Unreleased
 
-## v0.3.2-rc.1 — 2026-12-18
+## v0.3.2-rc.1 — 2026-12-21
 
 ### Highlights
 
@@ -41,6 +41,12 @@ Future release template
 - Claude Code is covered next to Codex in setup, the upgrade guide and the
   setup skill. `hubu stack doctor` warns about a Claude Code Hubu entry that
   runs another command or has no per-agent credential.
+
+### Breaking or operational changes
+
+- Hubu supports Apple silicon Macs only. Releases no longer include an Intel
+  macOS archive, and the source installer stops on an Intel Mac. v0.3.1 is the
+  last release with Intel support.
 
 ### Upgrading from v0.3.1
 

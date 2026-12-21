@@ -190,6 +190,7 @@ run_installer() {
   env \
     PATH="${case_dir}/stubs:${root_dir}/scripts/test-fixtures:${PATH}" \
     HUBU_SOURCE_INSTALL_OS_OVERRIDE=Darwin \
+    HUBU_SOURCE_INSTALL_ARCH_OVERRIDE="${STUB_ARCH:-arm64}" \
     HUBU_SOURCE_INSTALL_CHECKOUT_ROOT="${case_dir}/checkout" \
     HUBU_SOURCE_INSTALL_TMPDIR="${case_dir}" \
     HUBU_SOURCE_INSTALL_REMOVE="${case_dir}/stubs/remove" \
@@ -316,6 +317,15 @@ assert_failure \
   "${prerequisite_case}/output" \
   run_installer "${prerequisite_case}" --expected-commit "${expected_commit}" --prefix "${prerequisite_case}/prefix"
 unset STUB_PROTOC_FAIL
+
+intel_case="$(make_case intel)"
+STUB_ARCH=x86_64
+assert_failure \
+  "Apple silicon is required; detected x86_64" \
+  "${intel_case}/output" \
+  run_installer "${intel_case}" --expected-commit "${expected_commit}" --prefix "${intel_case}/prefix"
+unset STUB_ARCH
+[[ ! -s "${intel_case}/log" ]] || fail_test "Intel Mac reached the build"
 
 toolchain_case="$(make_case toolchain)"
 STUB_TOOLCHAIN_FAIL=1

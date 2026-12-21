@@ -6,6 +6,8 @@ to executor contract v5. Only the first-party Gongbu executor is supported.
 If you use a custom executor or external service, stop here and review the
 topology before upgrading.
 
+v0.3.2 supports Apple silicon Macs only. Stay on v0.3.1 on an Intel Mac.
+
 Wait for a qualified release before moving a working profile.
 The [setup skill](../../skills/hubu-setup/SKILL.md)
 covers agent-assisted verification. Only the owner should enter keys, a

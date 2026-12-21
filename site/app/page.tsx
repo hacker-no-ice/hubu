@@ -10,7 +10,7 @@ import { homeMetadata } from "./lib/metadata";
 import "./home.css";
 
 const worksToday = [
-  ["macOS", "source install from a release tag"],
+  ["macOS on Apple silicon", "source install from a release tag"],
   ["Codex", "setup helper; other MCP clients by manual config"],
   ["Gemini and the FLUX suite", "live providers: FLUX.2 [pro], [max], [flex], [klein] and FLUX 3 Image, with edit"],
   ["Live and sandbox modes", "live with approved real providers; sandbox with a non-billable fixture and no provider credentials"],

@@ -9,8 +9,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64-apple-macosx11.0",
-        "x86_64" => "x86_64-apple-macosx10.15",
-        arch => panic!("unsupported macOS target {arch}"),
+        arch => panic!("Hubu supports Apple silicon Macs only, not {arch}"),
     };
     let compiler = Command::new("xcrun")
         .args(["--find", "swiftc"])

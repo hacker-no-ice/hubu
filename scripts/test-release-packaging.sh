@@ -14,7 +14,6 @@ production_binaries=(
 packaging_test_targets=(
   x86_64-unknown-linux-gnu
   aarch64-unknown-linux-gnu
-  x86_64-apple-darwin
   aarch64-apple-darwin
 )
 
@@ -159,4 +158,4 @@ if "${root_dir}/scripts/package-release-archive.sh" \
   exit 1
 fi
 
-echo "Release packaging format tests passed for four target strings; release matrix policy is validated separately"
+echo "Release packaging format tests passed for three target strings; release matrix policy is validated separately"
