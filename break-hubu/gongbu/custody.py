@@ -198,6 +198,18 @@ def verdicts(evidence, exchanges, canary_found):
     return result
 
 
+def print_service_logs(profile, private):
+    # The launcher reports only that a service exited. Its log says why, but is
+    # deleted with the temporary profile. Never print a log holding a secret.
+    for name in ('hubu-server.stderr.log', 'gongbu-server.log', 'temporal.log'):
+        for path in sorted(profile.rglob(name)):
+            data = path.read_bytes()
+            if any(secret in data for secret in private):
+                print(f'{name}: withheld, it contains private input', file=sys.stderr)
+            else:
+                print(f'{name}:\n{data[-4000:].decode("utf-8", "replace")}', file=sys.stderr)
+
+
 def run_stack(work, generation, env, vault, context, mock, kit, phases=()):
     profile = work / 'profile'
     launcher = ROOT / 'bin/hubu'
@@ -216,8 +228,12 @@ def run_stack(work, generation, env, vault, context, mock, kit, phases=()):
 
     thread = None
     try:
-        vault['enter']([str(launcher), 'stack', 'start', *args], env,
-                       [(b'vault passphrase: ', vault['PASSPHRASE'])], timeout=180)
+        try:
+            vault['enter']([str(launcher), 'stack', 'start', *args], env,
+                           [(b'vault passphrase: ', vault['PASSPHRASE'])], timeout=180)
+        except RuntimeError:
+            print_service_logs(profile, (vault['KEY'], vault['PASSPHRASE']))
+            raise
         running = components()
         require(len(running) == 2 and all(row['lifecycle'] == 'owned_running' for row in running),
                 'both managed services must be running')
