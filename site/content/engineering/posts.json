@@ -4,7 +4,7 @@
     "title": "Keeping provider keys away from agents that run as you",
     "description": "Why the macOS Keychain was not enough to keep provider API keys from a same-user AI agent, the Secure Enclave and passphrase vault Hubu chose instead, how an attacker kit tested it in CI, and what it still doesn't cover.",
     "publishedOn": "2026-12-16",
-    "releaseStatus": "Releasing with Hubu v0.3.2",
+    "releaseStatus": "Shipped in Hubu v0.3.2",
     "cover": {
       "src": "/blogs/provider-key-vault/01-cover.png",
       "width": 1672,

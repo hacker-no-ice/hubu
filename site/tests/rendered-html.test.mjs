@@ -59,9 +59,9 @@ test("release notes lead from the landing page to one concise stable release and
   const hero = home.match(/<section class="hero[^"]*">[\s\S]*?<\/section>/)?.[0];
   assert.ok(header);
   assert.ok(hero);
-  assert.match(header, /class="header-version" href="\/releases\/v0\.3\.1" aria-label="Read Hubu v0\.3\.1 release notes and system card"/);
-  assert.match(header, /v0\.3\.1 <span aria-hidden="true">↗<\/span>/);
-  assert.match(header, /<a class="nl nrow" href="\/releases\/v0\.3\.1"><span class="nmeta"><em class="ntag latest">v0\.3\.1<\/em><time dateTime="2026-12-04">Dec 4, 2026<\/time>/i);
+  assert.match(header, /class="header-version" href="\/releases\/v0\.3\.2" aria-label="Read Hubu v0\.3\.2 release notes and system card"/);
+  assert.match(header, /v0\.3\.2 <span aria-hidden="true">↗<\/span>/);
+  assert.match(header, /<a class="nl nrow" href="\/releases\/v0\.3\.2"><span class="nmeta"><em class="ntag latest">v0\.3\.2<\/em><time dateTime="2026-12-21">Dec 21, 2026<\/time>/i);
   assert.doesNotMatch(header, /v0\.3\.0-rc\.1/);
   assert.doesNotMatch(header, /\/ docs/);
   assert.doesNotMatch(hero, /v0\.2\.[45]|v0\.3\.0|hero-version/);
@@ -780,7 +780,7 @@ test("publishes the provider key vault article with its release status and table
   assert.match(html, /<h1[^>]*>Keeping provider keys away from agents that run as you<\/h1>/);
   assert.equal(html.match(/<h1\b/g)?.length, 1);
   assert.match(html, /<time dateTime="2026-12-16">December 16, 2026<\/time>/i);
-  assert.match(html, /Releasing with Hubu v0.3.2/);
+  assert.match(html, /Shipped in Hubu v0.3.2/);
   assert.match(html, /<link rel="canonical" href="https:\/\/hubustack.dev\/blogs\/provider-key-vault"/);
   assert.match(html, /<a href="\/docs\/threat-model">threat model<\/a>/);
   assert.match(html, /<a href="\/docs\/operations\/upgrading-to-v0.3.2">upgrade guide<\/a>/);
