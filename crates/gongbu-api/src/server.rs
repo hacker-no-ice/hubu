@@ -42,7 +42,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, Url};
+use temporalio_client::{
+    errors::ClientConnectError, tonic::Code, Client, ClientOptions, Connection, ConnectionOptions,
+    Url,
+};
 use temporalio_sdk::Runtime;
 use thiserror::Error;
 
@@ -690,15 +693,20 @@ pub async fn serve_config(mut config: ServerConfig) -> Result<(), BoxError> {
 
     let mut temporal_child = start_managed_temporal(&config.temporal)?;
     let temporal_address = config.temporal.address();
+    let temporal_deadline = tokio::time::Instant::now()
+        + Duration::from_millis(config.execution.temporal_startup_timeout_ms);
     wait_for_temporal_port(
         &temporal_address,
         temporal_child.as_mut(),
-        Duration::from_millis(config.execution.temporal_startup_timeout_ms),
+        temporal_deadline,
     )
     .await?;
+    let temporal_url = Url::from_str(&temporal_address)?;
     let connection =
-        Connection::connect(ConnectionOptions::new(Url::from_str(&temporal_address)?).build())
-            .await?;
+        connect_when_temporal_serves(temporal_child.as_mut(), temporal_deadline, || {
+            Connection::connect(ConnectionOptions::new(temporal_url.clone()).build())
+        })
+        .await?;
     let (namespace, task_queue) = config.temporal.identity();
     let temporal_client =
         Client::new(connection, ClientOptions::new(namespace.to_owned()).build())?;
@@ -1149,7 +1157,7 @@ fn start_managed_temporal(
 async fn wait_for_temporal_port(
     address: &str,
     mut child: Option<&mut ManagedTemporalChild>,
-    timeout: Duration,
+    deadline: tokio::time::Instant,
 ) -> Result<(), BoxError> {
     let url = reqwest::Url::parse(address)?;
     let host = url
@@ -1158,21 +1166,56 @@ async fn wait_for_temporal_port(
     let port = url
         .port_or_known_default()
         .ok_or_else(|| io::Error::other("Temporal address has no port"))?;
-    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         if tokio::net::TcpStream::connect((host, port)).await.is_ok() {
             return Ok(());
         }
-        if let Some(child) = child.as_mut() {
-            if let Some(status) = child.try_wait()? {
-                return Err(io::Error::other(format!(
-                    "managed Temporal exited before readiness with {status}"
-                ))
-                .into());
-            }
-        }
+        refuse_exited_temporal(child.as_deref_mut())?;
         if tokio::time::Instant::now() >= deadline {
             return Err(io::Error::other("Temporal readiness timed out").into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn refuse_exited_temporal(child: Option<&mut ManagedTemporalChild>) -> Result<(), BoxError> {
+    if let Some(child) = child {
+        if let Some(status) = child.try_wait()? {
+            return Err(io::Error::other(format!(
+                "managed Temporal exited before readiness with {status}"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Temporal opens its port before its frontend serves requests, and answers
+/// `Unavailable: Frontend is not healthy yet` in between. Retry only such
+/// transient answers, within the same startup deadline as the port wait.
+async fn connect_when_temporal_serves<T, F>(
+    mut child: Option<&mut ManagedTemporalChild>,
+    deadline: tokio::time::Instant,
+    mut connect: impl FnMut() -> F,
+) -> Result<T, BoxError>
+where
+    F: std::future::Future<Output = Result<T, ClientConnectError>>,
+{
+    loop {
+        let error = match connect().await {
+            Ok(connected) => return Ok(connected),
+            Err(error) => error,
+        };
+        refuse_exited_temporal(child.as_deref_mut())?;
+        let transient = match &error {
+            ClientConnectError::TonicTransportError(_) => true,
+            ClientConnectError::SystemInfoCallError(status) => {
+                matches!(status.code(), Code::Unavailable | Code::Unknown)
+            }
+            _ => false,
+        };
+        if !transient || tokio::time::Instant::now() >= deadline {
+            return Err(error.into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -2041,5 +2084,51 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("previous Gongbu version"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn temporal_connect_retries_only_transient_startup_answers() {
+        use temporalio_client::tonic::Status;
+        let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+
+        let mut answers = vec![
+            Ok("connected"),
+            Err(Status::unknown("transport error")),
+            Err(Status::unavailable("Frontend is not healthy yet")),
+        ];
+        let connected = connect_when_temporal_serves(None, deadline(), || {
+            let answer = answers.pop().expect("no attempt after success");
+            async move { answer.map_err(ClientConnectError::SystemInfoCallError) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(connected, "connected");
+
+        let mut attempts = 0;
+        let refused = connect_when_temporal_serves::<(), _>(None, deadline(), || {
+            attempts += 1;
+            async {
+                Err(ClientConnectError::SystemInfoCallError(
+                    Status::permission_denied("no"),
+                ))
+            }
+        })
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(attempts, 1, "a permanent refusal is not retried");
+
+        let mut attempts = 0;
+        let expired =
+            connect_when_temporal_serves::<(), _>(None, tokio::time::Instant::now(), || {
+                attempts += 1;
+                async {
+                    Err(ClientConnectError::SystemInfoCallError(
+                        Status::unavailable("Frontend is not healthy yet"),
+                    ))
+                }
+            })
+            .await;
+        assert!(expired.is_err());
+        assert_eq!(attempts, 1, "the startup deadline bounds the retries");
     }
 }

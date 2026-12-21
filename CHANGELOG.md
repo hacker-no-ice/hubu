@@ -25,6 +25,12 @@ Future release template
 
 ## Unreleased
 
+### Important fixes
+
+- `hubu stack start` no longer fails now and then with "Gongbu exited before
+  readiness". Temporal opens its port shortly before it serves requests, and
+  Gongbu now retries within the existing startup timeout instead of exiting.
+
 ## v0.3.2-rc.1 — 2026-12-21
 
 ### Highlights
