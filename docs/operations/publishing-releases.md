@@ -69,7 +69,7 @@ gh workflow run release.yml \
 ```
 
 Stable publication reruns formatting, Clippy, locked workspace tests,
-integration and packaging checks, the exact-tag source installer on Intel and
+integration and packaging checks, the exact-tag source installer on
 Apple silicon, archive verification, and native published-asset smoke tests.
 Ordinary release validation never supplies provider credentials or enables
 provider spend.

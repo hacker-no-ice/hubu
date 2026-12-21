@@ -275,6 +275,11 @@ fn platform_target() -> Result<String, SandboxError> {
             )))
         }
     };
+    if (arch, os) == ("x86_64", "apple-darwin") {
+        return Err(SandboxError::Invalid(
+            "Hubu releases support Apple silicon Macs only".into(),
+        ));
+    }
     Ok(format!("{arch}-{os}"))
 }
 

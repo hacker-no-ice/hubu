@@ -71,8 +71,8 @@ catalog, `mcp-tool-consolidation.md`, are included at the same relative paths. T
 documentation but is intentionally excluded from the managed-stack archive.
 
 The GitHub Release publishes a top-level `SHA256SUMS` for its target archives.
-The current pre-launch platform matrix is macOS Intel and Apple silicon. Linux
-targets must be restored and verified before Linux is advertised as supported.
+The current pre-launch platform matrix is macOS on Apple silicon. Intel Macs are
+not supported from v0.3.2. Linux targets must be restored and verified before Linux is advertised as supported.
 
 The downloadable macOS archives are not Developer ID-signed or Apple-notarized.
 They remain useful as immutable release and automation evidence, but they are
@@ -85,6 +85,7 @@ differently signed bytes.
 The installer checks prerequisites but does not install or update them. Before
 cloning Hubu, provide:
 
+- a Mac with Apple silicon;
 - Git and the standard macOS `install` utility;
 - Xcode Command Line Tools, visible to `xcode-select -p`;
 - `rustup`, with Cargo able to use the exact toolchain pinned by the checkout's

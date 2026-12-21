@@ -91,6 +91,9 @@ require_command "${uname_command}" "uname"
 host_os="${HUBU_SOURCE_INSTALL_OS_OVERRIDE:-$("${uname_command}" -s)}"
 [[ "${host_os}" == "Darwin" ]] || \
   fail "macOS is required; detected ${host_os:-an unknown operating system}"
+host_arch="${HUBU_SOURCE_INSTALL_ARCH_OVERRIDE:-$("${uname_command}" -m)}"
+[[ "${host_arch}" == "arm64" ]] || \
+  fail "Apple silicon is required; detected ${host_arch:-an unknown architecture}"
 
 require_command "${git_command}" "Git"
 require_command "${xcode_select_command}" "Xcode Command Line Tools (xcode-select)"

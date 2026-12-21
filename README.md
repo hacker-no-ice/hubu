@@ -61,7 +61,7 @@ processes with separate storage, credentials, and failure domains.
 
 | Area | Status |
 | --- | --- |
-| Platform | macOS, built from an exact release tag |
+| Platform | macOS on Apple silicon, built from an exact release tag |
 | Agent clients | Codex via `hubu init codex`; other MCP clients via [manual configuration](docs/unified-mcp.md#setup) |
 | Live providers | Gemini Developer API and FLUX.2 Pro ([live provider operations](docs/operations/live-providers.md)) |
 | Stack modes | `sandbox` (non-billable fixture) and `live` (approved real providers); both start Gongbu by default |
@@ -69,7 +69,7 @@ processes with separate storage, credentials, and failure domains.
 
 ## Requirements
 
-- macOS with Git and Xcode Command Line Tools
+- macOS on Apple silicon, with Git and Xcode Command Line Tools
 - [`rustup`](https://rustup.rs/) (the checkout pins the exact toolchain)
 - `protoc`, for example `brew install protobuf`
 - The Temporal CLI: `hubu stack init --install-temporal` installs it with

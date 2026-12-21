@@ -72,9 +72,8 @@ Check the Mac architecture:
 uname -m
 ```
 
-Choose the standard `tunnel-client-<version>-darwin-arm64.zip` for Apple Silicon
-(`arm64`) or `darwin-amd64.zip` for Intel (`x86_64`). The tested Apple Silicon
-archive was `tunnel-client-v0.0.14-darwin-arm64.zip`. Check its SHA-256 against
+Hubu requires Apple silicon, so this must print `arm64`. Choose the standard
+`tunnel-client-<version>-darwin-arm64.zip`. The tested archive was `tunnel-client-v0.0.14-darwin-arm64.zip`. Check its SHA-256 against
 the release checksum manifest:
 
 ```sh

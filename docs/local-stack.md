@@ -12,8 +12,8 @@ identities and history. Live providers require the owner at every start.
 
 ## Before you start
 
-- **macOS only for now.** The supported install path builds from source on a
-  Mac.
+- **Apple silicon Macs only for now.** The supported install path builds from
+  source on the Mac. Intel Macs are not supported.
 - **Prerequisites:** Git, Xcode Command Line Tools (`xcode-select -p` must
   succeed), `rustup` (the checkout's `rust-toolchain.toml` pins the exact Rust
   toolchain), and the Protocol Buffers compiler `protoc` (for example

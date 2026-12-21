@@ -74,13 +74,12 @@ jobs:
             release_json="$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets,isDraft,isPrerelease,targetCommitish 2>/dev/null)" || return 1
             jq -e \
               --arg source_commit "${source_commit}" \
-              --arg macos_x86 "hubu-${version}-x86_64-apple-darwin.tar.gz" \
               --arg macos_arm "hubu-${version}-aarch64-apple-darwin.tar.gz" \
               '.isDraft == false and
                .isPrerelease == true and
                .targetCommitish == $source_commit and
                ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] | sort) ==
-               (["SHA256SUMS", $macos_x86, $macos_arm] | sort)' \
+               (["SHA256SUMS", $macos_arm] | sort)' \
               <<<"${release_json}" >/dev/null
           }
 
@@ -221,10 +220,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # HUB-110 temporary zero-user pre-launch exception: macOS only.
+        # HUB-110 temporary zero-user pre-launch exception: Apple silicon macOS only.
         include:
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
@@ -371,11 +368,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # HUB-110 temporary zero-user pre-launch exception: macOS only.
+        # HUB-110 temporary zero-user pre-launch exception: Apple silicon macOS only.
         include:
-          - os: macos-x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
           - os: macos-arm64
             runner: macos-15
             target: aarch64-apple-darwin
