@@ -190,6 +190,23 @@ test("v0.3.1 release notes link the credential migration and distinguish live ev
   assert.ok(html.includes('href="https://github.com/hacker-no-ice/hubu/commit/df34c0c8a6f5b37cdf5b1753210538b20b3d0f80"'));
 });
 
+test("v0.3.2 release notes link the upgrade guide, live checks and Apple silicon scope", async () => {
+  const response = await render("/releases/v0.3.2");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes('href="/docs/operations/upgrading-to-v0.3.2"'));
+  assert.ok(html.includes('id="live-verification-title"'));
+  assert.match(html, /Hubu settled \$0\.03/);
+  assert.match(html, /Apple silicon Macs only/);
+});
+
+test("published cards keep the C4 wording from before v0.3.2", async () => {
+  const html = await (await render("/releases/v0.3.1/report")).text();
+  assert.match(html, /Gongbu credentials stay out of reach/);
+  assert.match(html, /Call an installed provider CLI directly/);
+  assert.doesNotMatch(html, /release-challenge-id">C1\.7</);
+});
+
 test("v0.3.0 release notes explain owner confirmation and link the upgrade guide", async () => {
   const response = await render("/releases/v0.3.0");
   assert.equal(response.status, 200);
@@ -240,7 +257,7 @@ test("release system cards match their measured or unmeasured report", async () 
     const assessment = assessments[release];
     const overrides = assessments[assessment?.catalogFrom ?? release]?.catalog;
     const claimIds = catalog.claims.map(({ id }) => id).filter((id) => !overrides?.excludeClaims?.includes(id));
-    const challenges = catalog.challenges.filter(({ id, claim }) => claimIds.includes(claim) && !(assessment?.sharedCredential && id === "C5.6") && !overrides?.excludeChallenges?.includes(id))
+    const challenges = catalog.challenges.filter(({ id, claim }) => claimIds.includes(claim) && !(assessment?.sharedCredential && id === "C5.6") && !(assessment?.legacyCustody && id === "C1.7") && !overrides?.excludeChallenges?.includes(id))
       .map((challenge) => ({ ...challenge, ...overrides?.challenges?.[challenge.id] }));
     const page = await readFile(new URL(`${release}/page.tsx`, releasesDir), "utf8");
     if (!page.includes("MeasuredClaims")) continue;

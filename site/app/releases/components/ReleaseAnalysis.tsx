@@ -65,7 +65,7 @@ export function ReleaseAnalysis({ report }: { report: ReleaseReport }) {
           {report.release === "v0.3.0" && <p className="proof-index-note"><a className="proof-text-link" href="/releases/v0.3.0#live-verification-title">Read the live macOS approval checks ↗</a></p>}
           {documentary && <p className="proof-index-note"><a className="proof-text-link" href="#identity">Agent identity and bearer authority (C3, C5) ↘</a> remain documented limitations in this release.</p>}
         </section>
-        <aside className="proof-scope"><div><span className="proof-kicker">What runs</span><p>Real released Hubu CLI + HTTP server.<br />{gongbu ? "Fresh SQLite. EP01–05 run Gongbu, Temporal and a loopback provider." : "Fresh SQLite. Synthetic external executor."}</p></div><div><span className="proof-kicker">Outside this card</span><p>{gongbu ? "Live providers, provider credential custody and MCP transport." : "Gongbu, Temporal, MCP transport, provider adapters, and actual provider billing."}</p></div></aside>
+        <aside className="proof-scope"><div><span className="proof-kicker">What runs</span><p>Real released Hubu CLI + HTTP server.<br />{gongbu ? "Fresh SQLite. EP01–05 run Gongbu, Temporal and a loopback provider." : "Fresh SQLite. Synthetic external executor."}</p></div><div><span className="proof-kicker">Outside this card</span><p>{gongbu ? "Live providers and MCP transport. CI measures provider key custody (C1.7, C4) on a fresh hosted Mac." : "Gongbu, Temporal, MCP transport, provider adapters, and actual provider billing."}</p></div></aside>
         {measured.map(([id, kit]) => {
           const challenge = challenges.find((item) => item.kit === id);
           const title = claims.find((claim) => claim.id === challenge?.claim)?.title;

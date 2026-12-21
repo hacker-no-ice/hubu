@@ -173,6 +173,19 @@ another name, such as a hand-written `hubu`, is not replaced: remove it with
 `claude mcp remove NAME --scope SCOPE` once the new one works.
 Codex entries are checked by `codex_config_stale`.
 
+A role you add for the first time needs your confirmation, a budget and a
+policy before it can spend. With neither its own policy nor your default one,
+every request is refused.
+Owner commands read the Codex credential by default. If you use only Claude
+Code, name the role's credential instead:
+
+```sh
+export HUBU_AGENT_CREDENTIAL_FILE="$HOME/.claude/hubu/USER_ID/hubu-ROLE/agent.token"
+"$launcher" agent confirm --pending
+"$launcher" budget create --agent-id AGENT_ID --amount 1
+"$launcher" policy apply --path POLICY.yaml --agent-id AGENT_ID
+```
+
 If startup fails, stop the pair and review the [live stack instructions](live-providers.md#install-a-protected-live-stack).
 Check the generation, launcher path and vault references. Keep the vault
 intact. Do not restore an old executor token or copy keys into configuration.

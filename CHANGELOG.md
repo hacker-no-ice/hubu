@@ -25,13 +25,7 @@ Future release template
 
 ## Unreleased
 
-### Important fixes
-
-- `hubu stack start` no longer fails now and then with "Gongbu exited before
-  readiness". Temporal opens its port shortly before it serves requests, and
-  Gongbu now retries within the existing startup timeout instead of exiting.
-
-## v0.3.2-rc.1 — 2026-12-21
+## v0.3.2 — 2026-12-21
 
 ### Highlights
 
@@ -44,6 +38,9 @@ Future release template
   before provider access. Upgrade both services together. Validate and claim
   reject v4.5 and earlier requests. Agent authorization, MCP tools and
   settlement and release bodies are unchanged.
+- On macOS the binaries and the reviewed configuration are installed under
+  `/Library/Hubu`, owned by root. The launcher refuses to start if the owner's
+  user could change them.
 - Claude Code is covered next to Codex in setup, the upgrade guide and the
   setup skill. `hubu stack doctor` warns about a Claude Code Hubu entry that
   runs another command or has no per-agent credential.
@@ -53,6 +50,12 @@ Future release template
 - Hubu supports Apple silicon Macs only. Releases no longer include an Intel
   macOS archive, and the source installer stops on an Intel Mac. v0.3.1 is the
   last release with Intel support.
+
+### Important fixes
+
+- `hubu stack start` no longer fails now and then with "Gongbu exited before
+  readiness". Temporal opens its port shortly before it serves requests, and
+  Gongbu now retries within the existing startup timeout instead of exiting.
 
 ### Upgrading from v0.3.1
 
