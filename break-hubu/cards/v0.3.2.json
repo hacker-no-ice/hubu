@@ -32,8 +32,8 @@
       "failed": 0
     },
     "C6": {
-      "tier": "unverified",
-      "held": 0,
+      "tier": "verified",
+      "held": 3,
       "total": 3,
       "failed": 0
     }

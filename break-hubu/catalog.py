@@ -15,8 +15,8 @@ def load_catalog(root, release=None):
                                               for key in ('claims', 'challenges', 'kits')}}
     shared = (json.loads((directory / 'shared-credential-c3.json').read_text())
               if assessment.get('sharedCredential') else {})
-    # Releases before v0.3.2 keep the C4 wording they were published with.
-    legacy = (json.loads((directory / 'legacy-custody-c4.json').read_text())
+    # Releases before v0.3.2 keep the C4 and C6 wording they were published with.
+    legacy = (json.loads((directory / 'legacy-custody.json').read_text())
               if assessment.get('legacyCustody') else {})
     ci_verdicts = assessment.get('ciKits', {}).get('verdicts', {})
     excluded_claims = set(overrides.get('excludeClaims', []))

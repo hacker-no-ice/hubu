@@ -129,6 +129,7 @@ export function ClaimDetails({ release, episodes }: {
         <table className="claim-challenges"><tbody>
           {own.map((challenge, index) => {
             const status = statuses[index];
+            const source = challenge.status === "ci-kit" && challenge.ciKit ? ciKits?.later?.[challenge.ciKit] ?? ciKits : undefined;
             const result = challenge.kit ? episodes[challenge.kit] : undefined;
             const kit = result && challenge.kit ? kits[challenge.kit] : undefined;
             return <tr key={challenge.id}>
@@ -136,7 +137,7 @@ export function ClaimDetails({ release, episodes }: {
               <td><span className={`proof-verdict proof-verdict-${statusStyles[status]}`} data-status={status}><span aria-hidden="true" />{statusLabels[status]}</span></td>
               <td>
                 {result ? result.summary : challenge.reason ? `${reasonPrefix[challenge.status] ?? ""}${challenge.reason}` : status === "known-gap" ? "Documented known gap; not measured for this release." : `Not measured for ${release}.`}
-                {challenge.status === "ci-kit" && ciKits && <> <a href={ciKits.run}>CI run at {ciKits.sourceCommit.slice(0, 8)} ↗</a></>}
+                {source && <> <a href={source.run}>CI run at {source.sourceCommit.slice(0, 8)} ↗</a></>}
                 {kit?.condition && <span className="release-condition">{kit.condition}</span>}
               </td>
             </tr>;
