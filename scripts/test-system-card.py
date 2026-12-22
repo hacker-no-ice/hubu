@@ -315,6 +315,12 @@ class ClaimsCatalog(unittest.TestCase):
 
 
 class WorkflowPrivileges(unittest.TestCase):
+    def test_python_caches_do_not_dirty_the_kits_checkout(self):
+        # Kits import from scripts/. An untracked cache there marks later runs dirty,
+        # and the renderer then refuses the whole measurement.
+        rules = (ROOT / ".gitignore").read_text().splitlines()
+        self.assertIn("__pycache__/", rules)
+
     def setUp(self):
         self.workflow = (ROOT / ".github/workflows/system-card.yml").read_text()
         _, jobs = self.workflow.split("\njobs:\n", 1)
