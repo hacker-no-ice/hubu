@@ -131,4 +131,4 @@ sources took 24.6 s to build Hubu and another 57.3 s to build Gongbu. The five
 successful cases took 103 s in total using the warm build cache, including two
 30-second claim expirations. These measurements cover the new path only.
 
-<!-- v0.3.2-system-card-timing --> Published-tag macOS timing is pending. The full System card run records its kit duration, Gongbu build time and five-case run time here in the card PR.
+<!-- v0.3.2-system-card-timing --> All kits took 570 s on macos-15. Gongbu builds took 260.5 s and the five Gongbu cases took 89.7 s. [System card run](https://github.com/hacker-no-ice/hubu/actions/runs/50937289546)
