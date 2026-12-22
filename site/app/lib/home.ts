@@ -7,16 +7,13 @@ export type NavColumn = { heading: string; links: NavLink[]; layout?: "list" | "
 export type NavFeature = { kicker: string; title: string; description: string; href: string; cta: string; code?: string };
 export type NavPanel = { id: string; label: string; columns: NavColumn[]; feature: NavFeature };
 
-const changelog = "https://github.com/hacker-no-ice/hubu/blob/main/CHANGELOG.md";
-
-// The five most recent releases, newest first. Releases older than the site's
-// release pages link to their CHANGELOG section. Update when a release ships.
+// The five most recent releases, newest first. Update when a release ships.
 export const recentReleases: NavLink[] = [
-  { title: "Per-agent credentials, scoped reads, and session spend history", href: "/releases/v0.3.1", meta: { label: "v0.3.1", tone: "latest", date: "2026-12-04", dateLabel: "Dec 4, 2026" } },
+  { title: "Provider keys in a Touch ID vault, signed spending grants, and a protected install", href: "/releases/v0.3.2", meta: { label: "v0.3.2", tone: "latest", date: "2026-12-21", dateLabel: "Dec 21, 2026" } },
+  { title: "Per-agent credentials, scoped reads, and session spend history", href: "/releases/v0.3.1", meta: { label: "v0.3.1", date: "2026-12-04", dateLabel: "Dec 4, 2026" } },
   { title: "Owner confirmation on your Mac; separate agent and owner credentials", href: "/releases/v0.3.0", meta: { label: "v0.3.0", date: "2026-11-25", dateLabel: "Nov 25, 2026" } },
   { title: "Every provider runs from a verified provider pack", href: "/releases/v0.2.5", meta: { label: "v0.2.5", date: "2026-11-06", dateLabel: "Nov 6, 2026" } },
   { title: "Append-only governance evidence for policy and approvals", href: "/releases/v0.2.4", meta: { label: "v0.2.4", date: "2026-10-19", dateLabel: "Oct 19, 2026" } },
-  { title: "hubu watch: a live terminal view of agent budgets", href: `${changelog}#v023--2026-10-13`, meta: { label: "v0.2.3", date: "2026-10-13", dateLabel: "Oct 13, 2026" } },
 ];
 
 const shortDate = (date: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${date}T00:00:00.000Z`));
