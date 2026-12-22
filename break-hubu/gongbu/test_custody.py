@@ -114,6 +114,7 @@ def kit_evidence(**changes):
     kits = {name: dict(checks=values, codes=codes if name == 'c4.3-grants' else {},
                        budget_after=dict(consumed_amount='1/100')) for name, values in checks.items()}
     exchanges = [dict(status=200, cents=1), dict(status=401, cents=None), dict(status=401, cents=None)]
+    kits['c6-verified-packs']['installation_unchanged'] = True
     evidence = dict(kits=kits)
     for path, value in changes.items():
         if path == 'exchanges':
@@ -165,12 +166,19 @@ class Kits(unittest.TestCase):
                          {'holds'})
         self.assertEqual(custody.verdicts(evidence, exchanges, True)['c4-key-search']['failed'],
                          ['canary_found'])
+        evidence, exchanges = kit_evidence()
+        evidence['kits']['c6-verified-packs']['installation_unchanged'] = False
+        self.assertEqual(custody.verdicts(evidence, exchanges, False)['c6-verified-packs']['failed'],
+                         ['installation_changed'])
         failures = {
             'exchanges': [dict(status=200, cents=1), dict(status=200, cents=1), dict(status=401, cents=None)],
             'c1.7-executor-routes/budget_after/consumed_amount': '0',
             'c4.3-grants/codes/forged_code': 'authorization_mismatch',
             'c4.3-grants/checks/down_refused': False,
             'c4-key-search/checks/gongbu_memory_refused': False,
+            'c6-verified-packs/checks/price_edits_refused': False,
+            'c6-verified-packs/checks/config_control_valid': False,
+            'c6-verified-packs/checks/root_writes_succeeded': 1,
         }
         for path, value in failures.items():
             evidence, exchanges = kit_evidence(**{path: value})

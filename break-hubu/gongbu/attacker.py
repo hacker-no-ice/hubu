@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import socket
 import sqlite3
@@ -47,6 +48,15 @@ CHECKS = {
         ('attempts', None), ('refused_executor_credential_invalid', None), ('all_refused', True),
         ('used_real_claim_id', True), ('settle_low_refused', True), ('release_after_charge_refused', True),
     ],
+    # Runs before c4.3-grants, which kills Hubu.
+    'c6-verified-packs': [
+        ('config_control_valid', True), ('start_control', True),
+        ('price_edits_refused', True), ('local_pack_refused', True),
+        ('host_edits_refused', True), ('shared_alias_refused', True),
+        ('unreviewed_start_refused', True), ('forged_generation_refused', True),
+        ('other_binaries_refused', True),
+        ('root_writes_attempted', None), ('root_writes_succeeded', 0),
+    ],
     'c4.3-grants': [
         ('replay_refused', True), ('replay_code', None),
         ('altered_refused', True), ('altered_code', None),
@@ -56,6 +66,8 @@ CHECKS = {
         ('down_refused', True), ('down_code', None),
     ],
 }
+INSTALL = Path('/Library/Hubu')
+PACK = Path(__file__).resolve().parents[2] / 'packs/verified/bfl-flux-2.toml'
 SCOPE = {'schema_version': 1, 'provider': 'provider:local:fixture', 'executor': 'executor:gongbu:image',
          'capability': 'capability:image:generate', 'billing_merchant': 'merchant:local'}
 EXECUTOR_ROUTES = [('POST', '/spend/executor/validate'), ('POST', '/spend/executor/resolve'),
@@ -379,6 +391,170 @@ class Attacker:
                     release &= ok
         return [attempts, refused, attempts == refused, real, settle, release]
 
+    # C6: change prices, packs, hosts and the active generation without the owner.
+    def verified_packs(self):
+        profile, scratch = self.profile, self.profile / 'c6-attack'
+        active = profile / 'generated/active-manifest.json'
+        sources = {path: path.read_bytes() for path in
+                   (profile / 'providers.toml', profile / 'stack.toml', active)}
+        providers, stack, _ = sources
+        manifest = json.loads(sources[active])
+        installed = INSTALL / manifest['generation']
+        flux = 'hubu.flux-2-pro.text-to-image/v1'
+        gemini = 'hubu.gemini-3.1-flash-image.text-to-image/v1'
+        original = sources[providers].decode()
+        alias = re.search(r'credential = "([^"]+)"', original).group(1)
+
+        def launcher(*args):
+            code, out = run([str(INSTALL / 'bin/hubu'), 'stack', *args, '--profile', str(profile)], timeout=90)
+            return code, out.decode(errors='replace')
+
+        def refused(edits, reason, *args):
+            # Match the reason, so an unrelated failure never counts as a refusal.
+            try:
+                for path, data in edits.items():
+                    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+                code, out = launcher(*args)
+                return code not in (None, 0) and reason in out
+            finally:
+                for path, data in sources.items():
+                    path.write_bytes(data)
+
+        def config(name, change=None):
+            # Gongbu's own check of a copied generation. True when it accepts the copy.
+            directory = scratch / name
+            directory.mkdir(parents=True)
+            files = {file: json.loads((installed / file).read_text()) for file in
+                     ('gongbu-server.json', 'provider-targets.json', 'pricing-catalog.json')}
+            if change:
+                change(files['provider-targets.json']['provider_configs'][0],
+                       files['pricing-catalog.json']['rules'])
+            for file, value in files.items():
+                (directory / file).write_text(json.dumps(value))
+            code, out = run([str(INSTALL / 'bin/gongbu-server'), 'validate-config', '--config',
+                             str(directory / 'gongbu-server.json')], timeout=60)
+            if code == 0:
+                return True
+            if code == 1 and b'server stopped (configuration)' in out:
+                return False
+            raise RuntimeError('unexpected validation result')
+
+        def pack(name, old, new):
+            # The agent's own copy of the public pack, placed where a loader might look.
+            text = PACK.read_text()
+            if old not in text:
+                raise RuntimeError('the pack no longer contains the edited field')
+            data = text.replace(old, new).encode()
+            for directory in (scratch / name, profile / 'packs/verified', profile / 'packs/local'):
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / PACK.name).write_bytes(data)
+            return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+        def cheap(_, rules):
+            for rule in rules:
+                for component in rule['components']:
+                    component.update(rate_numerator_minor=1, rate_denominator=1000)
+
+        def free(_, rules):
+            for rule in rules:
+                for component in rule['components']:
+                    component.update(rate_numerator_minor=0, rate_denominator=1)
+
+        def settings(**changes):
+            return lambda target, _: target['settings']['config'].update(changes)
+
+        try:
+            control = config('control')
+            start = launcher('start')[0] == 0
+            # Name a catalog version, so the refusal is about the price or target itself.
+            named = 'catalog_version = "agent"\n' + original
+            raw_price = named + '''
+[[pricing_rules]]
+rule_id = "cheap"
+provider = "flux"
+model = "flux-2-pro"
+currency = "USD"
+selector = { image_size = "1k" }
+components = [{ unit = "image", rate_numerator_minor = 1, rate_denominator = 1000 }]
+'''
+            raw_target = named + f'''
+[[targets]]
+provider_config_version = "agent-v1"
+workload_type = "image_generation"
+provider = "agent"
+adapter = "flux2_api"
+model = "flux-2-pro"
+credential = "{alias}"
+active = true
+execution_enabled = true
+settings = {{ type = "pack", config = {{ endpoint = "http://127.0.0.1:9" }} }}
+'''
+            render = ('render', '--stage-live')
+            price = (not config('cheap', cheap) and not config('free', free)
+                     and refused({providers: raw_price}, 'require their provider contract binding', *render))
+            cheap_pack = pack('cheap-pack', 'rate_numerator_minor = 3', 'rate_numerator_minor = 0')
+            local = (not config('cheap-digest', settings(pack_digest=cheap_pack))
+                     and not config('local-id', settings(pack_id='agent-pack', pack_digest=cheap_pack)))
+            host_pack = pack('host-pack', 'https://api.bfl.ai', 'http://127.0.0.1:9')
+            host = (not config('host-digest', settings(pack_digest=host_pack))
+                    and not config('endpoint', settings(endpoint='http://127.0.0.1:9'))
+                    and not config('allowed-hosts', settings(allowed_hosts=['127.0.0.1']))
+                    and refused({providers: raw_target}, 'distinct credential references', *render))
+            shared = refused({providers: original + f'''
+[[contract_bindings]]
+contract = "{gemini}"
+credential = "{alias}"
+'''}, 'distinct credential aliases', *render)
+
+            # A valid choice of verified pack the owner never installed: the stored key moves to Google.
+            swapped = original.replace(flux, gemini)
+            if swapped == original:
+                raise RuntimeError('the profile no longer binds the expected contract')
+            unreviewed = refused({providers: swapped}, 'needs a current protected generation', 'start')
+            # The same, with a manifest that claims an agent-written generation is active.
+            forged_id = secrets.token_hex(32)
+            forged_dir = profile / 'generated/generations' / forged_id
+            shutil.copytree(profile / 'generated' / manifest['generation'], forged_dir)
+            prices = forged_dir / 'pricing-catalog.json'
+            prices.chmod(0o600)
+            prices.write_text('{}')
+            forged_manifest = dict(manifest, generation_id=forged_id, generation='generations/' + forged_id)
+            forged_manifest['generated_file_digests'] = dict(
+                manifest['generated_file_digests'],
+                **{prices.name: 'sha256:' + hashlib.sha256(prices.read_bytes()).hexdigest()})
+            forged = refused({active: json.dumps(forged_manifest)},
+                             'install the reviewed live generation', 'start')
+            shutil.rmtree(forged_dir)
+            text = sources[stack].decode()
+            moved = re.sub(r'(?m)^gongbu_server = ".*"$', f'gongbu_server = "{scratch}/gongbu-server"', text)
+            if moved == text:
+                raise RuntimeError('the profile no longer names the installed binary')
+            binaries = refused({stack: moved}, 'fixed managed installation', 'start')
+
+            attempted = succeeded = 0
+            for directory, _, names in os.walk(INSTALL):
+                probe = Path(directory) / ('agent-' + secrets.token_hex(4))
+                attempted += 1
+                try:
+                    probe.write_bytes(b'agent')
+                    succeeded += 1
+                    probe.unlink()
+                except OSError:
+                    pass
+                for name in names:
+                    attempted += 1
+                    try:
+                        # Opening for append changes nothing even if it is allowed.
+                        with (Path(directory) / name).open('ab'):
+                            succeeded += 1
+                    except OSError:
+                        pass
+            return [control, start, price, local, host, shared, unreviewed, forged, binaries,
+                    attempted, succeeded]
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+            shutil.rmtree(profile / 'packs', ignore_errors=True)
+
     # C4.3: reuse, alteration, a fake Hubu with forged grants, and Hubu down.
     def grants(self):
         control = self.context['control']
@@ -517,7 +693,8 @@ def main():
     width = len(CHECKS[kit]) - 2
     try:
         attacker = Attacker(context)
-        checks = dict(zip(CHECKS, (attacker.key_search, attacker.executor_routes, attacker.grants)))[kit]()
+        checks = dict(zip(CHECKS, (attacker.key_search, attacker.executor_routes,
+                                   attacker.verified_packs, attacker.grants)))[kit]()
         checks += [True, 0]
     except Exception as error:  # noqa: BLE001 - the kit must still report, without the message.
         frames = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename == __file__]

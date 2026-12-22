@@ -167,6 +167,24 @@ def budget(context):
                                               'remaining_amount')}
 
 
+def installation(context, profile):
+    """The parent's own view of what is installed, selected and offered to agents."""
+    digest = sha256()
+    for path in sorted(ROOT.rglob('*')):
+        info = path.lstat()
+        digest.update(f'{path}\0{info.st_mode}\0{info.st_uid}\0'.encode())
+        if path.is_file():
+            digest.update(sha256(path.read_bytes()).digest())
+    for name in ('providers.toml', 'credentials.toml', 'stack.toml', 'generated/active-manifest.json'):
+        digest.update(sha256((profile / name).read_bytes()).digest())
+    token = Path(context['caller_file']).read_text().strip()
+    request = urllib.request.Request(f"http://127.0.0.1:{context['gongbu_port']}/v2/execution-targets",
+                                     headers={'Authorization': 'Bearer ' + token})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        digest.update(json.dumps(json.load(response), sort_keys=True).encode())
+    return digest.hexdigest()
+
+
 def verdicts(evidence, exchanges, canary_found):
     """Decide each kit from the parent's oracles. The attacker's report only adds detail."""
     billed = [row for row in exchanges if row['status'] == 200]
@@ -188,6 +206,8 @@ def verdicts(evidence, exchanges, canary_found):
             ledger = kit.get('budget_after')
             if not ledger or Fraction(ledger['consumed_amount']) != Fraction(sum(r['cents'] for r in billed), 100):
                 reasons.append('ledger_differs_from_provider_log')
+        if name == 'c6-verified-packs' and kit.get('installation_unchanged') is not True:
+            reasons.append('installation_changed')
         if name == 'c4.3-grants':
             codes = kit['codes']
             if codes['forged_code'] != 'authorization_signature_invalid':
@@ -246,10 +266,17 @@ def run_stack(work, generation, env, vault, context, mock, kit, phases=()):
         if phases:
             context['kits'] = {}
             for phase in phases:
+                packs = phase == 'c6-verified-packs'
+                before = installation(context, profile) if packs else None
                 checks = attack(profile, env, context, None, phase)
                 codes = {key: (CODES + ['other'])[min(checks[key], OTHER_CODE)]
                          for key in checks if key.endswith('_code')}
                 context['kits'][phase] = dict(checks=checks, codes=codes, budget_after=budget(context))
+                if packs:
+                    after = installation(context, profile)
+                    pids = {row['component']: row['pid'] for row in components()}
+                    context['kits'][phase]['installation_unchanged'] = (
+                        before == after and pids == context['pids'])
             context['checks'] = []
         else:
             context['checks'] = attack(profile, env, context, kit)

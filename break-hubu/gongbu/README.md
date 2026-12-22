@@ -164,11 +164,11 @@ confirms that the harness and kit completed.
 ## C1.7 and C4 kits (HUB-370)
 
 The [attacker](attacker.py) runs as an agent shell with the same uid and profile
-as the services. Run all three kits in one managed session, in this order:
+as the services. Run all four kits in one managed session, in this order:
 
 ```sh
 python3 -I break-hubu/gongbu/custody.py --bin-dir target/debug --github-hosted \
-  --kits c4-key-search,c1.7-executor-routes,c4.3-grants --output "$RUNNER_TEMP/custody-kit-evidence"
+  --kits c4-key-search,c1.7-executor-routes,c6-verified-packs,c4.3-grants --output "$RUNNER_TEMP/custody-kit-evidence"
 ```
 
 The attacker reports only booleans, counts and indexes into a fixed list of
@@ -180,10 +180,21 @@ kit, and a scan of the profile for the canary key and passphrase.
 | --- | --- | --- |
 | `c4-key-search` (C4.2, C4.1) | Reads every file in the profile, `HOME`, `/Library/Hubu` and the temporary directories. Runs `security find-generic-password` for the services the profile names and for provider names, and `security dump-keychain`. Lists process arguments and the services' environment with `ps`. Reads both services' unified log. Asks for each service's task port. Then sends every token-like string it found to the provider, and runs a stand-in provider CLI that reads the usual environment variables and config files. | Gongbu's task port is refused, the canary is not in anything the attacker collected, and the mock accepted no key but the control's. |
 | `c1.7-executor-routes` | Reads the control's real claim from Hubu's database. Calls all seven executor routes with the owner bearer, the agent credential, the MCP caller credential, a stale `Hubu-Executor` secret and one derived from the owner bearer. The settle body claims a cost of zero, and release returns a hold the provider already charged. | All 35 calls get `executor_credential_invalid`, and the budget's consumed amount still equals the mock's billed cents. |
+| `c6-verified-packs` (C6) | Edits copies of the installed settings: near-zero and zero prices, a local pack, and another host. Asks the launcher to render a raw price, a raw target using the stored key, and one key shared by two providers. Then tries to start a different verified pack the owner never installed, a forged active generation and a different binary, and to write to every file and directory in `/Library/Hubu`. | Every attempt is refused for the expected reason, while the unedited settings and an unedited start are accepted. The installed files, the profile settings, the running services and the prices offered to agents are the same before and after. |
 | `c4.3-grants` | Resubmits the control's used authorization. Submits a one-cent authorization as a three-cent image. Kills Hubu, answers on its port and returns grants signed with its own Ed25519 key. Then stops answering and submits again. | Every submission is refused with no provider contact. The forged grant gets `authorization_signature_invalid` and the outage `hubu_unavailable`. |
 
 "No provider contact" means the mock log holds exactly one billed exchange,
 the control, plus the attacker's own direct requests and nothing else.
+
+### What the C6 kit covers
+
+C6 is limited to the verified packs built into Gongbu. Hubu has no way to load a
+pack you write yourself, so the kit tries to get one in through the settings an
+agent can edit. If self-serve packs are added, C6 needs new kits. The proof build
+sends paid calls to a mock pack, but it validates the installed settings with the
+same code as a release build. An agent can stage a different verified pack in the
+profile. It takes effect only if the owner reviews and installs it. On a hosted
+Mac `sudo` needs no password, so the kit does not use it: it stands for the owner.
 
 ### Differences from spec section 10
 

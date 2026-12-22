@@ -81,7 +81,7 @@ PRs.
    card run already tested the site; push a commit or close and reopen the PR
    to run the required checks.
 
-   From v0.3.2, CI's `Managed stack custody` job measures C1.7 and C4 on a
+   From v0.3.2, CI's `Managed stack custody` job measures C1.7, C4 and C6 on a
    fresh hosted Mac. In the same PR, set `ciKits` for the release in
    `site/app/releases/assessments.json` to the run, commit and verdicts from
    the release's source commit on `main`. Read the `verdicts` in the job log; a
