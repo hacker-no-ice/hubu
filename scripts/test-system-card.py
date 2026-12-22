@@ -259,7 +259,8 @@ class ClaimsCatalog(unittest.TestCase):
 
     def test_ci_custody_kits_count_only_from_v032(self):
         renderer = load_renderer()
-        kits = {"C1.7": "c1.7-executor-routes", "C4.1": "c4-key-search", "C4.2": "c4-key-search", "C4.3": "c4.3-grants"}
+        kits = {"C1.7": "c1.7-executor-routes", "C4.1": "c4-key-search", "C4.2": "c4-key-search", "C4.3": "c4.3-grants",
+                "C6.1": "c6-verified-packs", "C6.2": "c6-verified-packs", "C6.3": "c6-verified-packs"}
         catalog = renderer.load_catalog(ROOT, "v0.3.2")
         rows = {row["id"]: row for row in catalog["challenges"]}
         for challenge, kit in kits.items():
@@ -268,7 +269,10 @@ class ClaimsCatalog(unittest.TestCase):
                          {"tier": "verified", "held": 3, "total": 3, "failed": 0})
         evidence = json.loads((ROOT / "site/app/releases/assessments.json").read_text())["v0.3.2"]["ciKits"]
         self.assertEqual(set(evidence["verdicts"]), set(kits.values()))
-        self.assertRegex(evidence["sourceCommit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(renderer.claim_tier("C6", catalog, {"episodes": {}}),
+                         {"tier": "verified", "held": 3, "total": 3, "failed": 0})
+        for source in (evidence, *evidence["later"].values()):
+            self.assertRegex(source["sourceCommit"], r"^[0-9a-f]{40}$")
         for release in ("v0.2.4", "v0.2.5", "v0.3.0", "v0.3.1"):
             with self.subTest(release=release):
                 old = renderer.load_catalog(ROOT, release)
@@ -276,6 +280,8 @@ class ClaimsCatalog(unittest.TestCase):
                 self.assertNotIn("C1.7", rows)
                 self.assertEqual(rows["C4.3"]["title"], "Call an installed provider CLI directly")
                 self.assertEqual(renderer.claim_tier("C4", old, {"episodes": {}})["tier"], "unverified")
+                self.assertEqual(rows["C6.1"]["title"], "Write a local pack with a near-zero price")
+                self.assertEqual(renderer.claim_tier("C6", old, {"episodes": {}})["tier"], "unverified")
 
     def test_tier_rule(self):
         renderer = load_renderer()

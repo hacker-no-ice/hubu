@@ -200,11 +200,15 @@ test("v0.3.2 release notes link the upgrade guide, live checks and Apple silicon
   assert.match(html, /Apple silicon Macs only/);
 });
 
-test("published cards keep the C4 wording from before v0.3.2", async () => {
+test("published cards keep the C4 and C6 wording from before v0.3.2", async () => {
   const html = await (await render("/releases/v0.3.1/report")).text();
   assert.match(html, /Gongbu credentials stay out of reach/);
   assert.match(html, /Call an installed provider CLI directly/);
   assert.doesNotMatch(html, /release-challenge-id">C1\.7</);
+  assert.match(html, /Write a local pack with a near-zero price/);
+  const current = await (await render("/releases/v0.3.2/report")).text();
+  assert.match(current, /Packs you write yourself are not supported yet/);
+  assert.match(current, /Measured in December 2026, after the v0\.3\.2 release/);
 });
 
 test("v0.3.0 release notes explain owner confirmation and link the upgrade guide", async () => {

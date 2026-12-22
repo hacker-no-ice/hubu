@@ -1,7 +1,7 @@
 import type { Verdict } from "./report-types";
 import data from "./assessments.json";
 import catalog from "./claims.json";
-import legacyCustody from "./legacy-custody-c4.json";
+import legacyCustody from "./legacy-custody.json";
 import sharedCredential from "./shared-credential-c3.json";
 
 type Claim = (typeof catalog.claims)[number];
@@ -32,7 +32,8 @@ export type ReleaseAssessment = {
 };
 
 // Kits that need a fresh hosted Mac. CI measures them, not run-all.sh.
-type CiKits = { sourceCommit: string; run: string; verdicts: Record<string, Verdict> };
+// `later` names the run of a kit that was added after the release.
+type CiKits = { sourceCommit: string; run: string; verdicts: Record<string, Verdict>; later?: Record<string, { sourceCommit: string; run: string }> };
 
 const assessments = data as unknown as Record<string, Partial<ReleaseAssessment> & { catalogFrom?: string; sharedCredential?: boolean; legacyCustody?: boolean }>;
 
@@ -51,7 +52,7 @@ export function assessmentFor(release: string): ReleaseAssessment {
     kits: { ...sharedCredential.kits, ...overrides?.kits },
     excludeChallenges: [...(overrides?.excludeChallenges ?? []), "C5.6"],
   } : overrides;
-  // Releases before v0.3.2 keep the C4 wording they were published with.
+  // Releases before v0.3.2 keep the C4 and C6 wording they were published with.
   const catalog = assessment?.legacyCustody ? {
     ...scoped,
     claims: { ...legacyCustody.claims, ...scoped?.claims },

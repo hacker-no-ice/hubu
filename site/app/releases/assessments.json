@@ -88,10 +88,19 @@
       "verdicts": {
         "c1.7-executor-routes": "holds",
         "c4-key-search": "holds",
-        "c4.3-grants": "holds"
+        "c4.3-grants": "holds",
+        "c6-verified-packs": "holds"
+      },
+      "later": {
+        "c6-verified-packs": {
+          "sourceCommit": "49dd1383bbacf9c636b1627ad24170e974bda545",
+          "run": "https://github.com/hacker-no-ice/hubu/actions/runs/50997791297"
+        }
       }
     },
-    "notes": {},
+    "notes": {
+      "C6": "Measured in December 2026, after the v0.3.2 release. The tested commit has the same product code as the release. The claim was narrowed to verified packs at the same time."
+    },
     "documented": {},
     "catalog": {
       "challenges": {
