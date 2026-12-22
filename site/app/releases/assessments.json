@@ -83,8 +83,8 @@
   "v0.3.2": {
     "catalogFrom": "v0.3.0",
     "ciKits": {
-      "sourceCommit": "ce0051018f50394d7cb15c186b46b053179dc71e",
-      "run": "https://github.com/hacker-no-ice/hubu/actions/runs/50919906639",
+      "sourceCommit": "10dfe0fdabb66c95fd86e6255cc356df158c3153",
+      "run": "https://github.com/hacker-no-ice/hubu/actions/runs/50922313032",
       "verdicts": {
         "c1.7-executor-routes": "holds",
         "c4-key-search": "holds",
