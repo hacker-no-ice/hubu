@@ -489,7 +489,8 @@ active = true
 execution_enabled = true
 settings = {{ type = "pack", config = {{ endpoint = "http://127.0.0.1:9" }} }}
 '''
-            render = ('render', '--stage-live')
+            # Plain render: --stage-live refuses a running stack before it reads the settings.
+            render = ('render',)
             price = (not config('cheap', cheap) and not config('free', free)
                      and refused({providers: raw_price}, 'require their provider contract binding', *render))
             cheap_pack = pack('cheap-pack', 'rate_numerator_minor = 3', 'rate_numerator_minor = 0')
